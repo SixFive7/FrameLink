@@ -233,7 +233,8 @@ _MILESTONES: list[dict[str, Any]] = [
             "where": (
                 f"mule {MULE_USER}@{MULE_HOST}, Fleet Manager at {CONTROL_URL} - started by hand "
                 "from src/FrameLink.Control for the 2026-08-15 observation, and the container of "
-                "deploy/fleet-manager/framelink.dev.yml for the 2026-08-23 one"
+                "deploy/fleet-manager/framelink.dev.yml, since replaced by wslc-up.ps1, for the "
+                "2026-08-23 one"
             ),
             "recordedIn": (
                 "git log (commits 7e41cb2 control console, 43dfc51 protocol, 68ffbdf GUI, and "

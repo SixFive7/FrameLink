@@ -9,9 +9,9 @@
 #  in, and the /24, the gateway, the IPv4 and the MAC below are questions for deployment day
 #  rather than choices anybody needs to make now.
 #
-#  The Fleet Manager that is actually running lives on the author's workstation under Docker,
-#  described by framelink.dev.yml and docs/15-local-fleet-manager.md. That is the file to read
-#  and the one to change.
+#  The Fleet Manager in daily use lives on the author's workstation as a WSL container, started by
+#  wslc-up.ps1 and described in docs/15-local-fleet-manager.md. That is the file to read and the
+#  one to change.
 #
 #  Everything below about Traefik, Authelia, the certificate resolver, the trusted-proxy address
 #  and the dfw.rules firewall block was derived from the operator's own repository and is kept
@@ -116,8 +116,9 @@ services:
 
     # tini as PID 1. The Fleet Manager supervises livekit-server as a child process (§3.7), so
     # this container has a process tree rather than a process — and PID 1 in a container inherits
-    # every orphan on the host's behalf. .NET reaps the children it started itself; tini is what
-    # covers anything it did not, for the price of a 10 kB binary.
+    # every orphan on the host's behalf. It is a precaution and not a need: as PID 1 under wslc,
+    # which has no such option, the .NET runtime reaped an orphan that it had not started itself,
+    # measured 2026-12-26.
     init: true
 
     # The database is mid-write when a redeploy arrives, and the call server is a child that
@@ -170,9 +171,9 @@ services:
       #
       # INERT until deployment day, and RE-VERIFY IT THEN. This default is a fact about one
       # estate at one moment; it is not applied anywhere today, and a stale value here is not a
-      # cosmetic error — the wrong address makes §3.3's per-IP budget forgeable by a header. The
-      # development stack sets this to the empty string, which is the correct value when there is
-      # no proxy at all. See framelink.dev.yml.
+      # cosmetic error — the wrong address makes §3.3's per-IP budget forgeable by a header. On the
+      # workstation it stays unset, which is correct when there is no proxy at all; the header of
+      # wslc-up.ps1 has the reasoning.
       FRAMELINK_TRUSTED_PROXIES: ${FRAMELINK_TRUSTED_PROXIES:-172.16.23.253}
 
       # ── Calling (§3.7) ───────────────────────────────────────────────────────────────────
@@ -215,8 +216,8 @@ services:
       # A Traefik label with no Traefik reading it does nothing at all, and a dfw.rules block is
       # only ever read by a generator in the operator's own repository that has never seen this
       # file. So none of what follows is live, none of it is a pending action, and the
-      # development stack in framelink.dev.yml carries none of it — plain HTTP on a workstation
-      # has no router to label and no firewall generator to declare intent to.
+      # workstation's wslc-up.ps1 carries none of it — plain HTTP on a workstation has no router
+      # to label and no firewall generator to declare intent to.
       #
       # They are kept because the reasoning behind them is the expensive part and it will be
       # correct again when it is needed. They must be RE-VERIFIED against the operator's own
