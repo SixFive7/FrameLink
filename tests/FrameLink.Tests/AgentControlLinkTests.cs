@@ -311,7 +311,7 @@ public sealed class AgentControlLinkTests
 
         server.PushAfterHandshake.Enqueue(WireMessage.EncodeRaw(
             ControlWire.KindRetry,
-            System.Text.Json.JsonDocument.Parse("\"not an object\"").RootElement.Clone(),
+            System.Text.Json.JsonElement.Parse("\"not an object\""),
             ProtocolConstants.ChannelControl));
 
         var (hub, _) = await RunAsync(server, attempts: 1, onRetry: received.Add);
@@ -382,7 +382,7 @@ public sealed class AgentControlLinkTests
 
         server.PushAfterHandshake.Enqueue(WireMessage.EncodeRaw(
             ControlWire.KindShutdown,
-            System.Text.Json.JsonDocument.Parse("\"not an object\"").RootElement.Clone(),
+            System.Text.Json.JsonElement.Parse("\"not an object\""),
             ProtocolConstants.ChannelControl));
 
         var (hub, _) = await RunAsync(server, attempts: 1, onShutdown: shutdowns.Add);

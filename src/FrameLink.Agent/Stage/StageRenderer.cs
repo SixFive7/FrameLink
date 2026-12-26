@@ -986,7 +986,7 @@ public static class StageRenderer
 
         if (used < width)
         {
-            builder.Append(new string(' ', width - used));
+            builder.Append(' ', width - used);
         }
 
         return builder.ToString();
