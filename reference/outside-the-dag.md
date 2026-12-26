@@ -10,6 +10,10 @@ written. Every line number below was read out of the working tree on 2026-08-24 
 have moved since**. Where a number matters, the surrounding identifier is named as well so the
 citation survives a shift.
 
+**What changed since is noted where it changed.** This stays the survey it was: the evidence and the
+counts below are those of 2026-08-24. Where an item has moved into the graph, or no longer works the
+way it is described, a paragraph at the end of that item starts with *Since then*.
+
 **Scope.** Everything that runs on a frame: `src/FrameLink.Agent` (the whole binary), `app/` (the
 product page, which ships inside that binary per §2.1), the agent's own systemd unit, and the
 processes on the frame that this product configures but does not run. Where I bounded the search,
@@ -134,6 +138,14 @@ and repaint continuously, so an Act that "starts the console" would find it down
 (the same argument the local origin and the kiosk child have recorded, B1 and A14). What it would
 break is the reporting of its own failure.
 
+**Since then (2026-12-26): it blocks nobody, and it does not give up.** A subscriber no longer runs
+on the thread of whoever published, so a terminal that will not take a frame holds up the screen and
+nothing else. The stage draws on one thread of its own. A refused frame is reported once and tried
+again after 1, 2, 4 and at most 30 seconds, for as long as the agent runs, and the terminal is opened
+again after a failure. The stage itself stays outside the graph, for the reason given above and now
+written in the class: it is the surface a failed entry reports on. Which terminal is in front is an
+entry since the same day (A8).
+
 ---
 
 ### A2 — Control link
@@ -216,6 +228,12 @@ frame whose pass is stopped by an escalation.
 **If it moved in.** It already is in, in the only sense that matters. Folding the loop itself into
 the resource would mean the update only happens when a pass acts on it — and a stopped pass
 (decision 68) would then also stop the frame from ever receiving the fix that unstops it.
+
+**Since then (2026-12-26): `agent.version` carries the update out itself**
+([decision 95](../version2.md)). Everything in the graph waits for that entry, so asking this loop to
+hurry was no longer enough: the restart that follows every act cut the download off. The entry now
+performs the update and waits for it. This loop stays outside, every hour, for the reason above: a
+frame that has stopped still has to receive the release that repairs it. The two take turns.
 
 ---
 
@@ -301,6 +319,15 @@ teardown would become an Act that makes four other resources wrong, which is exa
 interlock currently launders. **This is the item most similar in shape to the microphone firmware
 decision.**
 
+**Since then (2026-12-26): the judgement moved in, as `stage.page-rendered`**
+([decision 96](../version2.md)). The 5 s loop stays outside, because taking a white page off the
+panel cannot wait for a pass. It still tries the page once more by itself, at no cost. When the
+second page fails as well it stops trying, keeps the session down and leaves the explanation on the
+panel. From there the graph has it: a restart, a look at what came back, three tries, then a frame
+that has stopped and says so. The loop therefore no longer retries for ever. The collision with
+`unit.chromium-kiosk.*` was avoided by not moving the teardown: the entry's act is the restart alone,
+and the interlock window stays open for as long as the session is held down.
+
 ---
 
 ### A8 — Screen handover
@@ -331,6 +358,13 @@ tty8"), and the ability to stop the pass when the panel is stuck on the wrong te
 today entirely silent. It would lose the 2 s cadence, which matters for exactly one moment: the
 instant a compositor dies, where a 5-minute wait would leave a blank panel. It would also need an
 answer for the permanent early return.
+
+**Since then (2026-12-26): the truth about it moved in, as `stage.screen-owner`**
+([decision 96](../version2.md)). The 2 s loop stays outside and still does the switching. The entry
+asks the kernel which terminal is in front and compares that with the same decision the loop makes,
+so a panel stuck on the wrong picture is a fault with a name, a repair and an end. Three states are
+no fault: a switch that is still under way, a terminal somebody chose at the keyboard, and a machine
+without consoles, which is the answer the permanent early return needed.
 
 ---
 
@@ -676,6 +710,10 @@ write. Small, but it is a disk I/O on the hot path of every status change.
 **Why it is outside — (i).** State persistence; there is nothing here a resource could assert that
 `agent.adoption` does not already assert.
 
+**Since then (2026-12-26): the write is off the publisher's thread.** `AgentMemory.Follow` subscribes
+on a lane of its own, like every subscriber now does. When the agent stops it waits up to five
+seconds for the last write, because the next start reads exactly that answer.
+
 ---
 
 ### B8 — The console stage's repaint subscription
@@ -686,6 +724,9 @@ Covered under A1 and carries A1's classification — **(iii)** — because it is
 decision. Listed separately because it is a *second* thing the process starts (a subscription, not a
 loop) and because it is the specific mechanism by which a terminal write lands on the reconcile
 loop's thread.
+
+**Since then (2026-12-26):** the subscription only asks for a frame. The write happens on the
+screen's own thread. See A1.
 
 ---
 
@@ -774,6 +815,9 @@ rather than *taken*: grabbing the panel on every agent restart "because a servic
 a fault of its own."
 
 **Why it is outside — (iii), same as A8.**
+
+**Since then (2026-12-26):** it is still made at exactly this moment, and `stage.screen-owner` now
+answers for the result, early in the first pass. See A8.
 
 ---
 
@@ -910,6 +954,11 @@ handshake (`AgentHost.OnVerdictAsync`, `:958`).
 
 **(i)** — it is the graph's own reporting surface.
 
+**Since then (2026-12-26): a publish runs nobody.** It replaces the snapshot and signals each
+subscriber's own lane. A lane reads the newest state when its turn comes, so order holds, a stuck
+subscriber costs one flag however long it is stuck, and the last state always arrives. A subscriber
+is given the newest state and not every state.
+
 ---
 
 ### D6 — The reboot countdown
@@ -1041,6 +1090,11 @@ a reboot". That is right for the case it was written for. It is not right for a 
 `EIO` on a working panel silently ends console narration for the life of the process, and the
 process can run for days. Nothing retries and nothing escalates.
 
+**Closed, 2026-12-26.** A refused frame is tried again for as long as the agent runs, half a minute
+apart at most, and the terminal is opened again first. Found on the way: the loop that returned after
+a refused write was read by the host as a loop that had died, so one failed write also cost the frame
+a restart. It returns only when it is cancelled now.
+
 ### 7.3 A loop that *returns* is never noticed
 
 `WhenAllOrFirstFaultAsync` (`AgentHost.cs:779`) deliberately triggers on a **fault and only a
@@ -1071,6 +1125,8 @@ publisher — and the publisher may be the reconcile loop. The three subscribers
 A1 (a character-device write), B7 (a file write), and A3's semaphore release (which cannot block).
 `ArrayFlashProgress.cs` treats this as a known hazard and routes around it; nothing else does.
 
+**Closed, 2026-12-26.** No subscriber runs on the thread that publishes. See D5.
+
 **Not on this list, and worth saying so:** the escalation path, the backoff, the `Blocked` rows and
 the consent screen's 30 min / 6 h duty cycle all change the screen. §4.2 of the ordering document
 was right that those schedule waiting rather than end it.
@@ -1087,13 +1143,15 @@ Ordered by how much I think each is worth an argument.
    settings the file itself documents as easy to get silently wrong.
 2. **A7 — the browser stage** (`Stage/BrowserStage.cs`). Level-triggered, acts on two systemd units,
    opens an interlock window over four named resources, retries unboundedly, escalates never.
+   *Since then: `stage.page-rendered`, 2026-12-26.*
 3. **A8 — the screen handover** (`Stage/ScreenHandover.cs`). Describes itself as reconciliation
    (§2.2, twice) and is not in the reconciler; a graph resource's convergence depends on its
-   behaviour.
-4. **C4 — the startup handover** (`AgentHost.cs:219`). A8's one-shot half.
+   behaviour. *Since then: `stage.screen-owner`, 2026-12-26.*
+4. **C4 — the startup handover** (`AgentHost.cs:219`). A8's one-shot half. *Since then: answered for
+   by the same entry.*
 5. **A1 and B8 — the console stage** (`Stage/ConsoleStage.cs`). The circularity argument is strong
    and is **not recorded anywhere**; and the permanent demotion (§7.2) has no reportable surface at
-   all today.
+   all today. *Since then: the demotion is gone, 2026-12-26.*
 6. **A13 — the touch reader** (`Local/TouchRetry.cs`). A genuinely observable device fact with a
    clean delta and no resource; there is a circularity argument for it, but nobody wrote it down.
 
@@ -1105,7 +1163,8 @@ is thinner than it looks:
   entirely on a defect (§7.1) rather than on a property: *"a hung tool wedges the caller today, with
   or without this gate."* Fix §7.1 and this argument has to be rewritten.
 - **B7 — the remembering subscription** (`AgentHost.cs:163-170`). Disk I/O on the publisher's
-  thread, with no recorded consideration that `Publish` runs subscribers synchronously.
+  thread, with no recorded consideration that `Publish` runs subscribers synchronously. *Since then:
+  it no longer does, 2026-12-26.*
 
 Everything else is (i) — 19 items — or (ii) with a quoted reason — 15 items: A4, A6, A9, A10, A11,
 A12, A14, B1, C1, C3, C5, D2 inside the binary, and E2, E3, E4 in the environment.

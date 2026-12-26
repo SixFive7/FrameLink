@@ -148,7 +148,7 @@ missed-pong deadline of its own** — §3.5's ping/pong deadline is the Fleet Ma
 | # | Value | Where | What fires | Configurable | Kind |
 |---|---|---|---|---|---|
 | 26 | Browser check-in deadline = 60 s | `Stage/BrowserStage.cs:227-228`, applied `:408` | §2.7's fallback rule: GUI torn down, console narration resumes (`:435-439`) | **Yes** — `stage.browserCheckInDeadline` (`:156`) | M |
-| 27 | Browser retry delay = 2 min | `Stage/BrowserStage.cs:231-232`, applied `:439` | Console narrates, then the GUI is tried again — **no cap on retries** (`Teardowns` just counts, `:221,435`) | **Yes** — `stage.browserRetryDelay` (`:159`) | C |
+| 27 | Browser retry delay = 2 min | `Stage/BrowserStage.cs:231-232`, applied `:439` | Console narrates, then the GUI is tried again, once since 2026-12-26 and without a cap before that (last section) | **Yes** — `stage.browserRetryDelay` (`:159`) | C |
 | 28 | Browser-stage loop tick = 5 s | `AgentHost.cs:839` | Next stage evaluation | No | C |
 | 29 | `ConsoleStage.TickInterval` = 120 ms | `Stage/ConsoleStage.cs:130`, applied `:204` | `/dev/tty8` repaint | init-only | C |
 | 30 | `ScreenHandover.PollInterval` = 2 s | `Stage/ScreenHandover.cs:123`, applied `:272` | Re-ask whose the panel should be | init-only | C |
@@ -401,7 +401,7 @@ Three separate rules, all in `WalkAsync`:
 | `Blocked(dependency)` | Its dependency to converge | **None.** Re-evaluated every pass |
 | `Blocked(the Fleet Manager)` — `Unevaluable` | The server to answer | **None.** Rechecked every 30 s; the ledger is not touched in either direction (`:813-835`) — no attempt is spent and none is forgiven |
 | Link down | The Fleet Manager | **None.** Capped 30 s backoff, retry for ever (`Backoff.cs:9-14`) |
-| Browser will not render | The page | **None on the number of attempts.** 60 s deadline → teardown → 2 min → try again, unbounded (`BrowserStage.cs:435-439`) |
+| Browser will not render | The page | **None on the number of attempts** when this was written. Bounded since 2026-12-26: one free retry, then the three attempts of `stage.page-rendered` (last section) |
 | Firmware consent | A person at the frame | **None.** 30 min on / 6 h off, for ever (§3) |
 | A hung child process | The process | **None — and this one is unintended** (§2.12) |
 
@@ -658,7 +658,7 @@ be the one that mattered.
 | `StartLimitBurst=10` / `StartLimitIntervalSec=5min` | the unit, `[Unit]` | process starts | **no** | n/a | n/a |
 | §2.5 attempt ladder | `ReconcileLoop`, `AgentLoopFailures.Record` | failures per resource, 3 | yes | yes, since `ReconcileJournal.Unreadable` | **no** |
 | decision 79 reboot floor | `RebootFloor` | every reboot, 120 in 6 h | yes | yes, refuses while `Unreadable` | **no** |
-| restart allowance | `RebootAllowance` | a frame restarting itself over its own loops, 3 | yes | yes, reads nothing parseable | **yes**, refuses |
+| restart allowance | `RebootAllowance` | a frame restarting itself over its own loops: 3 in hand, and 1 more for each hour it runs | yes | yes, reads nothing parseable | **yes**, refuses |
 
 **None of the four is redundant, and the reason is that each covers a case the one above it
 structurally cannot.**
@@ -689,8 +689,29 @@ restart, counted by scanning for that byte and never parsed. Truncated, fewer re
 fewer, because a byte that is no longer the token stops counting; absent, none; unreadable, none.
 Every corruption of it can only cost the frame restarts, never grant them — so it needs no schema,
 no version field and no upgrade seam, and it is correct whether or not the write that produced it
-was atomic. It is refilled by a process that ran for `ConflictHold` before its loop ended, which is
-the identical test the ladder forgives on, or by a person pressing retry.
+was atomic.
+
+**What makes it go up, since 2026-12-26.** Three things, and only the first of them never ends.
+
+- **Time that was run.** One restart for each hour the agent ran, three at most. The minutes are kept
+  across restarts, so a frame that dies every five minutes still earns one an hour, and they come
+  from a clock that cannot jump when the network brings the time.
+- **Progress.** One pass that finds more checks in order than this frame ever had since a person last
+  intervened fills it up. It is a high-water mark, so a check that goes and comes back counts once,
+  and there are only so many checks. The same moment clears the attempts of a loop that has died but
+  is not given up on. A pass that the version gate stops finds next to nothing in order, and so
+  claims nothing.
+- **A person.** Pressing retry fills it up and starts the mark again. An operator who adopts the
+  frame starts the mark as well, and grants nothing.
+
+Until then it was filled by any process that had run for `ConflictHold` before its loop ended. That
+is the test the ladder forgives on, and still does, so the two could be satisfied together for ever:
+see below.
+
+Two files stand beside it, built and failing the same way: one byte repeated, counted and never
+parsed. `reboot-allowance-earned` holds the minutes towards the next restart.
+`reboot-allowance-unproven` holds the checks that are still to be proven, which is the mark upside
+down, so that a lost byte makes progress harder to claim and never easier.
 
 **A refused restart ends the ladder where it stands.** Whichever layer refuses, nothing is
 scheduled and the process is parked, so the ledger is written as an ordinary give-up
@@ -700,23 +721,26 @@ The delta carries both halves: which loop stopped, and why the frame did not res
 **The one reset in the agent now clears all three durable layers.** `RebootFloor.Forget()` had no
 caller at all, so decision 79's promise that "a retry grants a fresh window" was not implemented and
 a frame that had reached the floor could not be recovered by the button built for it. The retry path
-in `AgentHost` now calls it, refills the allowance, and then clears the budgets.
+in `AgentHost` now calls it, refills the allowance and starts its high-water mark again
+(`RebootAllowance.PersonArrived`), and then clears the budgets.
 
-### Still unbounded
+### What was still unbounded, and is not any more
 
-**A loop that dies just after `ConflictHold`, for ever.** Both the ladder and the allowance forgive
-a process that ran longer than the hold, so a loop that reliably survives five minutes and then dies
-restarts the frame about ten times an hour indefinitely. The floor does not catch it either: 60
-reboots in six hours is under its 120. This is a property of decision 78's forgiveness rule rather
-than of anything added here, and closing it means either a longer hold for this one subject or a
-second, slower window on the allowance — an operator decision, not an implementation detail.
+**A loop that dies just after `ConflictHold`: closed on 2026-12-26.** Both the ladder and the
+allowance used to forgive a process that ran longer than the hold, so a loop that reliably survived
+five minutes and then died restarted the frame about ten times an hour for ever, and 60 reboots in
+six hours is under the floor's 120. The ladder still forgives after five minutes, because its
+question is whether two deaths are the same fault. The allowance no longer does. Such a frame spends
+what it has in hand and then restarts at most once for every hour it runs, until it gets further or
+a person comes.
 
-**A loop that never survives the hold gets no automatic restart at all.** The cost of "absence means
-exhausted": a frame whose loop has never once run for five minutes has no allowance to spend, so it
-holds the stopped screen on the first death instead of power-cycling itself three times first. That
-is the right way round — a loop that dies in two seconds every time is not fixed by a reboot — but
-it is a real difference from the three the operator's model describes, and seeding the file at
-install time is the alternative if that matters.
+**A loop that never survives the hold: still no automatic restart, for a while.** Absence of the file
+still means exhausted. A frame that has not run for an hour, has not been adopted and was never
+restarted by hand has nothing to spend, so it holds the stopped screen on the first death instead of
+restarting three times first. That is the right way round: a loop that dies in two seconds every time
+is not fixed by a reboot. What changed is that a first installation is no longer held by it. Adoption
+starts the high-water mark, and from there every pass that finds one more check in order fills the
+allowance.
 
 ---
 
@@ -792,3 +816,33 @@ resources it completes, and the walk order is still the declaration order verbat
 Only the three resource counts are corrected here. Every file-and-line citation in this document
 still stands as the previous correction left it — verified against the tree of 2026-08-24 and
 stale by line number since, which is why each one also names its identifier.
+
+---
+
+## Correction, 2026-12-26
+
+**The graph holds 92 entries.** The three counts in §1 were corrected to 90 when the agent's own
+service came in, and are 92 since `stage.screen-owner` and `stage.page-rendered` did. The order is
+still the declaration order verbatim, and [the diagram](reconcile-dag.md) has the positions.
+
+**The walk now has one rule that is not an edge.** Every entry waits for `agent.version` without
+naming it ([decision 95](../version2.md)). While the frame runs another version than its Fleet
+Manager serves, one entry is looked at and the rest are `Blocked` by it. While the Fleet Manager is
+silent, a frame whose running version was ever confirmed goes on as before; a frame that never had
+that confirmation runs the two display entries and waits with the rest. So §4.1's first rule still
+reads as written, and the set it applies to is the whole graph.
+
+**Six bounds are new.** None of them is a fleet setting.
+
+| Value | Where | What fires | Kind |
+|---|---|---|---|
+| 10 s | `UpdateService.DefaultAnswerDeadline` | `agent.version` asked which version is served and got no answer: the pass goes on with what was confirmed before, or waits | M |
+| 15 min | `UpdateService.DefaultUpdateDeadline` | The update that `agent.version` carries out is cut off, and the attempt counts | M |
+| 2 | `BrowserStage.PagesBeforeHolding` | That many pages in a row did not render: the stage stops trying and the graph has it | G |
+| 1 min | `BrowserStage.HoldCover` | How far ahead the interlock window reaches while the session is held down; renewed when half of it is gone | C |
+| 17 s | `ScreenHandover.MayTake`, the sum of #30 to #33 with a tick on either side | The wrong terminal has been in front that long: a fault, no longer a switch under way | M |
+| 1 s up to 30 s | the retry inside `ConsoleStage` | A terminal that refused a frame is tried again. It used to be given up on for the life of the process | C |
+
+**A publish no longer runs its subscribers.** Where this document or the two beside it reason that a
+blocked subscriber blocks the pass, that is over: each subscriber has a lane of its own and is told
+the newest state.

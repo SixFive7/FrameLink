@@ -93,6 +93,10 @@ below as settled.
 Line numbers are from today's working tree and may move again. Where a number matters, the
 surrounding identifier is named beside it.
 
+**Later, 2026-12-26.** Items 2, 3 and 4 are in the graph, and items 7, 8, 9 and 10 have been changed
+the way they are recommended below. The table says *Done* beside each, and each of those entries ends
+with what was built. The entries themselves are left as they were read when the choice was made.
+
 ---
 
 ## The summary table
@@ -102,15 +106,15 @@ Read the shape here, then go to the group that interests you.
 | # | Item | Inv. id | Inventory said | Would be | My recommendation | Confidence |
 |---|---|---|---|---|---|---|
 | **1** | The agent's own systemd unit | C6 | (iii) no recorded reason | **Resource** | **Move in** | High |
-| **2** | Screen handover — which terminal the panel shows | A8 | (iii) no recorded reason | **Resource** | **Move in** | High |
-| **3** | The startup screen handover | C4 | (iii) no recorded reason | **Resource** (the same one as 2) | **Move in**, folded into 2 | High |
-| **4** | Browser stage / the fallback rule | A7 | (iii) no recorded reason | **Resource** | **Move in**, observable half only | Medium |
+| **2** | Screen handover — which terminal the panel shows | A8 | (iii) no recorded reason | **Resource** | **Move in**. *Done: `stage.screen-owner`* | High |
+| **3** | The startup screen handover | C4 | (iii) no recorded reason | **Resource** (the same one as 2) | **Move in**, folded into 2. *Done* | High |
+| **4** | Browser stage / the fallback rule | A7 | (iii) no recorded reason | **Resource** | **Move in**, observable half only. *Done: `stage.page-rendered`* | Medium |
 | **5** | The interrupted-flash latch | C3 | (ii) recorded | **Gate** | **Move in** as a gate | High |
 | **6** | Local HTTP server and its accept loop — *the fifteenth loop* | B1 | (ii) recorded | Neither (the loop); Resource (already in) | **Change shape** — put the accept loop under supervision | High |
-| **7** | Console stage | A1 | (iii) no recorded reason | **Gate**, if anything | **Change shape** — record the reason, fix the permanent demotion | High |
-| **8** | The console stage's repaint subscription | B8 | (iii) no recorded reason | Neither | **Change shape** — with 7 and 9 | High |
-| **9** | The status hub | D5 | (i) cannot be a resource | Neither | **Change shape** — publish must stop running on the caller's thread | High |
-| **10** | The remembering subscription | B7 | (i) cannot be a resource | Neither | **Change shape** — get the disk write off the publisher's thread | High |
+| **7** | Console stage | A1 | (iii) no recorded reason | **Gate**, if anything | **Change shape** — record the reason, fix the permanent demotion. *Done* | High |
+| **8** | The console stage's repaint subscription | B8 | (iii) no recorded reason | Neither | **Change shape** — with 7 and 9. *Done* | High |
+| **9** | The status hub | D5 | (i) cannot be a resource | Neither | **Change shape** — publish must stop running on the caller's thread. *Done* | High |
+| **10** | The remembering subscription | B7 | (i) cannot be a resource | Neither | **Change shape** — get the disk write off the publisher's thread. *Done* | High |
 | **11** | Touch retry reader | A13 | (iii) no recorded reason | **Gate**, if anything | **Change shape** — report it, do not gate it | Medium |
 | **12** | Array firmware reporter ⚠ in flight | A10 | (ii) recorded | Neither, now | **Change shape** — fold its Observe into the new gate | Medium |
 | **13** | Array firmware flash and its consent screen ⚠ in flight | A11 | (ii) recorded | Neither (the write); **Gates** (its preconditions) | **Change shape** — keep the write out, keep moving preconditions in | Medium |
@@ -252,6 +256,13 @@ Fleet Manager, and the only symptom is a household looking at a login prompt ins
 photographs. That is a frame that has failed in the most visible possible way and reports itself
 green.
 
+**Built, 2026-12-26** ([decision 96](../version2.md)). `stage.screen-owner`, fourth in the order,
+directly after the two entries that light the panel. The loop keeps its two seconds and does the
+switching; the entry asks the kernel what is in front and never believes the loop. The two costs
+named above came out like this. The reaction time was not lost, because the loop did not move. A
+machine without consoles is reported as in order, not as unanswerable, because nothing there can be
+wrong. One case was added: a terminal somebody brought forward at the keyboard is left to them.
+
 ---
 
 ## 3. The startup screen handover — *move in, folded into item 2*
@@ -277,6 +288,9 @@ resource — which is what the existing local-origin split already does.
 
 **Honest opinion.** **Move it in with item 2; it is not a separate decision and should not get a
 separate answer.** Keep the one-shot call exactly where it is.
+
+**Built, 2026-12-26.** The call stands where it stood, before anything slow, and the entry of item 2
+answers for what came of it.
 
 ---
 
@@ -320,6 +334,22 @@ cheaply, a gate — that says *"the product page has not checked in"* would give
 row it most obviously lacks, without a fifth owner appearing on four units. I am medium-confidence
 here, and specifically not confident that the *Act* should move: the teardown is a five-second
 reflex, and reflexes do not belong in a five-minute loop.
+
+**Built, 2026-12-26** ([decision 96](../version2.md)). `stage.page-rendered` holds the observation,
+as recommended, and the teardown stayed out: it is still the five-second reflex. It has an act after
+all, and that act touches none of the four units. It is the restart every act ends in, which gives
+the compositor, the browser and the page a fresh start.
+
+Two of the costs above were accepted, and one was avoided. A frame whose page will not render now
+stops after three restarts, and with it everything else the graph does. That was named here as a
+regression for some faults, and it is what every entry does: an empty screen in a living room is a
+frame that has failed. The entry stands early in the order, so those three restarts are not spent on
+its consequences first. Avoided is the entry that blocks itself: it does not depend on the running
+browser, on the compositor or on the login, because the teardown takes those down and the entry would
+then wait for exactly what it has to bring back.
+
+A page that still has time counts as in order and proves nothing. Without that, every restart of the
+agent would put the repair screen up for half a minute on a frame with nothing wrong with it.
 
 ---
 
@@ -447,6 +477,11 @@ demotion.** The classification is right and the reason for it being right is cur
 means the next person to review this list will ask the same question again. The demotion is a defect,
 not a design, and it deserves a retry and a reported status rather than a resource.
 
+**Built, 2026-12-26.** It stays out of the graph. A refused frame is reported once and tried again
+after 1, 2, 4 and at most 30 seconds, for as long as the agent runs, and the terminal is opened again
+first. While it cannot be written, the agent's own status and its journal say so; nothing sends that
+to the Fleet Manager. The loop no longer returns after a refusal, which the host had been reading as a dead loop.
+
 ---
 
 ## 8. The console stage's repaint subscription — *change shape*
@@ -471,6 +506,9 @@ of a pass. The firmware progress code knows this and routes around it deliberate
 **Honest opinion.** **Not a graph question; fix it as part of item 9.** The subscription itself is
 fine. What is not fine is that the one code path in the product that understood this hazard solved it
 locally instead of at the hub.
+
+**Built, 2026-12-26, with item 9.** The subscription asks for a frame, and the screen's own thread
+writes it.
 
 ---
 
@@ -500,6 +538,11 @@ publisher's thread when they perform I/O — that is a five-line change that rem
 ways a frame can end up with nothing on the screen changing, and it retires the special-case
 workaround the firmware progress pump had to invent.
 
+**Built, 2026-12-26.** Each subscriber has a lane of its own. A publish replaces the snapshot and
+signals the lanes, and a lane reads the newest state when its turn comes. A stuck subscriber holds up
+itself alone. The price is that a subscriber is told the newest state and not every state, which is
+enough here because a status is the whole picture and not a change to it.
+
 ---
 
 ## 10. The remembering subscription — *change shape*
@@ -523,6 +566,9 @@ thread. It is small and usually fast. On a frame with an ailing SD card it is ne
 **Honest opinion.** **Stay out; move the write off the publisher's thread with item 9.** This is the
 second of the two subscribers that make the synchronous hub dangerous, and neither of them needs to be
 synchronous to be correct.
+
+**Built, 2026-12-26, with item 9.** The write happens on a lane of its own, and a stopping agent waits
+up to five seconds for the last one, because the next start reads it.
 
 ---
 
@@ -744,6 +790,11 @@ frame recoverable at all.
 
 **Honest opinion.** **Stay out. This is the single strongest "leave it out" argument in the list and it
 is already written down correctly.**
+
+**Later, 2026-12-26** ([decision 95](../version2.md)). It stays out, and one half of its work is now
+done from inside as well. Everything in the graph waits for `agent.version`, so that entry performs
+the update and waits for it, where it used to ask this loop to hurry. The hourly loop is still what
+reaches a frame that has stopped. The two take turns.
 
 ---
 

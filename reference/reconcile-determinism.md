@@ -198,15 +198,15 @@ None of them reorders anything, and none of them acts on a resource. What they d
 | Loop | Can change what these resources observe |
 |---|---|
 | `link` | **Everything with a fleet-supplied desired value.** A settings push mid-walk changes the target the second half of the pass compares against |
-| `updates` | `agent.version` (the served version it publishes), and it can replace the binary and restart the process outright |
+| `updates` | `agent.version`, which asks the same server through the same service and takes turns with it, and through that entry everything else, because the whole graph waits for it. It can also replace the binary and restart the process outright |
 | `supervisor` | `unit.chromium-kiosk.running-matches-content`, `kiosk.process.supervised`, and — through the interlock consulted mid-walk at `ReconcileLoop.cs:854` — turns real drift into `Progressing` for the length of a supervision window |
-| `BrowserStageLoopAsync` | The same Chromium resources; it tears the GUI down on a 60 s check-in deadline and brings it back 2 min later |
+| `BrowserStageLoopAsync` | The same Chromium resources, and `stage.page-rendered`, which reads what it knows; it tears the GUI down on a 60 s check-in deadline, brings it back once 2 min later, and after a second failure leaves it down for the graph to repair |
 | `kiosk` (the Immich Kiosk child) | `kiosk.process.supervised`, `kiosk.listen-address` — a relaunch in flight is a port that is briefly not bound |
 | `arrayFlash` | The whole audio and firmware block. During a `dfu-util` write the array is **not on the USB bus at all** |
 | `arrayFirmware` | `firmware.xvf3800.recognised`, `audio.xvf3800.gpo-x0d31-amp-enable` — it drives the same `xvf_host` the resources do, and the gate that keeps the two off the device at once decides by timing which one gets "busy" |
 | `packages` | Every `pkg.*` resource, indirectly: it runs dpkg queries on a 6 h cadence and the dpkg lock is not shared |
 | `button` | `gpio.button.line` observes the claim the agent itself is holding, and that claim is re-attempted every 30 s after a refusal |
-| `screen` | Which VT is foreground, which `display.*` and stage observations can see |
+| `screen` | Which VT is foreground, which `stage.screen-owner` asks the kernel for and `display.*` can see |
 | `stage` (console), `touch`, `reporter` | Nothing in the catalog. Listed so the fourteen are accounted for |
 | local origin (§5.1) | `app.http.local-origin`, and every `app.config.*` cross-check, which reads what the page last reported over that socket |
 
