@@ -18,6 +18,14 @@ touches the mule and refuses a deploy the feed will undo, naming which side is s
 deploy continues and says so - an unchecked feed is reported as unchecked rather than as
 agreement (:mod:`flh.feed`).
 
+A frame with a starter
+----------------------
+A frame made from a generated card image also runs a starter, which replaces an agent that
+systemd has given up on with the served one (:mod:`flh.starter`). When the served build is this
+build, that is no contradiction and the starter keeps running. In every other case - a drift that
+was accepted, or a feed that could not be read - it is stopped before the binary changes, so that
+a new agent that crashes stays on the frame to be looked at, and the deploy says so.
+
 Idempotency (AGENTS.md section 0.1)
 -----------------------------------
 A second run with the same binary and the same unit does nothing at all - no upload, no
@@ -49,7 +57,7 @@ from __future__ import annotations
 from typing import Any
 
 from . import build as build_mod
-from . import feed, progress, ssh, ui
+from . import feed, progress, ssh, starter, ui
 from .config import (
     BINARY_NAME,
     CONTROL_URL,
@@ -57,6 +65,7 @@ from .config import (
     REMOTE_STAGE,
     REMOTE_UNIT,
     REMOTE_UNIT_STAGE,
+    STARTER_UNIT,
     UNIT_NAME,
     UNIT_TEMPLATE,
     HarnessError,
@@ -184,6 +193,7 @@ def deploy(
         "unitChanged": False,
         "restarted": False,
         "sudoMode": None,
+        "starter": None,
         **feed_record,
     }
 
@@ -194,6 +204,12 @@ def deploy(
         # Probed up front rather than at the first root-shaped step, so an image the
         # harness cannot elevate on is diagnosed before anything has been uploaded.
         outcome["sudoMode"] = "sudo -S (password on stdin)" if mule.sudo_needs_password() else "NOPASSWD"
+
+        # --- starter --------------------------------------------------------
+        # Before the binary, because from the moment the agent restarts the starter may act.
+        served_here = outcome.get("feedAgrees") is True
+        if not served_here:
+            outcome["starter"] = starter.hold(mule)
 
         # --- binary ---------------------------------------------------------
         probe = mule.run(f"sha256sum {REMOTE_BIN} 2>/dev/null | cut -d' ' -f1")
@@ -268,6 +284,15 @@ def deploy(
         elif restart:
             ui.info("nothing changed - service left running (use --force to restart anyway)")
 
+        # An earlier deploy may have left it stopped; this build is one it would install itself.
+        if served_here:
+            outcome["starter"] = starter.release(mule)
+        elif outcome["starter"] != starter.ABSENT:
+            ui.warn(
+                f"{STARTER_UNIT} stays stopped, so this frame does not repair its agent until its "
+                f"next boot. To start it sooner: sudo systemctl start {STARTER_UNIT}"
+            )
+
         # --- report ---------------------------------------------------------
         state = mule.run(
             f"systemctl is-active {UNIT_NAME}; systemctl is-enabled {UNIT_NAME}; "
@@ -291,6 +316,7 @@ def deploy(
                 "sha256": outcome["verifiedSha256"],
                 "is-active": outcome["isActive"],
                 "is-enabled": outcome["isEnabled"],
+                "starter": outcome["starter"],
                 # Reported beside the installed version rather than instead of it, because
                 # these two being equal is the whole difference between a deploy that holds
                 # and one the fleet erases on its next tick.

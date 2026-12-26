@@ -56,6 +56,9 @@ UNIT_TEMPLATE = HARNESS_DIR / "assets" / "fl-agent.service"
 AGENT_PROJECT = "src/FrameLink.Agent"
 RID = "linux-arm64"
 BINARY_NAME = "fl-agent"
+# The second program build.sh makes in the same run: what a generated card carries to fetch the
+# agent (version2.md section 3.9). It has a version of its own, in its project file.
+STARTER_NAME = "fl-starter"
 # An amd64 image that cross-compiles to arm64; build/Dockerfile says why.
 BUILD_IMAGE = "framelink-build:cross-amd64"
 
@@ -86,6 +89,9 @@ REMOTE_STAGE = "/tmp/fl-agent.staged"
 REMOTE_BIN = "/usr/local/bin/fl-agent"
 REMOTE_UNIT = "/etc/systemd/system/fl-agent.service"
 UNIT_NAME = "fl-agent.service"
+# Present only on a frame that was made from a generated image. flh/starter.py says why the
+# harness has to know about it.
+STARTER_UNIT = "fl-starter.service"
 
 # The unit is written to /tmp as the login user and then installed into place as root.
 # Writing it directly with `sudo tee` would put the heredoc on sudo's stdin, which is

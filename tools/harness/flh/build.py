@@ -1,17 +1,17 @@
 """Workstation side of the build path - version2.md section 5.2.
 
 Native AOT cannot build for Linux from Windows and building on the mule pollutes the target
-that gets wiped repeatedly, so the binary is produced inside a Linux container on the
+that gets wiped repeatedly, so the binaries are produced inside a Linux container on the
 workstation, run by WSL containers (``wslc``). The container is amd64, like the workstation,
 and cross-compiles to linux/arm64. This module drives that container; ``build/build.sh`` is
 what runs inside it, and ``build/Dockerfile`` describes the toolchain.
 
-A second program for the frames
--------------------------------
-``build`` produces the agent by calling :func:`_publish` once. Another program that goes onto
-the frames is another call, with its own project directory, binary name and metadata file name.
-It lands beside the agent in ``build/out/<rid>/``; the ``FRAME_PROGRAMS`` list in
-``deploy/fleet-manager/Dockerfile`` takes it from there into the Fleet Manager image.
+Two programs, one run
+---------------------
+One run makes the agent and the starter that a generated card carries to fetch it. Both land in
+``build/out/<rid>/``, each with its version beside it, and ``deploy/fleet-manager/Dockerfile``
+takes them from there into the Fleet Manager image. The harness itself installs only the agent;
+the starter reaches a frame on its card and in no other way.
 
 Why the harness calls wslc.exe directly rather than through a shell
 -------------------------------------------------------------------
@@ -41,6 +41,7 @@ from .config import (
     NUGET_CACHE_VOLUME,
     REPO_ROOT,
     RID,
+    STARTER_NAME,
     HarnessError,
 )
 
@@ -155,15 +156,9 @@ def ensure_image(*, rebuild: bool = False) -> None:
 
 
 def _publish(
-    *,
-    project: str,
-    binary_name: str,
-    release_json: str,
-    rid: str,
-    configuration: str,
-    version: str,
+    *, project: str, rid: str, configuration: str, version: str
 ) -> subprocess.CompletedProcess[str]:
-    """Run build.sh in the toolchain container for one program."""
+    """Run build.sh in the toolchain container."""
     argv = [
         _wslc(), "run", "--rm",
         "-v", f"{REPO_ROOT.as_posix()}:/src",
@@ -172,13 +167,11 @@ def _publish(
         "-e", f"FL_PROJECT={project}",
         "-e", f"FL_RID={rid}",
         "-e", f"FL_CONFIG={configuration}",
-        "-e", f"FL_BINARY_NAME={binary_name}",
-        "-e", f"FL_RELEASE_JSON={release_json}",
         "-e", f"FL_VERSION={version}",
         BUILD_IMAGE,
         "bash", BUILD_SCRIPT_IN_CONTAINER,
     ]
-    ui.step(f"Building {project} for {rid} in {BUILD_IMAGE}")
+    ui.step(f"Building {project} and {STARTER_NAME} for {rid} in {BUILD_IMAGE}")
     ui.info(f"version {version}")
     return _run(argv, timeout=3600, what="wslc run (build)")
 
@@ -191,10 +184,10 @@ def build(
     version: str | None = None,
     rebuild_image: bool = False,
 ) -> dict[str, Any]:
-    """Produce the Native AOT binary and its update-feed metadata.
+    """Produce the Native AOT agent with its update-feed metadata, and the starter.
 
-    Returns the ``AgentRelease``-shaped dict that was written to
-    ``build/out/agent-release.json``.
+    ``project`` and ``version`` are the agent's. Returns the ``AgentRelease``-shaped dict that
+    was written to ``build/out/agent-release.json``.
     """
     ui.info(require_wslc())
 
@@ -230,8 +223,6 @@ def build(
 
     result = _publish(
         project=project,
-        binary_name=BINARY_NAME,
-        release_json=RELEASE_JSON.name,
         rid=rid,
         configuration=configuration,
         version=version_string(version),
@@ -269,10 +260,10 @@ def build(
                    "a fault in the project being built, not in the build path.",
                 6: "Publish produced no ELF for the frame's architecture. PublishAot may have "
                    "silently fallen back.",
-                7: "The ELF does not report the version the feed would advertise. build.sh's "
-                   "output names which string it found; the usual cause is "
+                7: "An ELF does not report the version that goes with it. build.sh's output "
+                   "names the program and which string it found; the usual cause is "
                    "IncludeSourceRevisionInInformationalVersion having been dropped.",
-                8: "The published ELF still carries its symbol and debug sections, so the "
+                8: "A published ELF still carries its symbol and debug sections, so the "
                    "strip did not run. build.sh lists every .dbg under build/out with its "
                    "timestamp - delete the stale one and build again.",
                 9: "The container has no arm64 cross toolchain. Run `fl.py build --rebuild-image`.",
@@ -302,6 +293,22 @@ def build(
 
     ui.ok(f"{BINARY_NAME}  {local_size:,} bytes  sha256 {local_sha}")
 
+    # The starter has no metadata file to agree with, because no frame asks for it: a Fleet
+    # Manager reads it from beside the agent when it makes a card. So the check is that both
+    # halves of what it reads are there.
+    starter_path = BUILD_OUT / rid / STARTER_NAME
+    starter_version_path = BUILD_OUT / rid / f"{STARTER_NAME}.version"
+    if not starter_path.is_file() or not starter_version_path.is_file():
+        progress.mark("build-path", "failed", detail=f"build.sh reported success but produced no {STARTER_NAME}")
+        raise HarnessError(
+            f"build.sh exited 0 but {STARTER_NAME} or its version is missing from build/out/{rid}. "
+            "A Fleet Manager built from this could make no card image.",
+            exit_code=6,
+        )
+    starter_sha, starter_size = hash_file(starter_path)
+    starter_version = starter_version_path.read_text(encoding="utf-8").strip()
+    ui.ok(f"{STARTER_NAME} {starter_version}  {starter_size:,} bytes  sha256 {starter_sha}")
+
     artifact = {
         "path": str(BINARY_PATH.relative_to(REPO_ROOT)).replace("\\", "/"),
         "version": release["version"],
@@ -312,11 +319,26 @@ def build(
         "builtUtc": progress.utcnow(),
     }
     progress.set_artifact("agentBinary", artifact)
+    progress.set_artifact(
+        "starterBinary",
+        {
+            "path": str(starter_path.relative_to(REPO_ROOT)).replace("\\", "/"),
+            "version": starter_version,
+            "runtimeIdentifier": rid,
+            "sha256": starter_sha,
+            "sizeBytes": starter_size,
+            "image": BUILD_IMAGE,
+            "builtUtc": artifact["builtUtc"],
+        },
+    )
     progress.bump("builds")
     progress.prove(
         "build-path",
         by="fl.py build",
-        detail=f"{release['version']} {release['runtimeIdentifier']} {local_size} bytes in {BUILD_IMAGE}",
+        detail=(
+            f"{release['version']} {release['runtimeIdentifier']} {local_size} bytes and "
+            f"{STARTER_NAME} {starter_version} {starter_size} bytes in {BUILD_IMAGE}"
+        ),
     )
     return release
 

@@ -1401,6 +1401,7 @@ def _blank() -> dict[str, Any]:
         "environment": _environment(),
         "artifacts": {
             "agentBinary": None,
+            "starterBinary": None,
             "deployed": None,
             # What the Fleet Manager serves, written by `fl.py status` from flh/feed.py. It
             # carries `checked` and `checkedUtc` of its own, because an unread feed and a feed

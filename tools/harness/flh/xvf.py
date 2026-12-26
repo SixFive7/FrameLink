@@ -42,8 +42,8 @@ Read-only, and structurally so
 :data:`READ_COMMANDS` is the complete set of device commands this module can send, and
 :func:`_invocation` raises on anything else. ``GPO_WRITE_VALUE`` and ``dfu-util`` are named
 nowhere in this file except in prose. The only writes to the frame are ``systemctl stop`` and
-``systemctl start`` of ``fl-agent.service``, which are :func:`hold` and :func:`release` and
-nothing else.
+``systemctl start`` of ``fl-agent.service``, and of ``fl-starter.service`` where there is one,
+which are :func:`hold` and :func:`release` and nothing else.
 
 An allowlist alone is only as safe as the last edit to it, and this one has now been edited
 once - so :func:`_invocation` enforces **three** gates that a single edit cannot defeat
@@ -86,7 +86,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from . import ssh, ui
+from . import ssh, starter, ui
 from .config import RUNS_DIR, HarnessError
 
 #: The agent's unit. The only thing on the frame this module starts or stops.
@@ -458,11 +458,15 @@ def _usb_identity(mule: ssh.Mule) -> tuple[list[dict[str, str]], str]:
 def hold() -> dict[str, Any]:
     """Stop the agent and prove it is stopped, so an array may be connected safely.
 
+    A frame with a starter has that stopped first. It leaves an agent alone that was stopped
+    cleanly, and starts one whose stop systemd recorded as ``failed``.
+
     Idempotent: stopping an already-stopped unit changes nothing, and the timestamps printed
     are then the earlier stop's, which is still the number :func:`read` needs.
     """
     with ssh.connect() as mule:
         ui.step(f"Stopping {UNIT} on {mule.host}")
+        starter_state = starter.hold(mule)
         mule.run_privileged(f"systemctl stop {UNIT}", timeout=120).check(f"systemctl stop {UNIT}")
 
         state = _show(
@@ -501,8 +505,8 @@ def hold() -> dict[str, Any]:
         ui.info("  3. run:  python tools/harness/fl.py array read")
         ui.info("")
         ui.info("The frame's photographs stop while the agent is stopped; `array release` brings")
-        ui.info("them back. Nothing restarts the agent on its own - Restart=always does not")
-        ui.info("apply to a unit an operator stopped.")
+        ui.info("them back. Until then nothing starts the agent but a reboot: Restart=always does")
+        ui.info("not apply to a unit an operator stopped, and a starter is stopped with it.")
 
         return {
             "activeState": active,
@@ -510,6 +514,7 @@ def hold() -> dict[str, Any]:
             "inactiveEnterTimestampMonotonic": state.get("InactiveEnterTimestampMonotonic", ""),
             "arraysAttached": len(devices),
             "xvfHostProcesses": stray,
+            "starter": starter_state,
         }
 
 
@@ -715,6 +720,7 @@ def release(*, timeout_s: float = CONVERGE_TIMEOUT_S) -> dict[str, Any]:
     with ssh.connect() as mule:
         ui.step(f"Starting {UNIT} on {mule.host}")
         mule.run_privileged(f"systemctl start {UNIT}", timeout=120).check(f"systemctl start {UNIT}")
+        starter.release(mule)
 
         invocation = _show(mule, "InvocationID").get("InvocationID", "")
         if not invocation:
