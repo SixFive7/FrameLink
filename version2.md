@@ -930,8 +930,8 @@ the choice stays legible.
 volume, sized in the reasoning for a SQLite file, and does not account for a 2.98 GB base image
 plus a working copy plus an artifact. That is stated here rather than left to surface as a full
 disk that takes the database down with it. Three mitigations, all implemented: the image directory
-is separately configurable (`FRAMELINK_IMAGE_DIR`) and **both compose files now point it at a
-second volume of its own** (decision 88), so neither the base image nor the artifact is ever on the
+is separately configurable (`FRAMELINK_IMAGE_DIR`) and **the stack file and the workstation's start
+script both point it at a second volume of its own** (decision 88), so neither the base image nor the artifact is ever on the
 volume holding the database; a
 free-space check runs **before** anything is copied and refuses with the required and available
 figures rather than half-writing an image; and exactly one build runs at a time, with the finished
@@ -1052,11 +1052,10 @@ accelerates is still ahead rather than behind.
 ### 5.2 Build path
 
 Native AOT cannot cross-compile from Windows, and building on the mule pollutes the target that
-gets wiped repeatedly. **Proven path: an emulated `linux/arm64` container on the workstation**
-(verified end to end — §6.1). A cross-compiling x64 container
-(`dotnet-buildtools/prereqs:azurelinux-3.0-net10.0-cross-arm64`) is the speed optimisation to
-benchmark later; GitHub Actions arm64 runners are the eventual CI lane. The same Docker
-environment runs the Fleet Manager in development, so the server is not needed until Mn+2.
+gets wiped repeatedly. **Proven path: an amd64 container on the workstation that cross-compiles to
+`linux/arm64`** (`build/Dockerfile`, decision 101). One run makes the agent and the starter, in 85
+to 111 s. GitHub Actions arm64 runners are the eventual CI lane. WSL containers also run the Fleet
+Manager in development, so the server is not needed until Mn+2.
 
 ### 5.3 Hardware prerequisites
 
@@ -1084,13 +1083,10 @@ Supplied in-session, never written to any file (repo rule §1.2):
 1. **Frame SSH** — hostname/IP and password. ✅ available
 2. **Home Assistant** at `http://10.20.30.250:8123` — port verified against the live instance
    2026-08-15 (§6.1) — plus the frame's plug entity and authorisation to switch it. ✅ available
-3. **Docker Desktop running** (ideally auto-starting) — unlocks both the build container and
-   the development Fleet Manager. ✅ auto-starting, verified 2026-08-24: a `Docker Desktop`
-   entry in `HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Run` and `AutoStart = True` in
-   Docker Desktop's own `settings-store.json`. The ⚠ that stood here — "was not running;
-   started manually" — was true on 2026-08-15 and had outlived its condition. The development
-   Fleet Manager is itself a `restart: unless-stopped` container now (§3.1, guide 15), so it
-   comes back with the daemon rather than being started by hand.
+3. **WSL containers (`wslc`)**, which come with WSL. They run both the build container and the
+   development Fleet Manager. ✅ 3.0.5 in use since 2026-12-26. Only from a window without
+   administrator rights: an elevated one has containers and volumes of its own. The Fleet Manager is
+   started with `deploy/fleet-manager/wslc-up.ps1` (guide 15).
 4. **GitHub push access.** ✅ working
 5. **At Mn+2 only:** Portainer API, PortainerCompose stack authorisation, DNS + Traefik route
    for `framelink.huisman.io`.
@@ -1133,6 +1129,7 @@ Supplied in-session, never written to any file (repo rule §1.2):
 |---|---|
 | **Full build→deploy→run loop** | ✅ **PROVEN.** Native AOT `linux-arm64` built in an emulated arm64 container, deployed to the frame in 0.1 s, executed: `arch=Arm64, Debian GNU/Linux 13 (trixie), .NET 10.0.11`. Binary **1.35 MB**, links only `libc`/`libm`. |
 | Docker | Installed, **was not running**; now `linux/amd64 server 29.7.2`, arm64 emulation confirmed |
+| WSL containers | ✅ 2026-12-26: `wslc` 3.0.5 replaces Docker Desktop on the workstation. The cross-compiled arm64 build, the Fleet Manager image, LiveKit and card image generation all run under it. Not yet proven: a frame reaching it over the LAN |
 | Workstation | 32 cores, 128 GB RAM, 506 GB free, WSL2 + Hyper-V |
 | Toolchain | .NET SDK 10.0.302, Node v26.7.0 / npm 11.19.0, Git 2.55.0 |
 | Frame | Pi 5 Model B Rev 1.0, Trixie, aarch64, kernel 6.12.75, 107 GB free of 119 GB |
@@ -1153,8 +1150,8 @@ Supplied in-session, never written to any file (repo rule §1.2):
 
 **Cleared:**
 
-- **Native AOT arm64** — proven end to end. Windows→Linux AOT is unsupported (irrelevant given
-  Docker). Target `net10.0` (LTS, EOL 2028-11); .NET 8 and 9 both EOL 2026-11-10.
+- **Native AOT arm64** — proven end to end. Windows→Linux AOT is unsupported (irrelevant: it
+  is built in a Linux container). Target `net10.0` (LTS, EOL 2028-11); .NET 8 and 9 both EOL 2026-11-10.
 - **LiveKit** — static amd64/arm64 binaries, Apache-2.0, no default telemetry, fully
   configurable by env var or file, no init-system dependency.
 - **Immich Kiosk** — standalone `Linux_arm64` binary (7.4 MB, Go, AGPL-3.0), v0.42.0.
@@ -1481,6 +1478,7 @@ The record of *what was decided and why*, in the order decided.
 | 98 | A frame may restart itself while it gets somewhere | **The second restart limit earns back one restart for each hour the agent runs, three at most, and is filled when the frame makes progress or a person presses restart** (§2.5, decisions 67 and 79). Five minutes of running used to fill it, so a loop that always died just after five minutes restarted its frame about ten times an hour for ever, under decision 79's floor. Progress is more checks in order in one pass than this frame ever had since a person last intervened. It is a high-water mark, so going back and forth earns nothing and it is finite. It also clears the attempts of a loop that is not yet given up on, so a first installation that still advances is not stopped by the first limit either. An operator adopting the frame starts the mark and grants nothing itself. The hour is made of minutes kept across restarts and measured by a clock that cannot jump. All three files are counted and never parsed; absent, damaged or unwritable, they can only cost restarts. The restarts a repair plans are not counted here. |
 | 99 | The card carries a starter, never the agent | **A generated image holds one program of ours, `fl-starter`, and the agent is always fetched from the Fleet Manager** (§2.8, §3.9, §4.3). A card with the agent on it grows old with every release; a card with the starter stays good until the starter changes, which is meant to be seldom. <br><br>**What it does.** It finds the Fleet Manager with the agent's own discovery code (its own remembered address, then `framelink.conf` on the boot partition, then mDNS), asks `/agent/release/<runtime>`, downloads that build, checks it, puts it at `/usr/local/bin/fl-agent` and runs `fl-agent install --control-url … [--lan-url …]`. The agent writes and starts its own unit, so a card holds nothing about how an agent is started. <br><br>**What it does not do.** It knows no graph, setting, identity or adoption. It never restarts the machine, never compares versions, never replaces itself, and says one sentence on the screen and nothing more. <br><br>**Checks before the file gets the agent's name:** the release is for this kind of computer; the size is between 1 byte and 256 MB and exactly the promised one; the SHA-256 is the promised one; the file is a 64-bit Linux program for this processor. Then the bytes are forced onto the card, and one rename puts the file in place. A power cut at any moment leaves no agent or a whole one. <br><br>**After the hand-over systemd starts the agent by itself at every boot.** A frame that has an agent needs neither the server nor the starter to come up. The running agent alone checks the version: in the handshake at every connection and every hour (§2.8). The starter looks once a minute whether systemd has given up on the agent, the one fault an agent cannot repair itself. It then asks the server again and installs only a build that differs from the one on the card, so the brake in the agent's unit stays in force. An agent that a person stopped, disabled or masked is left alone. <br><br>**The starter is not updated on a frame.** A change to it is a new image, and frames in use keep the one they have. If that is ever not enough, the running agent can replace the file like any other. <br><br>**What cards already made rely on, so none of it may change:** `GET /agent/release/<runtime>` with the frozen `AgentRelease`; the path `/usr/local/bin/fl-agent`; the unit name `fl-agent.service`; `fl-agent install` with `--control-url` and `--lan-url` and exit code 0 for success; the keys `control-url` and `control-lan-url`. `StarterContractTests` holds the agent to them. |
 | 100 | The microphone's firmware question stands until somebody answers it | **Once a firmware write is authorised, the whole pass stops and the frame asks for permission, with two answers, Yes and Shut down, and it goes on asking until one of them is given or the operator answers from the Fleet Manager** (§2.4, §2.5, §3.6, decisions 91, 93 and 94). Part 4 of decision 93 is replaced by what stands here about the completion screen. <br><br>**The operator's words**, 24 August 2026: *"That screen should sit there forever. I don't understand why we would proceed with doing anything else after 30 minutes."* And: *"If the wrong firmware is detected, everything stops until the user grants to flash the device or presses the shutdown button. Period."* And: *"The fleet manager can override the question and answer it remotely after acknowledging the risk of starting a flash without being present."* <br><br>**What was wrong.** The question left the screen after thirty minutes and came back six hours later. It could also be up while the pass was still changing and restarting the frame for something else, so a Yes could be cut off by a restart. <br><br>**The question.** It shows which unit was found, which firmware runs on it now and which will be written, and it says not to unplug the frame. The browser screen has two real buttons. They do nothing for the first second, and a press counts only for the screen it was made on, so a tap meant for an earlier screen is never a Yes. The text screen reads one finger, as in decision 94: five seconds and letting go is Yes, ten seconds and letting go is Shut down. Holding too long therefore ends in the safe answer. A frame without a touchscreen names the Fleet Manager as the place to answer. The question has no clock. It steps aside for a call and comes back after it, and it is asked again when the agent restarts, because a Yes is kept for as long as the agent runs and no longer. <br><br>**The order.** The question appears when `firmware.xvf3800.consent` is what stopped the pass, and not before. While another step still has work the firmware waits for it. A Yes starts the next pass at once, and a screen says that the answer was heard until the write begins. <br><br>**The outcome stays until somebody puts it away**, for success and for failure. The write is followed by a restart that used to take the outcome off the screen within seconds, so it is now kept on the card and shown again afterwards. If the check after the restart finds that the write did not hold, the screen says so. On a frame that cannot be touched, the retry in the Fleet Manager puts it away. <br><br>**A report never disturbs a write.** The outcome is on the screen before the Fleet Manager hears of it. A report that fails is written to the journal, one that hangs is left after thirty seconds, and neither changes what the write is recorded as. <br><br>**The Fleet Manager** tells the frame to look again when an authorisation is given and when it is taken back. A frame that is offline gets the setting when it connects and starts the same steps over by itself. <br><br>**Not proven:** no frame has shown any of this. The buttons were pressed in a desktop browser and the holds were simulated; the touch panel, the text screen at its real size and a real write with the restart after it are open. |
+| 101 | Containers on the workstation | **WSL containers (`wslc`) replace Docker Desktop for building and for the development Fleet Manager; production stays a Docker stack** (§5.2, §5.4, decisions 60, 61, 87 and 88). `wslc` has no compose, no `--platform` and no emulation. So the agent and the starter are cross-compiled in an amd64 container, and `framelink.dev.yml` is replaced by `wslc-up.ps1` and `wslc-down.ps1`. <br><br>**The launcher never creates the data volume.** `wslc run -v name:/path` silently makes an empty one, and a Fleet Manager on it looks healthy and knows no frame. This takes over what `external: true` did in decision 61. It also refuses an elevated window, a second server on one volume and an address this PC does not have. <br><br>**The build context filter is the `.dockerignore` at the root**, because `wslc` ignores one beside the Dockerfile without a word. <br><br>**The image starts in `/app`.** Images made before 2026-12-26 started in the data directory, found no `wwwroot` and showed a stand-in page while every health check passed. `build-image.sh` now asks for a file of the console. |
 
 ## Appendix B — Open items
 
@@ -1522,8 +1520,8 @@ Not blockers for starting; each has a recorded default that applies unless overr
      fleet. So "security updates flow" is no longer a policy taken on trust — a frame that stopped
      taking them shows up as the one sitting on older versions than its neighbours, which is the
      signal this item's *visible and centrally changeable* was reaching for.
-5. **Cross-compile benchmark** — emulated arm64 builds are proven; measure whether the
-   cross-compiling container is worth adopting.
+5. **Cross-compile benchmark** — closed by decision 101. There is no emulator on the workstation any
+   more, so cross-compiling is the only path.
 6. **An upstream bind address for Immich Kiosk** — an open request to the
    [Immich Kiosk project](https://github.com/damongolding/immich-kiosk) for a host or bind
    setting beside the existing `port`. Decision 56 accepts a LAN-wide bind because v0.42.0 offers
