@@ -1,45 +1,52 @@
 #!/usr/bin/env bash
 #
-# Builds the FrameLink Fleet Manager container image (version2.md milestone Mn+2).
+# Builds the FrameLink Fleet Manager container image (version2.md milestone Mn+2) with WSL
+# containers, `wslc`, on a Windows workstation, from Git Bash.
 #
-# The workstation-side counterpart of build/build.sh: that one runs *inside* an emulated arm64
-# container and produces the agent ELF; this one runs *outside* and produces the server image.
-# Same conventions on purpose — environment variables for every input, a version derived from git
-# with `.dirty` when the tree is not clean, and exit codes a caller can turn into states.
+# The counterpart of build/build.sh: that one runs *inside* the cross-compiling container and
+# produces the frames' programs; this one runs *outside* and produces the server image that
+# carries them. Same conventions on purpose — environment variables for every input, a version
+# derived from git with `.dirty` when the tree is not clean, and exit codes a caller can turn into
+# states.
 #
 #   bash deploy/fleet-manager/build-image.sh
-#   FL_TAG=framelink/fleet-manager bash deploy/fleet-manager/build-image.sh
-#   FL_RID=linux-arm64 FL_PLATFORM=linux/arm64 bash deploy/fleet-manager/build-image.sh
+#   FL_SAVE_TO=C:/somewhere/fleet-manager.tar bash deploy/fleet-manager/build-image.sh
+#
+# There is no platform input: wslc has no --platform option and builds for the machine it runs on.
 #
 # Inputs (all optional):
 #   FL_TAG        image repository                     (default framelink/fleet-manager)
 #   FL_VERSION    version string                       (default 0.0.0+<short-sha>[.dirty])
 #   FL_RID        .NET runtime identifier              (default linux-x64)
-#   FL_PLATFORM   docker platform                      (default linux/amd64)
 #   FL_SDK_IMAGE  build-stage base image               (default mcr.microsoft.com/dotnet/sdk:10.0)
 #   FL_RUNTIME_IMAGE delivered image's base            (default debian:trixie-slim)
 #   FL_LATEST     also tag :latest, 1 or 0             (default 1)
-#   FL_SAVE_TO    write a `docker save` tarball here   (default unset - no tarball)
+#   FL_SAVE_TO    write a `wslc save` tarball here     (default unset - no tarball)
 #
 # Outputs:
-#   <FL_TAG>:<version-tag>   the immutable tag. THIS is what a compose file names.
+#   <FL_TAG>:<version-tag>   the immutable tag. THIS is what the launcher and a stack file name.
 #   <FL_TAG>:latest          a convenience alias, never what production references.
 #
 # Exit codes:
 #   0  success
-#   4  docker is not available
+#   4  wslc is not available
 #   5  the repository root does not look like this repository
-#   6  docker build failed
-#   7  the built image does not run, or does not report the version it was tagged with
+#   6  wslc build failed
+#   7  the built image does not run, does not report the version it was tagged with, does not
+#      serve the web console, or carries other frame programs than build/out holds
 
 set -euo pipefail
+
+# Git Bash rewrites any argument that starts with a slash into a Windows path before a Windows
+# program sees it, so `wslc exec ... cat /app/...` would ask for 'C:/Program Files/Git/app/...'.
+# Paths that ARE Windows paths go through cygpath below instead.
+export MSYS_NO_PATHCONV=1
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "${HERE}/../.." && pwd)"
 
 FL_TAG="${FL_TAG:-framelink/fleet-manager}"
 FL_RID="${FL_RID:-linux-x64}"
-FL_PLATFORM="${FL_PLATFORM:-linux/amd64}"
 FL_SDK_IMAGE="${FL_SDK_IMAGE:-mcr.microsoft.com/dotnet/sdk:10.0}"
 FL_RUNTIME_IMAGE="${FL_RUNTIME_IMAGE:-debian:trixie-slim}"
 FL_LATEST="${FL_LATEST:-1}"
@@ -47,26 +54,33 @@ FL_LATEST="${FL_LATEST:-1}"
 say() { printf '[image] %s\n' "$*"; }
 die() { printf '[image] ERROR: %s\n' "$1" >&2; exit "${2:-1}"; }
 
-command -v docker >/dev/null 2>&1 || die "docker is not on PATH. Docker Desktop must be running (§5.4 item 3)." 4
-docker version --format '{{.Server.Version}}' >/dev/null 2>&1 \
-    || die "the Docker daemon is not responding. Start Docker Desktop." 4
+# wslc has no --format templates, only whole JSON. This takes the first value of one key from it,
+# which is enough for the keys asked for here, each of which occurs once or means the same thing
+# wherever it occurs.
+json_first() { grep -oE "\"$1\": *(\"[^\"]*\"|[0-9]+)" | head -1 | sed -E 's/^"[^"]*": *//; s/^"//; s/"$//'; }
+
+command -v wslc >/dev/null 2>&1 || die "wslc is not on PATH. It comes with WSL: 'wsl --update' installs it." 4
+wslc container ls >/dev/null 2>&1 \
+    || die "wslc is installed and its session does not answer. 'wslc container ls' says why." 4
 
 [ -f "${REPO}/FrameLink.slnx" ] || die "${REPO} does not contain FrameLink.slnx" 5
 [ -f "${REPO}/src/FrameLink.Control/FrameLink.Control.csproj" ] || die "the Fleet Manager project is missing" 5
+# Without this file the whole checkout is the context, archive/ and its 120 GB image included.
+[ -f "${REPO}/.dockerignore" ] || die "${REPO}/.dockerignore is missing, and it is what keeps the context small" 5
 
 # ---------------------------------------------------------------------------
 # The version. Same derivation as tools/harness/flh/build.py so that an agent and a Fleet Manager
 # built from one commit carry one number: the short SHA, plus `.dirty` when the tree has
 # uncommitted changes. A dirty build is not reproducible and must never be mistaken for one.
 #
-# The DOCKER TAG is not the same string, and cannot be: an OCI tag may not contain '+'. So the
+# The IMAGE TAG is not the same string, and cannot be: an OCI tag may not contain '+'. So the
 # version keeps its '+' for the binary and the label, and the tag substitutes '-'. Both are
 # recorded, and the smoke test below proves they still describe the same artifact.
 # ---------------------------------------------------------------------------
 if [ -z "${FL_VERSION:-}" ]; then
-    SHA="$(git -C "${REPO}" rev-parse --short=7 HEAD 2>/dev/null || echo unknown)"
+    SHA="$(git -C "$(cygpath -m "${REPO}")" rev-parse --short=7 HEAD 2>/dev/null || echo unknown)"
     DIRTY=""
-    if [ -n "$(git -C "${REPO}" status --porcelain 2>/dev/null)" ]; then
+    if [ -n "$(git -C "$(cygpath -m "${REPO}")" status --porcelain 2>/dev/null)" ]; then
         DIRTY=".dirty"
     fi
     FL_VERSION="0.0.0+${SHA}${DIRTY}"
@@ -76,23 +90,29 @@ VERSION_TAG="${FL_VERSION//+/-}"
 
 say "repo=${REPO}"
 say "version=${FL_VERSION}  tag=${FL_TAG}:${VERSION_TAG}"
-say "platform=${FL_PLATFORM}  rid=${FL_RID}"
+say "rid=${FL_RID}"
 
-if [ -f "${REPO}/build/out/linux-arm64/fl-agent" ]; then
-    say "agent payload: linux-arm64 $(cat "${REPO}/build/out/linux-arm64/fl-agent.version" 2>/dev/null || echo '(no version sidecar)')"
-else
+# Every program build.sh left for the frames, by its version sidecar. Today that is fl-agent; a
+# second one appears here by itself.
+PAYLOAD=()
+for sidecar in "${REPO}"/build/out/linux-arm64/*.version; do
+    [ -f "${sidecar}" ] || continue
+    PAYLOAD+=("$(basename "${sidecar}" .version)")
+    say "frame program: linux-arm64 $(basename "${sidecar}" .version) $(cat "${sidecar}")"
+done
+if [ ! -f "${REPO}/build/out/linux-arm64/fl-agent" ]; then
     say "agent payload: NONE. This image will serve no agent binary; run 'fl.py build' first if the"
     say "               fleet is expected to self-update from it (§2.8)."
 fi
 
 # ---------------------------------------------------------------------------
 # Build. The context is the repository root — the publish reads src/, the committed wwwroot and
-# build/out — and the context filter is deploy/fleet-manager/Dockerfile.dockerignore, which
-# BuildKit picks up from the Dockerfile's own path.
+# build/out — and the context filter is the .dockerignore at that root. The Dockerfile prints how
+# much of the checkout arrived, which is how a filter that has stopped working shows itself.
 # ---------------------------------------------------------------------------
 BUILD_ARGS=(
-    --platform "${FL_PLATFORM}"
-    --file "${HERE}/Dockerfile"
+    --progress plain
+    --file "$(cygpath -m "${HERE}/Dockerfile")"
     --build-arg "SDK_IMAGE=${FL_SDK_IMAGE}"
     --build-arg "RUNTIME_IMAGE=${FL_RUNTIME_IMAGE}"
     --build-arg "FL_RID=${FL_RID}"
@@ -104,8 +124,8 @@ if [ "${FL_LATEST}" = "1" ]; then
     BUILD_ARGS+=(--tag "${FL_TAG}:latest")
 fi
 
-say "docker build ..."
-docker build "${BUILD_ARGS[@]}" "${REPO}" || die "docker build failed" 6
+say "wslc build ..."
+wslc build "${BUILD_ARGS[@]}" "$(cygpath -m "${REPO}")" || die "wslc build failed" 6
 
 # ---------------------------------------------------------------------------
 # Smoke test. §0 principle 4 is "never fabricate": a script that prints "built" without ever
@@ -115,17 +135,21 @@ docker build "${BUILD_ARGS[@]}" "${REPO}" || die "docker build failed" 6
 # with no configuration at all and see whether it serves. §3.2 makes that a designed state — an
 # unconfigured instance comes up and explains itself — so a container that does NOT answer here is
 # unambiguously broken rather than merely unconfigured.
+#
+# --cap-drop ALL because that is how the launcher and the stack file run it.
 # ---------------------------------------------------------------------------
 say "smoke test: starting the image with no configuration (§3.2's unconfigured state)"
-CONTAINER="$(docker run --rm --detach --platform "${FL_PLATFORM}" \
-    --publish 127.0.0.1:0:8080 \
+CONTAINER="$(wslc run --rm --detach --cap-drop ALL \
+    --publish 127.0.0.1::8080 \
     --env FRAMELINK_LIVEKIT_ENABLED=false \
-    "${FL_TAG}:${VERSION_TAG}")" || die "the built image would not start" 7
+    "${FL_TAG}:${VERSION_TAG}" | tr -d '\r')" || die "the built image would not start" 7
 
-cleanup() { docker rm --force "${CONTAINER}" >/dev/null 2>&1 || true; }
+cleanup() { wslc rm --force "${CONTAINER}" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 
-ADDRESS="$(docker port "${CONTAINER}" 8080/tcp | head -1)"
+PORT="$(wslc inspect --type container "${CONTAINER}" | json_first HostPort)"
+[ -n "${PORT}" ] || die "wslc gave the container no port on 127.0.0.1" 7
+ADDRESS="127.0.0.1:${PORT}"
 say "container ${CONTAINER:0:12} on ${ADDRESS}"
 
 HEALTHY=0
@@ -138,7 +162,7 @@ for _ in $(seq 1 40); do
 done
 
 if [ "${HEALTHY}" != "1" ]; then
-    docker logs "${CONTAINER}" 2>&1 | tail -40 | sed 's/^/[image]   /' >&2
+    wslc logs "${CONTAINER}" 2>&1 | tail -40 | sed 's/^/[image]   /' >&2
     die "the container started but never answered /healthz" 7
 fi
 
@@ -148,14 +172,30 @@ case "${STATUS}" in
     *) die "/api/status did not name FRAMELINK_OPERATOR_PASSWORD: ${STATUS}" 7 ;;
 esac
 
-SIZE="$(docker image inspect --format '{{.Size}}' "${FL_TAG}:${VERSION_TAG}")"
-say "image ${FL_TAG}:${VERSION_TAG}  ${SIZE} bytes"
-say "digest $(docker image inspect --format '{{.Id}}' "${FL_TAG}:${VERSION_TAG}")"
+# The page at / cannot answer this question: a server that cannot find its console answers / with
+# a stand-in and a 200. A file that exists only in wwwroot can, and for four months nothing asked.
+curl -fsS --max-time 4 "http://${ADDRESS}/favicon.svg" >/dev/null 2>&1 \
+    || die "the image does not serve the web console: /favicon.svg is not there. See WORKDIR in the Dockerfile." 7
+say "the web console is served"
+
+# What the image will hand to the frames is what build/out holds. A cached build layer or a
+# context filter that is too wide would otherwise ship an older agent under a new tag, and every
+# frame in the house would move to it.
+for program in ${PAYLOAD[@]+"${PAYLOAD[@]}"}; do
+    WANT="$(cat "${REPO}/build/out/linux-arm64/${program}.version")"
+    HAVE="$(wslc exec "${CONTAINER}" cat "/app/agent/linux-arm64/${program}.version" 2>/dev/null | tr -d '\r' || true)"
+    [ "${HAVE}" = "${WANT}" ] || die "the image carries ${program} '${HAVE:-nothing}', build/out holds '${WANT}'" 7
+    say "the image serves ${program} ${HAVE} to the frames"
+done
+
+INSPECT="$(wslc image inspect "${FL_TAG}:${VERSION_TAG}")"
+say "image ${FL_TAG}:${VERSION_TAG}  $(printf '%s' "${INSPECT}" | json_first Size) bytes"
+say "digest $(printf '%s' "${INSPECT}" | json_first Id)"
 
 if [ -n "${FL_SAVE_TO:-}" ]; then
-    say "docker save -> ${FL_SAVE_TO}"
-    docker save "${FL_TAG}:${VERSION_TAG}" -o "${FL_SAVE_TO}"
+    say "wslc save -> ${FL_SAVE_TO}"
+    wslc save --output "$(cygpath -m "${FL_SAVE_TO}")" "${FL_TAG}:${VERSION_TAG}"
     say "saved $(stat -c %s "${FL_SAVE_TO}" 2>/dev/null || echo '?') bytes"
 fi
 
-say "done. Deploy with FRAMELINK_IMAGE=${FL_TAG}:${VERSION_TAG}"
+say "done. Start it with FRAMELINK_IMAGE=${FL_TAG}:${VERSION_TAG}"
