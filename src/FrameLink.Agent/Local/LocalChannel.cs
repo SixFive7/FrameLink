@@ -392,7 +392,8 @@ public sealed record StageMessage
     /// v1's <c>{"cmd":"toggle"}</c>, which used to arrive over a WebSocket server the GPIO daemon
     /// ran on <c>127.0.0.1:8889</c>. The catalog retires that port outright ("an internal detail of
     /// the v1 split between daemon and SPA; with both inside one binary there is no port"), so the
-    /// press rides the one local origin the page is already connected to.
+    /// press rides the one local origin the page is already connected to. It carries <c>hangup</c> when
+    /// the button is pressed while this frame's own screen covers a call (decision 107).
     /// </para>
     /// <para>
     /// It carries <c>reload</c> when §2.10's page-refresh behaviour has found the running document

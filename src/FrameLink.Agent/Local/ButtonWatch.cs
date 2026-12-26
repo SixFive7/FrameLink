@@ -88,6 +88,9 @@ public sealed class ButtonWatch
     /// <summary>The command a press sends to the page.</summary>
     public const string ToggleCommand = "toggle";
 
+    /// <summary>The command a press sends while the agent's own screen covers a call.</summary>
+    public const string HangUpCommand = "hangup";
+
     /// <summary>Guide 11's <c>bounce_time=0.05</c>, in the units libgpiod wants.</summary>
     public static TimeSpan Debounce { get; } = TimeSpan.FromMilliseconds(50);
 
@@ -291,7 +294,13 @@ public sealed class ButtonWatch
 
         var frame = _services.Stage();
 
-        if (!frame.ProductRuns)
+        // The agent's screen is only a layer over the page. A call that was there first goes on under
+        // it, with its camera and its microphone, and this button is the one way to end it (decision
+        // 107). Said as "hang up" and not as a toggle: what the agent knows of a call can be a heartbeat
+        // old, and a toggle that came too late would start one behind that screen.
+        var hangsUp = !frame.ProductRuns && _services.Channel.InCall;
+
+        if (!frame.ProductRuns && !hangsUp)
         {
             // §2.6 gives the agent the screen whenever the product is not running, and a toggle
             // into a call that cannot start is not a repair. The press is still counted, so
@@ -304,10 +313,12 @@ public sealed class ButtonWatch
         try
         {
             await _services.Channel
-                .PublishAsync(frame with { Command = ToggleCommand }, cancellationToken)
+                .PublishAsync(frame with { Command = hangsUp ? HangUpCommand : ToggleCommand }, cancellationToken)
                 .ConfigureAwait(false);
 
-            _services.Log.Info($"The call button was pressed ({source}); the frame was told to switch mode.");
+            _services.Log.Info(hangsUp
+                ? $"The call button was pressed ({source}); the call under this frame's own screen was ended."
+                : $"The call button was pressed ({source}); the frame was told to switch mode.");
         }
         catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
         {

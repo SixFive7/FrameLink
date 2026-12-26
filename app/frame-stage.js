@@ -58,6 +58,7 @@ let lastBeat = 0;
 let painted = false;
 let inCall = false;
 let reloadWanted = false;
+let covered = false;
 
 // Both new fields are stamped here rather than at each call site, because the agent reads them as
 // *levels* and a message that omitted them would read as "not in a call, document age unknown" —
@@ -395,6 +396,10 @@ function render(stage) {
   // rung", rendered only once the fault rate says somebody has to look at this frame.
   banner(stage.supervisionOverlay);
 
+  // The question about the microphone is the one screen that makes way for a call, so that one does
+  // not keep the app from answering.
+  cover(!stage.productRuns && stage.flashPhase !== 'asking');
+
   if (stage.flashHeadline) {
     renderFlash(element, stage);
     return;
@@ -508,6 +513,14 @@ function render(stage) {
   }
 }
 
+// Whether the agent's own screen is in front of the app. The app does not answer a call by itself
+// then: nobody in the room could see that they are seen and heard.
+function cover(on) {
+  if (covered === on) return;
+  covered = on;
+  window.dispatchEvent(new CustomEvent('framelink-covered', { detail: on }));
+}
+
 function banner(text) {
   let strip = document.getElementById('framelink-supervision');
 
@@ -567,7 +580,12 @@ export function callEnded() {
   if (reloadWanted) location.reload();
 }
 
-window.frameLinkStage = { callStarted, callEnded };
+/** Whether the agent's own screen covers the app right now. */
+export function isCovered() {
+  return covered;
+}
+
+window.frameLinkStage = { callStarted, callEnded, isCovered };
 
 loadConfiguration();
 connect();

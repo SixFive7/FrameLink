@@ -93,6 +93,7 @@ class FrameApp extends LitElement {
     this._probeMisses = 0;
     this._probeBackoff = PROBE_BACKOFF_MIN_MS;
     this._byId = new Map();
+    this._unanswered = false;
     this.call = null;
   }
 
@@ -105,6 +106,7 @@ class FrameApp extends LitElement {
     // is inside the agent now, so a press arrives on the same channel frame-stage.js already
     // holds and is re-broadcast as this event. The dev keyboard 'c' remains a fallback.
     window.addEventListener('framelink-command', this._onControl);
+    window.addEventListener('framelink-covered', this._onCovered);
     this._reviewCall();
   }
 
@@ -112,6 +114,7 @@ class FrameApp extends LitElement {
     super.disconnectedCallback();
     window.removeEventListener('keydown', this._onKey);
     window.removeEventListener('framelink-command', this._onControl);
+    window.removeEventListener('framelink-covered', this._onCovered);
     clearTimeout(this._iframeTimer);
     clearTimeout(this._probeTimer);
   }
@@ -217,22 +220,54 @@ class FrameApp extends LitElement {
     if (track.kind === 'audio') {
       if (kind === 'sub') this._audioSink().appendChild(track.attach());
       else track.detach().forEach((el) => el.remove());
+      this._voices();
       return;
     }
     const rec = this._ensure(p);
     rec.track = kind === 'sub' ? track : null;
     this._sync();
-    if (kind === 'sub' && this.mode === 'slideshow') this.enterCall();   // auto-answer
+    if (kind === 'sub') this._answer();
   }
 
   _onParticipant({ kind, p }) {
     if (kind === 'join') {
       this._ensure(p);
       this._sync();
-      if (this.mode === 'slideshow') this.enterCall();   // auto-answer
+      this._answer();
     } else {
       this._remove(p.identity);
     }
+  }
+
+  // Not behind the agent's own screen: it says that this frame is being put right, or that it has
+  // stopped, and nobody in the room could see that somebody has begun to look and listen. The caller
+  // sees what a frame that does not answer always looks like: no picture of it, or its dark tile.
+  _answer() {
+    if (this.mode !== 'slideshow') return;
+    if (this._covered()) {
+      this._unanswered = true;
+      return;
+    }
+    this.enterCall();
+  }
+
+  _covered() { return !!window.frameLinkStage && window.frameLinkStage.isCovered(); }
+
+  // The event that was not answered does not come again, so it is answered late when the caller is
+  // still there. An idle frame is there as well, muted, and that is nobody calling.
+  _onCovered = () => {
+    this._voices();
+    if (this._covered() || !this._unanswered) return;
+    this._unanswered = false;
+    if (this.participants.some((r) => r.track && !r.track.isMuted)) this._answer();
+  };
+
+  // The tracks of everybody in the room stay attached between calls. So behind that screen the voice
+  // of somebody who was not answered, or who was hung up on, has to be silenced here.
+  _voices() {
+    if (!this._sink) return;
+    const silent = this.mode !== 'call' && this._covered();
+    for (const el of this._sink.children) el.muted = silent;
   }
 
   _onMute({ p, muted }) { const r = this._byId.get(p.identity); if (r) { r.muted = muted; this._sync(); } }
@@ -343,6 +378,7 @@ class FrameApp extends LitElement {
   async enterCall() {
     if (this.mode === 'call') return;
     this.mode = 'call';
+    this._voices();
     // Told before the camera is published rather than after, so the window in which the agent
     // believes this frame is idle closes before there is a call to interrupt. §2.10 lets two
     // behaviours act on the browser while it is idle — the 03:00 restart and the page refresh —
@@ -359,6 +395,7 @@ class FrameApp extends LitElement {
     this.largeId = null;
     this.selfTrack = null;
     this.mode = 'slideshow';
+    this._voices();
     this.slideshowReady = false;
     this._slideshowUp = false;
     this._startSlideshowWatch();

@@ -1,7 +1,9 @@
+using FrameLink.Agent.Firmware;
 using FrameLink.Agent.Hosting;
 using FrameLink.Agent.Local;
 using FrameLink.Agent.Reconcile;
 using FrameLink.Agent.Resources;
+using FrameLink.Agent.Stage;
 
 namespace FrameLink.Tests;
 
@@ -154,6 +156,92 @@ public sealed class AgentButtonTests
         Assert.Empty(frames);
         Assert.Equal(1, button.Presses);
         Assert.Contains("the product is not running", button.LastStandDown, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_press_hangs_up_a_call_that_goes_on_under_the_repair_screen()
+    {
+        var channel = new LocalChannel();
+        var commands = new List<string?>();
+        using var attached = channel.Attach((message, _) =>
+        {
+            commands.Add(message.Command);
+            return Task.CompletedTask;
+        });
+
+        // Somebody is in a call when a check is found wrong. The repair screen comes in front of the
+        // page, and the call goes on under it with its camera and its microphone.
+        var status = AgentStatusFactory.Green();
+        var button = new ButtonWatch(new ButtonWatchServices
+        {
+            Channel = channel,
+            Lines = new ScriptedGpioLines(),
+            Stage = () => BrowserStage.Compose(status, DateTimeOffset.UnixEpoch),
+            Clock = new ManualClock(),
+            Log = new RecordingLog(),
+        });
+        channel.Receive(new PageMessage { Kind = PageMessage.KindAlive, InCall = true }, DateTimeOffset.UnixEpoch);
+        status = status with { Drifted = true };
+
+        await button.SimulateAsync(None);
+
+        // Not a toggle, which would begin a call behind that screen if this one had just ended.
+        Assert.Equal([ButtonWatch.HangUpCommand], commands);
+        Assert.Null(button.LastStandDown);
+
+        // The page says that it has hung up, and from then on a press begins nothing.
+        channel.Receive(new PageMessage { Kind = PageMessage.KindCallEnded }, DateTimeOffset.UnixEpoch);
+        await button.SimulateAsync(None);
+        Assert.Single(commands);
+        Assert.NotNull(button.LastStandDown);
+    }
+
+    [Fact]
+    public void The_page_answers_no_call_by_itself_while_the_agents_own_screen_covers_it()
+    {
+        var app = Asset("frame-app.js");
+        var stage = Asset("frame-stage.js");
+
+        // Both events that mean somebody calls go through the one place that looks first.
+        Assert.Contains("this._answer();", Method(app, "_onTracks({"), StringComparison.Ordinal);
+        Assert.Contains("this._answer();", Method(app, "_onParticipant({"), StringComparison.Ordinal);
+        Assert.DoesNotContain("enterCall", Method(app, "_onTracks({"), StringComparison.Ordinal);
+        Assert.DoesNotContain("enterCall", Method(app, "_onParticipant({"), StringComparison.Ordinal);
+
+        var answer = Method(app, "_answer()");
+        Assert.InRange(
+            answer.IndexOf("if (this._covered())", StringComparison.Ordinal),
+            0,
+            answer.IndexOf("enterCall", StringComparison.Ordinal));
+
+        // The stage says so for every screen of its own but the question that makes way for a call, and
+        // a press reaches the app as something it knows.
+        Assert.Contains(
+            "cover(!stage.productRuns && stage.flashPhase !== '" + ArrayFlashVoice.NameOf(ArrayFlashPhase.Asking) + "');",
+            Method(stage, "function render("),
+            StringComparison.Ordinal);
+        Assert.Contains("window.frameLinkStage = { callStarted, callEnded, isCovered };", stage, StringComparison.Ordinal);
+        Assert.Contains(
+            $"cmd === '{ButtonWatch.HangUpCommand}') this.exitCall()", Method(app, "_onCommand("), StringComparison.Ordinal);
+
+        // And nobody is heard behind it who was not answered, or who was hung up on.
+        Assert.Contains(
+            "const silent = this.mode !== 'call' && this._covered();", Method(app, "_voices()"), StringComparison.Ordinal);
+
+        foreach (var place in new[] { "_onTracks({", "_onCovered = ", "async enterCall()", "async exitCall()" })
+        {
+            Assert.Contains("this._voices();", Method(app, place), StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>One method of a page's script, up to the first closing brace at its own depth.</summary>
+    private static string Method(string script, string signature)
+    {
+        var at = script.IndexOf((signature.StartsWith("function ", StringComparison.Ordinal) ? "\n" : "\n  ") + signature, StringComparison.Ordinal);
+        Assert.True(at >= 0, $"The page has no '{signature}' any more.");
+
+        var close = signature.StartsWith("function ", StringComparison.Ordinal) ? "\n}" : "\n  }";
+        return script[at..script.IndexOf(close, at, StringComparison.Ordinal)];
     }
 
     [Fact]
