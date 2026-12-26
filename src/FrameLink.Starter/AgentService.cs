@@ -73,10 +73,17 @@ public sealed class CommandRunner : ICommandRunner
 /// <summary>What systemd says about the agent.</summary>
 public enum AgentCondition
 {
+    /// <summary>It runs, or it is on its way up or down.</summary>
+    Runs,
+
     /// <summary>
-    /// It runs, it is on its way up or down, or a person stopped, disabled or masked it. Not ours.
+    /// It stands still and nothing is wrong with it. A person stopped it, or a hand-over was cut
+    /// short: systemd says the same about both, so the card has to tell them apart.
     /// </summary>
-    LooksAfterItself,
+    Stopped,
+
+    /// <summary>A person masked or disabled it, or stopped it and it was slow to go. Not ours.</summary>
+    LeftAlone,
 
     /// <summary>systemd has no usable instruction to start it with.</summary>
     NotInstalled,
@@ -120,14 +127,19 @@ public sealed class AgentService
         _agentPath = agentPath;
     }
 
+    /// <summary>Lets systemd start the agent again after it has given up on it.</summary>
+    /// <remarks>
+    /// This takes off the brake in the agent's own unit, so it is only for an agent that has not been
+    /// tried yet. On a new card there is nothing to forget and the command fails, which is no news.
+    /// </remarks>
+    public async Task<bool> ForgetFailuresAsync(CancellationToken cancellationToken) =>
+        (await _commands.RunAsync(Systemctl, ["reset-failed", UnitName], cancellationToken).ConfigureAwait(false))
+        .Succeeded;
+
     /// <summary>Lets the agent on the card install and start itself.</summary>
     public async Task<CommandResult> HandOverAsync(IReadOnlyList<Uri> servers, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(servers);
-
-        // systemd refuses to start what it has given up on until it is told to forget that. On a new
-        // card there is nothing to forget and the command fails, which is no news.
-        await _commands.RunAsync(Systemctl, ["reset-failed", UnitName], cancellationToken).ConfigureAwait(false);
 
         // Without an address the agent uses the one it already has, and says so when it has none.
         List<string> arguments = ["install"];
@@ -150,7 +162,7 @@ public sealed class AgentService
         var shown = await _commands
             .RunAsync(
                 Systemctl,
-                ["show", UnitName, "-p", "LoadState", "-p", "ActiveState", "-p", "Result"],
+                ["show", UnitName, "-p", "LoadState", "-p", "UnitFileState", "-p", "ActiveState", "-p", "Result"],
                 cancellationToken)
             .ConfigureAwait(false);
 
@@ -163,11 +175,30 @@ public sealed class AgentService
             return AgentCondition.NotInstalled;
         }
 
+        if (lines.Contains("LoadState=masked"))
+        {
+            return AgentCondition.LeftAlone;
+        }
+
         // Failed is where systemd leaves a unit it no longer starts. It leaves one there too when a
-        // person stopped the agent and the agent was too slow to go, which it reports as a timeout:
-        // that is a decision, and starting the agent again would overrule it.
-        return lines.Contains("ActiveState=failed") && !lines.Contains("Result=timeout")
-            ? AgentCondition.GaveUp
-            : AgentCondition.LooksAfterItself;
+        // person stopped the agent and the agent was too slow to go, which it reports as a timeout.
+        // That is a decision, and so is disabling it: starting the agent again would overrule it.
+        if (lines.Contains("ActiveState=failed"))
+        {
+            return lines.Contains("Result=timeout") || lines.Contains("UnitFileState=disabled")
+                ? AgentCondition.LeftAlone
+                : AgentCondition.GaveUp;
+        }
+
+        if (lines.Contains("ActiveState=inactive"))
+        {
+            return AgentCondition.Stopped;
+        }
+
+        // Everything else is a word for running, starting or stopping. No word at all is no answer,
+        // and no reason to touch anything.
+        return lines.Any(line => line.StartsWith("ActiveState=", StringComparison.Ordinal))
+            ? AgentCondition.Runs
+            : AgentCondition.LeftAlone;
     }
 }

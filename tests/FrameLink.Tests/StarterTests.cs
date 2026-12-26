@@ -1,5 +1,8 @@
 extern alias starter;
 
+using System.Text.Json;
+using FrameLink.Protocol;
+using starter::FrameLink.Agent.Discovery;
 using starter::FrameLink.Starter;
 
 namespace FrameLink.Tests;
@@ -37,8 +40,8 @@ public sealed class StarterTests
         // the card is what a power cut turns into a frame that does not start.
         Assert.Equal(
             [
-                "download started", "download on the card", "agent in place",
-                "unit written", "agent started", "hand-over written down",
+                "download started", "download on the card", "hand-over begun", "agent in place",
+                "unit written", "agent started", "address written down", "hand-over finished",
             ],
             frame.Power.Finished);
 
@@ -75,24 +78,28 @@ public sealed class StarterTests
         // agent's business; a starter with an opinion about it would be a second updater.
         Assert.Empty(server.Requests);
         Assert.Equal(Good, frame.AgentBytes);
-        Assert.Equal(["systemctl show fl-agent.service -p LoadState -p ActiveState -p Result"], frame.Commands);
+        Assert.Equal(["systemctl show fl-agent.service -p LoadState -p UnitFileState -p ActiveState -p Result"], frame.Commands);
         Assert.Empty(frame.Shown);
         Assert.Empty(frame.Journal);
     }
 
     [Theory]
-    [InlineData("loaded", "activating", "exit-code")] // between two starts, also after its own update
-    [InlineData("loaded", "deactivating", "success")]
-    [InlineData("loaded", "inactive", "success")] // a person stopped or disabled it
-    [InlineData("masked", "inactive", "success")]
-    [InlineData("loaded", "failed", "timeout")] // a person stopped it and it was slow to go
-    [InlineData("", "", "")] // systemd did not answer
-    public async Task An_agent_systemd_has_not_given_up_on_is_left_alone(string load, string active, string result)
+    [InlineData("loaded", "enabled", "activating", "exit-code")] // between two starts, also after its own update
+    [InlineData("loaded", "enabled", "deactivating", "success")]
+    [InlineData("loaded", "enabled", "inactive", "success")] // a person stopped it
+    [InlineData("loaded", "disabled", "inactive", "success")] // a person disabled it
+    [InlineData("loaded", "disabled", "failed", "exit-code")] // a person disabled it, and then it failed
+    [InlineData("masked", "masked", "inactive", "success")]
+    [InlineData("masked", "masked", "failed", "exit-code")]
+    [InlineData("loaded", "enabled", "failed", "timeout")] // a person stopped it and it was slow to go
+    [InlineData("", "", "", "")] // systemd did not answer
+    public async Task An_agent_systemd_has_not_given_up_on_is_left_alone(
+        string load, string file, string active, string result)
     {
         using var frame = new StarterFrame();
         await using var server = new FakeFleetManager(Repaired);
         frame.HasAgent(Good, server.Address);
-        (frame.LoadState, frame.ActiveState, frame.Result) = (load, active, result);
+        (frame.LoadState, frame.UnitFileState, frame.ActiveState, frame.Result) = (load, file, active, result);
 
         Assert.True(await frame.NewStarter(server.Address).RoundAsync(Token));
 
@@ -159,12 +166,84 @@ public sealed class StarterTests
         var starter = frame.NewStarter(server.Address);
 
         Assert.False(await starter.RoundAsync(Token));
-        Assert.False(frame.Card.AgentIsHandedOver);
+        Assert.NotNull(frame.Card.UnfinishedHandOver);
         Assert.Equal(StarterWords.DoesNotStart, frame.Shown[^1]);
 
         server.Serve(Repaired, "0.4.1+def5678");
         Assert.True(await starter.RoundAsync(Token));
         Assert.Equal(Repaired, frame.AgentBytes);
+    }
+
+    [Fact]
+    public async Task A_repair_that_fails_too_is_not_the_last_one()
+    {
+        // The repaired build turns out to be no better: it cannot even install itself. systemd was
+        // told to forget the first one by then, so all it says is that the agent does not run, which is
+        // also what it says about an agent that a person stopped.
+        using var frame = new StarterFrame { Starts = agent => !agent.AsSpan().SequenceEqual(Repaired) };
+        await using var server = new FakeFleetManager(Repaired);
+        frame.HasAgent(Good, server.Address);
+        frame.AgentGaveUp();
+        var starter = frame.NewStarter();
+
+        Assert.False(await starter.RoundAsync(Token));
+        Assert.Equal(Repaired, frame.AgentBytes);
+        Assert.Equal("inactive", frame.ActiveState);
+
+        // Neither this process nor one that systemd started in its place forgets what it was doing.
+        Assert.False(await starter.RoundAsync(Token));
+        Assert.False(await frame.NewStarter().RoundAsync(Token));
+        Assert.Equal(StarterWords.DoesNotStart, frame.Shown[^1]);
+
+        var third = FakeFleetManager.Program(filler: 3);
+        server.Serve(third, "0.4.2+fed9876");
+        Assert.True(await starter.RoundAsync(Token));
+        Assert.Equal(third, frame.AgentBytes);
+        Assert.True(frame.AgentRuns);
+        Assert.Null(frame.Card.UnfinishedHandOver);
+    }
+
+    [Fact]
+    public async Task A_build_systemd_gave_up_on_is_tried_once()
+    {
+        // This one installs itself and then stops at every start. Trying it again each time the starter
+        // looks would be ten starts every few minutes, for as long as the frame has power.
+        using var frame = new StarterFrame { KeepsStopping = agent => agent.AsSpan().SequenceEqual(Repaired) };
+        await using var server = new FakeFleetManager(Repaired);
+        frame.HasAgent(Good, server.Address);
+        frame.AgentGaveUp();
+        var starter = frame.NewStarter();
+
+        for (var round = 0; round < 5; round++)
+        {
+            Assert.False(await starter.RoundAsync(Token));
+            Assert.False(await frame.NewStarter().RoundAsync(Token));
+        }
+
+        Assert.Equal("failed", frame.ActiveState);
+        Assert.Single(frame.Commands, command => command.StartsWith("fl-agent install", StringComparison.Ordinal));
+        Assert.Single(frame.Commands, command => command.Contains("reset-failed", StringComparison.Ordinal));
+
+        server.Serve(FakeFleetManager.Program(filler: 3), "0.4.2+fed9876");
+        Assert.True(await starter.RoundAsync(Token));
+        Assert.True(frame.AgentRuns);
+    }
+
+    [Fact]
+    public async Task Two_servers_with_two_broken_builds_do_not_take_turns_on_a_frame()
+    {
+        using var frame = new StarterFrame();
+        await using var first = new FakeFleetManager(Good);
+        await using var second = new FakeFleetManager(Repaired);
+        frame.HasAgent(Good, first.Address, second.Address);
+        frame.AgentGaveUp();
+
+        Assert.False(await frame.NewStarter().RoundAsync(Token));
+
+        // The first server that answers is the one that says which build this frame runs. Its build is
+        // the one that does not start, and the wait is for that server to serve another.
+        Assert.Equal(Good, frame.AgentBytes);
+        Assert.Empty(second.Requests);
     }
 
     [Fact]
@@ -200,6 +279,7 @@ public sealed class StarterTests
         Assert.False(await frame.NewStarter(server.Address).RoundAsync(Token));
 
         Assert.Null(frame.AgentBytes);
+        Assert.False(File.Exists(frame.Card.DownloadPath));
         Assert.Empty(frame.Commands);
         Assert.Equal(
             kind is "wrong processor" or "not a program"
@@ -227,7 +307,39 @@ public sealed class StarterTests
 
         Assert.False(await frame.NewStarter().RoundAsync(Token));
 
+        // Nor is it started again. Only a build that is whole takes the brake off.
         Assert.Equal(Repaired, frame.AgentBytes);
+        Assert.Equal("failed", frame.ActiveState);
+    }
+
+    [Fact]
+    public async Task A_download_that_fails_at_the_first_address_is_fetched_from_the_other()
+    {
+        // A public address behind something that cuts off large files, and the same Fleet Manager in
+        // the same house.
+        using var frame = new StarterFrame();
+        await using var outside = new FakeFleetManager(Good) { BreakAfter = 120_000 };
+        await using var inside = new FakeFleetManager(Good);
+
+        Assert.True(await frame.NewStarter(outside.Address, inside.Address).RoundAsync(Token));
+
+        Assert.Equal(Good, frame.AgentBytes);
+        Assert.Equal(
+            ["--control-url", outside.Address.AbsoluteUri, "--lan-url", inside.Address.AbsoluteUri],
+            frame.InstalledWith);
+    }
+
+    [Fact]
+    public async Task What_an_earlier_life_left_of_a_download_is_taken_away()
+    {
+        using var frame = new StarterFrame();
+        frame.HasAgent(Good, FakeFleetManager.Nobody());
+        await File.WriteAllBytesAsync(frame.Card.DownloadPath, Repaired, Token);
+
+        Assert.True(await frame.NewStarter().RoundAsync(Token));
+
+        Assert.False(File.Exists(frame.Card.DownloadPath));
+        Assert.Equal(Good, frame.AgentBytes);
     }
 
     [Fact]
@@ -338,6 +450,99 @@ public sealed class StarterTests
         Assert.Equal([StarterWords.NoAnswer(server.Address)], frame.Shown);
     }
 
+    [Theory]
+    [InlineData("text/html; charset=windows-1252")]
+    [InlineData("text/html; charset=iso-8859-15")]
+    [InlineData("text/html; charset=utf8")]
+    [InlineData("text/html; charset=nonsense")]
+    [InlineData("text/html; charset=utf-8")]
+    [InlineData("nonsense")]
+    public async Task A_strange_page_is_no_answer_whatever_it_is_written_in(string contentType)
+    {
+        // A house where the address of the Fleet Manager now belongs to a printer.
+        using var frame = new StarterFrame();
+        await using var printer = new FakeFleetManager(Good)
+        {
+            OtherAnswer = "<html>Ready to print</html>",
+            ContentType = contentType,
+        };
+
+        Assert.False(await frame.NewStarter(printer.Address).RoundAsync(Token));
+
+        Assert.Equal([StarterWords.NoAnswer(printer.Address)], frame.Shown);
+    }
+
+    [Fact]
+    public async Task A_page_without_an_end_is_not_read_to_the_end()
+    {
+        using var frame = new StarterFrame();
+        await using var server = new FakeFleetManager(Good);
+
+        // It would be a good answer if anybody read all of it.
+        server.OtherAnswer = new string(' ', (int)AgentFetch.LargestAnswer)
+            + JsonSerializer.Serialize(server.Release, ProtocolJson.Default.AgentRelease);
+
+        Assert.False(await frame.NewStarter(server.Address).RoundAsync(Token));
+
+        Assert.Equal([StarterWords.NoAnswer(server.Address)], frame.Shown);
+    }
+
+    [Theory]
+    [InlineData("ftp://127.0.0.1/fl-agent")]
+    [InlineData("file:///etc/passwd")]
+    [InlineData("mailto:somebody@example.org")]
+    [InlineData("http://")]
+    public async Task A_download_address_that_leads_nowhere_is_nothing_to_fetch(string address)
+    {
+        using var frame = new StarterFrame();
+        await using var server = new FakeFleetManager(Good);
+        server.Release = server.Release! with { Url = address };
+
+        Assert.False(await frame.NewStarter(server.Address).RoundAsync(Token));
+
+        Assert.Equal(StarterWords.NothingToFetch(server.Address), frame.Shown[^1]);
+        Assert.Null(frame.AgentBytes);
+    }
+
+    [Fact]
+    public async Task What_nobody_thought_of_is_one_sentence_and_not_the_end()
+    {
+        using var frame = new StarterFrame();
+        using var enough = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        var waits = new List<double>();
+        var starter = new AgentStarter(
+            frame.Card,
+            [new BrokenSource()],
+            new AgentFetch(new HttpClient(), frame.Card, StarterFrame.Runtime),
+            new AgentService(frame, frame.Card.AgentPath),
+            frame,
+            frame)
+        {
+            Wait = (pause, _) =>
+            {
+                waits.Add(pause.TotalSeconds);
+                return waits.Count == 3 ? enough.CancelAsync() : Task.CompletedTask;
+            },
+        };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => starter.RunAsync(enough.Token));
+
+        Assert.Equal([10, 20, 40], waits);
+        Assert.Equal([StarterWords.Unexpected], frame.BroughtToTheFront);
+        Assert.Contains("NotSupportedException", frame.Journal[0], StringComparison.Ordinal);
+    }
+
+    private sealed class BrokenSource : IEndpointSource
+    {
+        public string Name => "broken";
+
+        public Task<IReadOnlyList<Uri>> DiscoverAsync(CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            throw new NotSupportedException("Nobody thought of this.");
+        }
+    }
+
     [Fact]
     public async Task Without_a_server_the_frame_says_so_once_and_keeps_trying()
     {
@@ -348,9 +553,11 @@ public sealed class StarterTests
         Assert.False(await starter.RoundAsync(Token));
         Assert.False(await starter.RoundAsync(Token));
 
-        // The screen is painted when there is something new to say, so a person who switched to
-        // another terminal to log in is not pulled away at every try. The journal has them all.
-        Assert.Equal([StarterWords.NoAnswer(silent)], frame.Shown);
+        // Painted at every try, because the first-boot dialog of the stock system can wipe it, and
+        // brought to the front once, so a person who switched to another terminal to log in is not
+        // pulled away.
+        Assert.Equal([StarterWords.NoAnswer(silent), StarterWords.NoAnswer(silent)], frame.Shown);
+        Assert.Equal([StarterWords.NoAnswer(silent)], frame.BroughtToTheFront);
         Assert.Equal(2, frame.Journal.Count);
     }
 
@@ -397,12 +604,12 @@ public sealed class StarterTests
             Assert.True(await frame.NewStarter(address).RoundAsync(Token));
             Assert.Equal(Good, frame.AgentBytes);
             Assert.True(frame.AgentRuns);
-            Assert.True(frame.Card.AgentIsHandedOver);
+            Assert.Null(frame.Card.UnfinishedHandOver);
         }
 
-        // Two moments around each of the six steps and at least one inside the download. Fewer would
+        // Two moments around each of the eight steps and at least one inside the download. Fewer would
         // mean a step this test does not see.
-        Assert.True(moments >= 13, $"Only {moments} moments were tried.");
+        Assert.True(moments >= 17, $"Only {moments} moments were tried.");
     }
 
     [Fact]
@@ -442,7 +649,40 @@ public sealed class StarterTests
             Assert.True(frame.AgentRuns);
         }
 
-        Assert.True(moments >= 13, $"Only {moments} moments were tried.");
+        Assert.True(moments >= 19, $"Only {moments} moments were tried.");
+    }
+
+    [Fact]
+    public async Task A_starter_that_ends_while_a_broken_agent_is_replaced_finishes_it_the_next_time()
+    {
+        // No reboot, and that is the difference with the test above: systemd brings the starter back
+        // after half a minute, and starts no agent that is standing still.
+        await using var server = new FakeFleetManager(Good);
+        var moments = 0;
+
+        while (true)
+        {
+            using var frame = new StarterFrame();
+            frame.HasAgent(Repaired, server.Address);
+            frame.AgentGaveUp();
+            frame.Power = new Power(cutAt: moments);
+
+            if (await Record.ExceptionAsync(() => frame.NewStarter().RoundAsync(Token)) is not { } end)
+            {
+                break;
+            }
+
+            Assert.IsType<PowerCutException>(end);
+            moments++;
+            frame.Power = new Power();
+
+            Assert.True(await frame.NewStarter().RoundAsync(Token));
+            Assert.Equal(Good, frame.AgentBytes);
+            Assert.True(frame.AgentRuns);
+            Assert.Null(frame.Card.UnfinishedHandOver);
+        }
+
+        Assert.True(moments >= 19, $"Only {moments} moments were tried.");
     }
 
     // ── A card that will not take it ────────────────────────────────────────────────────────
@@ -450,6 +690,7 @@ public sealed class StarterTests
     [Theory]
     [InlineData("start")]
     [InlineData("finish")]
+    [InlineData("begin")]
     [InlineData("place")]
     public async Task A_card_that_refuses_the_file_is_named_as_the_trouble(string refuses)
     {
@@ -465,24 +706,93 @@ public sealed class StarterTests
     }
 
     [Fact]
-    public async Task An_address_that_cannot_be_written_down_does_not_stop_the_agent()
+    public async Task A_card_that_refuses_the_new_agent_does_not_get_the_broken_one_started_again()
+    {
+        // By the time the card refuses, systemd has forgotten that it gave up on the old one.
+        using var frame = new StarterFrame();
+        await using var server = new FakeFleetManager(Repaired);
+        frame.HasAgent(Good, server.Address);
+        frame.AgentGaveUp();
+
+        for (var round = 0; round < 3; round++)
+        {
+            Assert.False(await frame.NewStarter(new RefusingCard(frame.Card, "place")).RoundAsync(Token));
+            Assert.Equal(StarterWords.CannotSave, frame.Shown[^1]);
+            Assert.False(frame.AgentRuns);
+        }
+
+        Assert.True(await frame.NewStarter().RoundAsync(Token));
+        Assert.Equal(Repaired, frame.AgentBytes);
+    }
+
+    [Theory]
+    [InlineData("remember")]
+    [InlineData("end")]
+    public async Task A_card_that_takes_no_notes_neither_stops_the_agent_nor_installs_it_again(string refuses)
     {
         using var frame = new StarterFrame();
         await using var server = new FakeFleetManager(Good);
+        var starter = frame.NewStarter(new RefusingCard(frame.Card, refuses), server.Address);
 
-        Assert.True(await frame
-            .NewStarter(new RefusingCard(frame.Card, "remember"), server.Address)
-            .RoundAsync(Token));
-
+        Assert.True(await starter.RoundAsync(Token));
         Assert.True(frame.AgentRuns);
-        Assert.False(frame.Card.AgentIsHandedOver);
+
+        // Neither while it runs, nor when a person has stopped it.
+        frame.Commands.Clear();
+        Assert.True(await starter.RoundAsync(Token));
+        frame.AgentIsStopped();
+        Assert.True(await starter.RoundAsync(Token));
+
+        Assert.Equal("inactive", frame.ActiveState);
+        Assert.All(frame.Commands, command => Assert.StartsWith("systemctl show", command, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task An_agent_that_was_started_is_not_installed_again_to_write_that_down()
+    {
+        // The starter ended between the start and the note about it, and the agent has the frame since.
+        using var frame = new StarterFrame();
+        await using var server = new FakeFleetManager(Good);
+        frame.HasAgent(Good);
+        File.Delete(frame.Card.ServerPath);
+        frame.Card.BeginHandOver();
+
+        Assert.True(await frame.NewStarter(server.Address).RoundAsync(Token));
+
+        Assert.Single(frame.Commands);
+        Assert.Null(frame.Card.UnfinishedHandOver);
+        Assert.Contains(server.Address.AbsoluteUri, await File.ReadAllTextAsync(frame.Card.ServerPath, Token), StringComparison.Ordinal);
+
+        // So a person who stops it now is not overruled.
+        frame.AgentIsStopped();
+        Assert.True(await frame.NewStarter(server.Address).RoundAsync(Token));
+        Assert.Equal("inactive", frame.ActiveState);
+    }
+
+    [Fact]
+    public async Task A_systemd_that_does_not_forget_the_failure_does_not_get_the_new_agent_yet()
+    {
+        // It would refuse to start the new one, and that would look like a new one that failed.
+        using var frame = new StarterFrame();
+        await using var server = new FakeFleetManager(Repaired);
+        frame.HasAgent(Good, server.Address);
+        frame.AgentGaveUp();
+        frame.ForgetsFailures = false;
+        var starter = frame.NewStarter();
+
+        Assert.False(await starter.RoundAsync(Token));
+        Assert.Equal(Good, frame.AgentBytes);
+
+        frame.ForgetsFailures = true;
+        Assert.True(await starter.RoundAsync(Token));
+        Assert.Equal(Repaired, frame.AgentBytes);
     }
 
     private sealed class RefusingCard(FrameDisk card, string refuses) : IFrameDisk
     {
         public bool AgentIsThere => card.AgentIsThere;
 
-        public bool AgentIsHandedOver => card.AgentIsHandedOver;
+        public string? UnfinishedHandOver => card.UnfinishedHandOver;
 
         public string? AgentDigest() => card.AgentDigest();
 
@@ -498,6 +808,14 @@ public sealed class StarterTests
             card.FinishDownload(download);
         }
 
+        public void DiscardDownload() => card.DiscardDownload();
+
+        public void BeginHandOver()
+        {
+            Refuse("begin");
+            card.BeginHandOver();
+        }
+
         public void PlaceAgent()
         {
             Refuse("place");
@@ -508,6 +826,12 @@ public sealed class StarterTests
         {
             Refuse("remember");
             card.RememberServer(servers);
+        }
+
+        public void FinishHandOver()
+        {
+            Refuse("end");
+            card.FinishHandOver();
         }
 
         private void Refuse(string step)

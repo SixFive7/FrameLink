@@ -11,6 +11,9 @@ using FrameLink.Control.Imaging;
 using FrameLink.Protocol;
 using starter::FrameLink.Starter;
 using AgentFlags = FrameLink.Agent.Discovery.InstallFlagEndpointSource;
+using IMulticastQuery = starter::FrameLink.Agent.Discovery.IMulticastQuery;
+using ITextFileReader = starter::FrameLink.Agent.Hosting.ITextFileReader;
+using StarterProgram = starter::FrameLink.Starter.Program;
 
 namespace FrameLink.Tests;
 
@@ -115,7 +118,7 @@ public sealed class StarterContractTests
     [Fact]
     public async Task A_real_Fleet_Manager_gives_a_new_frame_its_agent()
     {
-        var agent = FakeFleetManager.Program(filler: 5);
+        byte[] agent = [.. FakeFleetManager.Program(filler: 5), .. "0.4.0+deadbee"u8];
         using var frame = new StarterFrame();
         await using var server = await ControlServer.StartAsync("a-long-operator-passphrase-for-the-fleet");
         await File.WriteAllBytesAsync(
@@ -223,7 +226,7 @@ public sealed class StarterContractTests
             var server = new Uri("https://framelink.example/");
             return
             [
-                StarterWords.NoAddress, StarterWords.DoesNotStart, StarterWords.CannotSave,
+                StarterWords.NoAddress, StarterWords.DoesNotStart, StarterWords.CannotSave, StarterWords.Unexpected,
                 StarterWords.Fetching(server), StarterWords.NoAnswer(server),
                 StarterWords.NothingToFetch(server), StarterWords.ArrivedDamaged(server),
             ];
@@ -249,13 +252,14 @@ public sealed class StarterContractTests
     [MemberData(nameof(Sentences))]
     public void A_sentence_fits_a_narrow_console_and_comes_to_the_front(string sentence)
     {
-        var painted = ConsoleScreen.Compose(sentence);
+        var painted = ConsoleScreen.Compose(sentence, toTheFront: true);
 
         // The kernel's own way to bring a terminal to the front, with the number of the terminal the
         // agent paints on. A terminal of its own would keep the agent off the panel.
         Assert.Equal("/dev/tty8", ConsoleScreen.DefaultPath);
         Assert.Equal(TtyTerminal.DefaultPath, ConsoleScreen.DefaultPath);
         Assert.StartsWith("\e[12;8]", painted, StringComparison.Ordinal);
+        Assert.Equal("\e[12;8]" + ConsoleScreen.Compose(sentence, toTheFront: false), painted);
 
         var lines = painted[painted.IndexOf('\r', StringComparison.Ordinal)..].Split("\r\n");
         Assert.All(lines, line => Assert.True(line.Length <= 79, line));
@@ -268,12 +272,145 @@ public sealed class StarterContractTests
         using var workspace = new TempWorkspace();
         var console = Path.Combine(workspace.Root, "console");
 
-        new ConsoleScreen(console).Show(StarterWords.NoAddress);
+        new ConsoleScreen(console).Show(StarterWords.NoAddress, toTheFront: true);
         Assert.False(File.Exists(console));
 
         File.WriteAllText(console, string.Empty);
-        new ConsoleScreen(console).Show(StarterWords.NoAddress);
-        Assert.Equal(ConsoleScreen.Compose(StarterWords.NoAddress), File.ReadAllText(console));
+        new ConsoleScreen(console).Show(StarterWords.NoAddress, toTheFront: true);
+        Assert.Equal(ConsoleScreen.Compose(StarterWords.NoAddress, toTheFront: true), File.ReadAllText(console));
+    }
+
+    // ── The card ────────────────────────────────────────────────────────────────────────────
+
+    [Fact]
+    public async Task Every_file_is_forced_onto_the_card_before_it_gets_its_name()
+    {
+        using var workspace = new TempWorkspace();
+        var forced = new List<string>();
+        var disk = new FrameDisk(
+            Path.Combine(workspace.Root, "fl-agent"), Path.Combine(workspace.Root, "fl-starter", "server.conf"))
+        {
+            Create = path => new WatchedFile(path, forced),
+        };
+
+        await using (var download = disk.StartDownload())
+        {
+            await download.WriteAsync(new byte[5000], Token);
+            disk.FinishDownload(download);
+        }
+
+        disk.BeginHandOver();
+        disk.PlaceAgent();
+        disk.RememberServer([new Uri("https://framelink.example/")]);
+
+        // A rename is one step for whoever looks and says nothing about the bytes behind it. Without the
+        // force a power cut leaves the right name on an empty file, and no test can pull a plug.
+        Assert.Equal(5000, new FileInfo(disk.AgentPath).Length);
+        Assert.Equal(
+            [
+                $"{disk.DownloadPath}: 5000 bytes",
+                $"{disk.HandOverPath}{FrameDisk.DownloadSuffix}: {new FileInfo(disk.HandOverPath).Length} bytes",
+                $"{disk.ServerPath}{FrameDisk.DownloadSuffix}: {new FileInfo(disk.ServerPath).Length} bytes",
+            ],
+            forced);
+    }
+
+    [Fact]
+    public async Task The_agent_may_be_started_by_the_time_it_gets_its_name()
+    {
+        const UnixFileMode Expected =
+            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
+            | UnixFileMode.GroupRead | UnixFileMode.GroupExecute
+            | UnixFileMode.OtherRead | UnixFileMode.OtherExecute;
+
+        using var workspace = new TempWorkspace();
+        var paths = (Path.Combine(workspace.Root, "fl-agent"), Path.Combine(workspace.Root, "fl-starter", "server.conf"));
+
+        // Windows has no such permission, so here it is what was asked for.
+        var asked = new List<(string Path, UnixFileMode Mode)>();
+        var disk = new FrameDisk(paths.Item1, paths.Item2) { SetMode = (path, mode) => asked.Add((path, mode)) };
+        disk.StartDownload().Dispose();
+        Assert.Equal([(disk.DownloadPath, Expected)], asked);
+
+        // And on a computer that has it, what the file got. A download that was there already, with
+        // other permissions, is the harder case.
+        if (!OperatingSystem.IsWindows())
+        {
+            await File.WriteAllTextAsync(disk.DownloadPath, "left over", Token);
+            File.SetUnixFileMode(disk.DownloadPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+
+            disk = new FrameDisk(paths.Item1, paths.Item2);
+            disk.StartDownload().Dispose();
+            disk.PlaceAgent();
+            Assert.Equal(Expected, File.GetUnixFileMode(disk.AgentPath));
+        }
+    }
+
+    /// <summary>Tells how much was in a file when it was forced onto the card.</summary>
+    private sealed class WatchedFile(string path, List<string> forced)
+        : FileStream(path, FileMode.Create, FileAccess.Write, FileShare.Read)
+    {
+        public override void Flush(bool flushToDisk)
+        {
+            base.Flush(flushToDisk);
+            if (flushToDisk)
+            {
+                forced.Add($"{Name}: {Length} bytes");
+            }
+        }
+    }
+
+    // ── Where the address comes from ────────────────────────────────────────────────────────
+
+    [Fact]
+    public async Task The_address_it_was_told_before_comes_first_and_the_network_comes_last()
+    {
+        var files = new Files
+        {
+            ["/var/lib/fl-starter/server.conf"] = "control-url=https://remembered.example/",
+            ["/boot/firmware/framelink.conf"] = "control-url=https://card.example/",
+        };
+        var network = new Network();
+        var sources = StarterProgram.AddressSources(FrameDisk.DefaultServerPath, files, network);
+
+        // One after the other, each taken away once it has answered. §4.3: a frame that was told where
+        // it belongs never asks the network, where anything can answer.
+        Assert.Equal("https://remembered.example/", await FirstAsync());
+        files.Remove("/var/lib/fl-starter/server.conf");
+        Assert.Equal("https://card.example/", await FirstAsync());
+        Assert.Equal(0, network.Asked);
+        files.Remove("/boot/firmware/framelink.conf");
+        Assert.Null(await FirstAsync());
+        Assert.Equal(1, network.Asked);
+
+        async Task<string?> FirstAsync()
+        {
+            foreach (var source in sources)
+            {
+                if (await source.DiscoverAsync(Token) is [var found, ..])
+                {
+                    return found.AbsoluteUri;
+                }
+            }
+
+            return null;
+        }
+    }
+
+    private sealed class Files : Dictionary<string, string>, ITextFileReader
+    {
+        public string? ReadAllTextOrNull(string path) => this.GetValueOrDefault(path);
+    }
+
+    private sealed class Network : IMulticastQuery
+    {
+        public int Asked { get; private set; }
+
+        public Task<IReadOnlyList<byte[]>> AskAsync(byte[] query, TimeSpan window, CancellationToken cancellationToken)
+        {
+            Asked++;
+            return Task.FromResult<IReadOnlyList<byte[]>>([]);
+        }
     }
 
     // ── What it does not know ───────────────────────────────────────────────────────────────

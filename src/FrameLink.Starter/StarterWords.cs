@@ -31,6 +31,11 @@ public static class StarterWords
         "This frame cannot save its software on its memory card. The card may be full or worn out. "
         + "The frame keeps trying. " + TellSomebody;
 
+    /// <summary>Something nobody thought of.</summary>
+    public const string Unexpected =
+        "This frame ran into something it did not expect while it was getting its software ready. "
+        + "It keeps trying by itself. " + TellSomebody;
+
     /// <summary>The download is under way.</summary>
     public static string Fetching(Uri server) =>
         $"This frame is fetching its software from {Name(server)}. This can take a few minutes. "

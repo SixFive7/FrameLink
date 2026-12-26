@@ -79,12 +79,20 @@ internal sealed class StarterFrame : IDisposable, ICommandRunner, IStarterScreen
     // What systemd knows about the agent.
     public string LoadState { get; set; } = "not-found";
 
+    public string UnitFileState { get; set; } = string.Empty;
+
     public string ActiveState { get; set; } = "inactive";
 
     public string Result { get; set; } = "success";
 
     /// <summary>Whether a build can be started at all.</summary>
     public Func<byte[], bool> Starts { get; set; } = _ => true;
+
+    /// <summary>Whether a build installs itself and then stops at every start, until systemd gives up.</summary>
+    public Func<byte[], bool> KeepsStopping { get; set; } = _ => false;
+
+    /// <summary>Whether systemd does as it is told when it has to forget a failure.</summary>
+    public bool ForgetsFailures { get; set; } = true;
 
     /// <summary>How long a server may take to answer. Generous, because the PC that runs this is busy.</summary>
     public TimeSpan AnswerWithin { get; set; } = Patience.Limit;
@@ -100,7 +108,11 @@ internal sealed class StarterFrame : IDisposable, ICommandRunner, IStarterScreen
 
     public List<string> Commands { get; } = [];
 
+    /// <summary>Every sentence that was painted, in order.</summary>
     public List<string> Shown { get; } = [];
+
+    /// <summary>The ones the panel was switched to.</summary>
+    public List<string> BroughtToTheFront { get; } = [];
 
     public List<string> Journal { get; } = [];
 
@@ -113,17 +125,20 @@ internal sealed class StarterFrame : IDisposable, ICommandRunner, IStarterScreen
     {
         File.WriteAllBytes(Card.AgentPath, agent);
         Card.RememberServer(servers);
-        (LoadState, ActiveState, Result) = ("loaded", "active", "success");
+        (LoadState, UnitFileState, ActiveState, Result) = ("loaded", "enabled", "active", "success");
     }
 
     /// <summary>What systemd looks like after ten crashes in a row.</summary>
     public void AgentGaveUp() => (ActiveState, Result) = ("failed", "exit-code");
 
-    /// <summary>The power comes back: systemd starts what is installed, and nothing else.</summary>
+    /// <summary>A person stops the agent.</summary>
+    public void AgentIsStopped() => (ActiveState, Result) = ("inactive", "success");
+
+    /// <summary>The power comes back: systemd starts what is enabled, and nothing else.</summary>
     public void Reboot()
     {
         Power = new Power();
-        ActiveState = LoadState == "loaded" ? "active" : "inactive";
+        ActiveState = LoadState == "loaded" && UnitFileState == "enabled" ? "active" : "inactive";
         Result = "success";
         Commands.Clear();
     }
@@ -166,15 +181,25 @@ internal sealed class StarterFrame : IDisposable, ICommandRunner, IStarterScreen
 
         return Task.FromResult((program, arguments[0]) switch
         {
+            ("systemctl", "show") when ActiveState.Length == 0 =>
+                new CommandResult(false, "Failed to get properties: Connection timed out"),
             ("systemctl", "show") => new CommandResult(
-                true, $"LoadState={LoadState}\nActiveState={ActiveState}\nResult={Result}"),
+                true,
+                $"LoadState={LoadState}\nUnitFileState={UnitFileState}\nActiveState={ActiveState}\nResult={Result}"),
             ("systemctl", "reset-failed") => ResetFailed(),
             (_, "install") when program == Card.AgentPath => Install([.. arguments.Skip(1)]),
             _ => throw new InvalidOperationException($"The starter ran '{Commands[^1]}'."),
         });
     }
 
-    void IStarterScreen.Show(string sentence) => Shown.Add(sentence);
+    void IStarterScreen.Show(string sentence, bool toTheFront)
+    {
+        Shown.Add(sentence);
+        if (toTheFront)
+        {
+            BroughtToTheFront.Add(sentence);
+        }
+    }
 
     void IAgentLog.Write(AgentLogLevel level, string message) => Journal.Add(message);
 
@@ -186,9 +211,14 @@ internal sealed class StarterFrame : IDisposable, ICommandRunner, IStarterScreen
 
     private CommandResult ResetFailed()
     {
+        if (!ForgetsFailures)
+        {
+            return new CommandResult(false, "Connection timed out");
+        }
+
         if (ActiveState == "failed")
         {
-            (ActiveState, Result) = ("inactive", "success");
+            Power.Step("failure forgotten", () => (ActiveState, Result) = ("inactive", "success"));
         }
 
         return new CommandResult(LoadState == "loaded", string.Empty);
@@ -205,6 +235,7 @@ internal sealed class StarterFrame : IDisposable, ICommandRunner, IStarterScreen
         {
             InstalledWith = arguments;
             LoadState = "loaded";
+            UnitFileState = UnitFileState == "enabled" ? "enabled" : "disabled";
         });
 
         // systemd starts nothing it has given up on, however new the file behind it is.
@@ -213,7 +244,13 @@ internal sealed class StarterFrame : IDisposable, ICommandRunner, IStarterScreen
             return new CommandResult(false, "Start request repeated too quickly.");
         }
 
-        Power.Step("agent started", () => (ActiveState, Result) = ("active", "success"));
+        Power.Step("agent started", () => (UnitFileState, ActiveState, Result) = ("enabled", "active", "success"));
+
+        if (KeepsStopping(agent))
+        {
+            AgentGaveUp();
+            return new CommandResult(false, "Job for fl-agent.service failed.");
+        }
 
         return new CommandResult(true, string.Empty);
     }
@@ -235,7 +272,7 @@ internal sealed class PoweredCard(StarterFrame frame) : IFrameDisk
 {
     public bool AgentIsThere => frame.Card.AgentIsThere;
 
-    public bool AgentIsHandedOver => frame.Card.AgentIsHandedOver;
+    public string? UnfinishedHandOver => frame.Card.UnfinishedHandOver;
 
     public string? AgentDigest() => frame.Card.AgentDigest();
 
@@ -248,10 +285,16 @@ internal sealed class PoweredCard(StarterFrame frame) : IFrameDisk
     public void FinishDownload(FileStream download) =>
         frame.Power.Step("download on the card", () => frame.Card.FinishDownload(download));
 
+    public void DiscardDownload() => frame.Card.DiscardDownload();
+
+    public void BeginHandOver() => frame.Power.Step("hand-over begun", frame.Card.BeginHandOver);
+
     public void PlaceAgent() => frame.Power.Step("agent in place", frame.Card.PlaceAgent);
 
     public void RememberServer(IReadOnlyList<Uri> servers) =>
-        frame.Power.Step("hand-over written down", () => frame.Card.RememberServer(servers));
+        frame.Power.Step("address written down", () => frame.Card.RememberServer(servers));
+
+    public void FinishHandOver() => frame.Power.Step("hand-over finished", frame.Card.FinishHandOver);
 
     private sealed class PoweredStream(string path, Power power)
         : FileStream(path, FileMode.Create, FileAccess.Write, FileShare.Read)
@@ -296,6 +339,9 @@ internal sealed class FakeFleetManager : IAsyncDisposable
 
     /// <summary>Sent in place of the release, for a server that is no Fleet Manager.</summary>
     public string? OtherAnswer { get; set; }
+
+    /// <summary>What the answer about the release says it is.</summary>
+    public string ContentType { get; set; } = "application/json";
 
     /// <summary>Answers every request with this status.</summary>
     public int? AlwaysStatus { get; set; }
@@ -398,7 +444,7 @@ internal sealed class FakeFleetManager : IAsyncDisposable
                 await stream.WriteAsync(
                     Encoding.ASCII.GetBytes(string.Create(
                         CultureInfo.InvariantCulture,
-                        $"HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n")),
+                        $"HTTP/1.1 {status} X\r\nContent-Type: {ContentType}\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n")),
                     _stop.Token);
 
                 var sent = download ? BreakAfter ?? body.Length : body.Length;

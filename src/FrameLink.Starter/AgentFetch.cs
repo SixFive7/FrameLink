@@ -9,10 +9,9 @@ using FrameLink.Protocol;
 namespace FrameLink.Starter;
 
 /// <summary>What the Fleet Manager answered: a build to fetch, or why there is none.</summary>
-/// <param name="Server">Who answered, when somebody did.</param>
 /// <param name="Release">The build it serves for this frame.</param>
 /// <param name="Trouble">Why there is no build. Set exactly when <paramref name="Release"/> is not.</param>
-public sealed record FetchAnswer(Uri? Server, AgentRelease? Release, Trouble? Trouble);
+public sealed record FetchAnswer(AgentRelease? Release, Trouble? Trouble);
 
 /// <summary>
 /// Asks the Fleet Manager which agent it serves, and brings exactly that file to the card.
@@ -29,11 +28,22 @@ public sealed record FetchAnswer(Uri? Server, AgentRelease? Release, Trouble? Tr
 /// for this processor. The last one is there because a server that has the wrong file under the right
 /// name publishes a digest that fits it perfectly.
 /// </para>
+/// <para>
+/// <b>Whatever goes wrong while a server is asked is that server's answer</b>, and never the end of this
+/// program. Anything at all can be listening at an address in a house, and a list of what the network
+/// code may throw at it is a list with something missing. Only a request to stop is let through.
+/// </para>
 /// </remarks>
 public sealed class AgentFetch
 {
     /// <summary>Far above any agent and far below what a card can hold.</summary>
     public const long LargestAgent = 256L * 1024 * 1024;
+
+    /// <summary>
+    /// Far above any answer about a release, which is a few hundred bytes. Without it a page without an
+    /// end would fill the memory of the frame.
+    /// </summary>
+    public const long LargestAnswer = 64 * 1024;
 
     private const int HeaderLength = 20;
 
@@ -77,37 +87,57 @@ public sealed class AgentFetch
         }.Uri;
     }
 
-    /// <summary>Asks each server in turn and takes the first usable answer.</summary>
-    public async Task<FetchAnswer> AskAsync(IReadOnlyList<Uri> servers, CancellationToken cancellationToken)
+    /// <summary>Asks one server which build it serves for this frame.</summary>
+    public async Task<FetchAnswer> AskAsync(Uri server, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(servers);
+        ArgumentNullException.ThrowIfNull(server);
 
-        FetchAnswer? answer = null;
+        using var limit = new CancellationTokenSource(AnswerWithin, Clock);
+        using var patience = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, limit.Token);
 
-        foreach (var server in servers)
+        try
         {
-            var (release, trouble) = await AskOneAsync(server, cancellationToken).ConfigureAwait(false);
-            if (release is not null)
+            var address = ReleaseAddress(server, _runtime);
+            using var response = await _http
+                .GetAsync(address, HttpCompletionOption.ResponseHeadersRead, patience.Token)
+                .ConfigureAwait(false);
+
+            if (response.StatusCode is HttpStatusCode.NotFound)
             {
-                return new FetchAnswer(server, release, null);
+                return No(StarterWords.NothingToFetch(server), $"{address} answered 404");
             }
 
-            // The first server is the public one and the one a person knows, so its trouble is the one
-            // worth telling.
-            answer ??= new FetchAnswer(server, null, trouble);
+            if (!response.IsSuccessStatusCode)
+            {
+                return No(StarterWords.NoAnswer(server), $"{address} answered {(int)response.StatusCode}");
+            }
+
+            await response.Content.LoadIntoBufferAsync(LargestAnswer, patience.Token).ConfigureAwait(false);
+            var release = await response.Content
+                .ReadFromJsonAsync(StarterJson.Default.AgentRelease, patience.Token)
+                .ConfigureAwait(false);
+
+            return Refuse(release) is { } reason
+                ? No(StarterWords.NothingToFetch(server), $"{address}: {reason}")
+                : new FetchAnswer(release, null);
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            // Nobody there, or something that is not a Fleet Manager: a router's login page, usually.
+            return No(StarterWords.NoAnswer(server), $"{server}: {exception.Message}");
         }
 
-        return answer ?? throw new ArgumentException("There is no server to ask.", nameof(servers));
+        static FetchAnswer No(string sentence, string detail) => new(null, new Trouble(sentence, detail));
     }
 
-    /// <summary>Downloads, checks and places one build.</summary>
-    /// <returns>Null when the agent is in place, and otherwise what went wrong.</returns>
+    /// <summary>Downloads one build and checks it. It does not get the agent's name here.</summary>
+    /// <returns>Null when the whole file is on the card, and otherwise what went wrong.</returns>
     public async Task<Trouble?> FetchAsync(Uri server, AgentRelease release, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(server);
         ArgumentNullException.ThrowIfNull(release);
 
-        if (!Uri.TryCreate(server, release.Url, out var address))
+        if (!Uri.TryCreate(server, release.Url, out var address) || address.Scheme is not ("http" or "https"))
         {
             return new Trouble(StarterWords.NothingToFetch(server), $"unusable download address '{release.Url}'");
         }
@@ -122,7 +152,7 @@ public sealed class AgentFetch
                 .GetAsync(address, HttpCompletionOption.ResponseHeadersRead, patience.Token)
                 .ConfigureAwait(false);
         }
-        catch (Exception exception) when (IsNetworkFailure(exception, cancellationToken))
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
         {
             return new Trouble(StarterWords.NoAnswer(server), $"{address}: {exception.Message}");
         }
@@ -190,7 +220,7 @@ public sealed class AgentFetch
                 limit.CancelAfter(StandstillLimit);
                 read = await body.ReadAsync(buffer, patience).ConfigureAwait(false);
             }
-            catch (Exception exception) when (IsNetworkFailure(exception, cancellationToken))
+            catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
             {
                 return new Trouble(
                     StarterWords.ArrivedDamaged(server),
@@ -239,51 +269,7 @@ public sealed class AgentFetch
         }
 
         _disk.FinishDownload(download);
-        _disk.PlaceAgent();
         return null;
-    }
-
-    private async Task<(AgentRelease? Release, Trouble? Trouble)> AskOneAsync(
-        Uri server,
-        CancellationToken cancellationToken)
-    {
-        var address = ReleaseAddress(server, _runtime);
-
-        using var limit = new CancellationTokenSource(AnswerWithin, Clock);
-        using var patience = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, limit.Token);
-
-        try
-        {
-            using var response = await _http.GetAsync(address, patience.Token).ConfigureAwait(false);
-
-            if (response.StatusCode is HttpStatusCode.NotFound)
-            {
-                return (null, new Trouble(StarterWords.NothingToFetch(server), $"{address} answered 404"));
-            }
-
-            if (!response.IsSuccessStatusCode)
-            {
-                return (null, new Trouble(
-                    StarterWords.NoAnswer(server), $"{address} answered {(int)response.StatusCode}"));
-            }
-
-            var release = await response.Content
-                .ReadFromJsonAsync(StarterJson.Default.AgentRelease, patience.Token)
-                .ConfigureAwait(false);
-
-            return Refuse(release) is { } reason
-                ? (null, new Trouble(StarterWords.NothingToFetch(server), $"{address}: {reason}"))
-                : (release, null);
-        }
-        catch (JsonException exception)
-        {
-            // Something answers there and it is not a Fleet Manager: a router's login page, usually.
-            return (null, new Trouble(StarterWords.NoAnswer(server), $"{address}: {exception.Message}"));
-        }
-        catch (Exception exception) when (IsNetworkFailure(exception, cancellationToken))
-        {
-            return (null, new Trouble(StarterWords.NoAnswer(server), $"{address}: {exception.Message}"));
-        }
     }
 
     /// <summary>Why an answer cannot be used, or null.</summary>
@@ -308,13 +294,6 @@ public sealed class AgentFetch
             ? null
             : "the digest is not a SHA-256";
     }
-
-    /// <summary>
-    /// Whether the network let us down, as opposed to somebody stopping this program.
-    /// </summary>
-    private static bool IsNetworkFailure(Exception exception, CancellationToken stop) =>
-        !stop.IsCancellationRequested
-        && exception is HttpRequestException or IOException or OperationCanceledException;
 }
 
 /// <summary>Reads the one wire type this program knows, without reflection.</summary>

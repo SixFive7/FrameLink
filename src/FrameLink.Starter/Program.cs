@@ -32,11 +32,7 @@ public static class Program
         var disk = new FrameDisk();
         var starter = new AgentStarter(
             disk,
-            [
-                new BootFileEndpointSource(HostTextFileReader.Instance, [disk.ServerPath]),
-                new BootFileEndpointSource(HostTextFileReader.Instance),
-                new MdnsEndpointSource(new UdpMulticastQuery(log)),
-            ],
+            AddressSources(disk.ServerPath, HostTextFileReader.Instance, new UdpMulticastQuery(log)),
             new AgentFetch(http, disk, runtime),
             new AgentService(new CommandRunner(), disk.AgentPath),
             new ConsoleScreen(),
@@ -53,4 +49,19 @@ public static class Program
 
         return 0;
     }
+
+    /// <summary>Where the address of the Fleet Manager comes from, the first that has one deciding.</summary>
+    /// <remarks>
+    /// A frame that was told once where it belongs keeps to that (§4.3), then comes what the card was
+    /// made with, and only a frame that has neither asks the network, where anything can answer.
+    /// </remarks>
+    public static IReadOnlyList<IEndpointSource> AddressSources(
+        string rememberedPath,
+        ITextFileReader files,
+        IMulticastQuery network) =>
+    [
+        new BootFileEndpointSource(files, [rememberedPath]),
+        new BootFileEndpointSource(files),
+        new MdnsEndpointSource(network),
+    ];
 }

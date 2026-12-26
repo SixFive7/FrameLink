@@ -30,7 +30,8 @@ Restart=always
 RestartSec=30s
 TimeoutStopSec=15s
 
-# /var/lib/fl-starter holds one file, server.conf: the address the agent was handed over with.
+# /var/lib/fl-starter holds server.conf, the address the agent was handed over with, and for as long
+# as a hand-over is not finished a second file that says so.
 StateDirectory=fl-starter
 StateDirectoryMode=0700
 
