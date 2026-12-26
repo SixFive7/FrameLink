@@ -540,12 +540,12 @@ public sealed class AgentArrayFlashProgressTests
     [Fact]
     public async Task A_screen_that_blocks_for_the_whole_write_does_not_hold_the_write_up()
     {
-        // <b>The load-bearing test of the whole feature.</b> AgentStatusHub calls its subscribers
-        // synchronously on the publisher's thread, and on a frame one of those subscribers writes a
-        // frame to /dev/tty8 while another sends one to the browser — so a screen that will not take
-        // a repaint is a thread that never returns. Before this work the write's own task published
-        // that screen; it now takes an interlocked epoch and nothing else, and every frame is drawn
-        // by a task it never waits for.
+        // <b>The load-bearing test of the whole feature.</b> On a frame one of the hub's subscribers
+        // writes a frame to /dev/tty8 while another sends one to the browser, and a screen that will
+        // not take a repaint is a thread that never returns. Two things keep that away from the
+        // write. The hub gives every subscriber a lane of its own, where it used to call them on the
+        // publisher's thread; and the write's own task does not publish at all, but takes an epoch and
+        // leaves every frame to a task it never waits for.
         //
         // <b>The screen is wedged before the write starts, and by a publish of the test's own.</b>
         // That ordering is the whole point and it is what this test used to get wrong. It used to
@@ -583,9 +583,9 @@ public sealed class AgentArrayFlashProgressTests
         var token = TestContext.Current.CancellationToken;
 
         // A repaint that never returns, of the test's own making, so that the screen is provably
-        // wedged before the write has done anything at all. It has to be on a task of its own
-        // because the hub calls subscribers on the publisher's thread — publishing from here would
-        // wedge the test rather than the screen.
+        // wedged before the write has done anything at all. It is on a task of its own, so that a hub
+        // which called its subscribers on the publisher's thread again would wedge the screen here
+        // and not the test.
         var wedge = Task.Run(() => fixture.Hub.Publish(status => status), token);
         Assert.True(wedged.Wait(Patience, token), "the screen should have wedged before the write began");
 

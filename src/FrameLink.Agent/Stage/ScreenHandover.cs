@@ -220,9 +220,10 @@ public sealed class ScreenHandover : IDisposable
     /// <remarks>
     /// False once the kernel has refused the request outright, which on a frame means there are no
     /// virtual consoles to switch between. Demoted for the life of the process, and reported once
-    /// rather than twice a second, for the same reason <see cref="ConsoleStage.CanWrite"/> is: the
-    /// answer cannot change without a reboot, and a per-tick version of the line is a journal
-    /// nobody can read.
+    /// rather than twice a second, because that answer cannot change without a reboot and a per-tick
+    /// version of the line is a journal nobody can read. <see cref="ConsoleStage.CanWrite"/> is not
+    /// like this any more: a frame the terminal refuses is tried again, because a terminal can come
+    /// back and a kernel without virtual consoles cannot grow them.
     /// </remarks>
     public bool Switchable { get; private set; } = true;
 

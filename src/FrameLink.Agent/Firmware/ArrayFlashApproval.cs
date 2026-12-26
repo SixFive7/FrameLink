@@ -859,6 +859,7 @@ public sealed class ArrayFlashApproval
         ArgumentException.ThrowIfNullOrWhiteSpace(authorisation);
 
         bool replaced;
+        bool raised;
 
         lock (_gate)
         {
@@ -870,13 +871,8 @@ public sealed class ArrayFlashApproval
                 return;
             }
 
-            if (_screen is not ArrayFlashPhase.Asking || !string.Equals(_asked, authorisation, StringComparison.Ordinal))
-            {
-                _log.Info(
-                    "A firmware write is authorised on this frame, and the screen is asking whoever is standing in "
-                    + "front of it to agree to it. The question stays until it is answered, and nothing is written "
-                    + "before that.");
-            }
+            raised = _screen is not ArrayFlashPhase.Asking
+                || !string.Equals(_asked, authorisation, StringComparison.Ordinal);
 
             // A new question takes over from an outcome nobody acknowledged. Somebody has decided
             // what happens next, and the outcome itself is in the event trail and the journal.
@@ -885,6 +881,14 @@ public sealed class ArrayFlashApproval
             _screen = ArrayFlashPhase.Asking;
             _asked = authorisation;
             _facts = facts ?? [];
+        }
+
+        if (raised)
+        {
+            _log.Info(
+                "A firmware write is authorised on this frame, and the screen is asking whoever is standing in "
+                + "front of it to agree to it. The question stays until it is answered, and nothing is written "
+                + "before that.");
         }
 
         if (replaced)
@@ -1008,11 +1012,11 @@ public sealed class ArrayFlashApproval
     /// <remarks>
     /// <para>
     /// <b>Claiming and painting are separated because only one of them is safe on the writing
-    /// thread.</b> This moves a number under a lock that is never held across a publish, and
-    /// returns. A repaint reaches every hub subscriber, and on a frame those write a frame to
-    /// <c>/dev/tty8</c> and send one to the browser. So the write's own task takes the epoch here
-    /// and never publishes again until the write is over — every frame in between is drawn by
-    /// <see cref="ArrayFlashProgressPump"/>, on a task of its own.
+    /// thread.</b> This moves a number under a lock that is held for a few instructions at a time,
+    /// and returns. A repaint composes a screen and publishes it. The hub no longer runs the console
+    /// or the browser on the thread that publishes, and the rule does not lean on that: the write's
+    /// own task takes the epoch here and never publishes again until the write is over, and every
+    /// frame in between is drawn by <see cref="ArrayFlashProgressPump"/>, on a task of its own.
     /// </para>
     /// <para>
     /// <b>The epoch is what stops a late frame resurrecting a finished write.</b> The pump is

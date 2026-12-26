@@ -697,7 +697,7 @@ public sealed class ArrayFirmwareFlash
                     + "agree to it on the screen. Mains loss during the write is the one hazard nothing in this "
                     + "product can guard against, so the write does not start until a person has said they will "
                     + "not take the power away. The frame does nothing else until then."
-                : "A firmware write is authorised on this frame, and this frame has no touchscreen — so nobody "
+                : "A firmware write is authorised on this frame, and this frame has no touchscreen, so nobody "
                     + "can agree to it here and nothing will be written. Either give the frame a working panel, "
                     + "or authorise the write unattended for this device by adding '"
                     + UnattendedPrefix + _services.DeviceId + "' to the authorisation's ticket, which accepts "
@@ -1078,11 +1078,11 @@ public sealed class ArrayFirmwareFlash
             // approver read.
             //
             // <b>Every word of it is drawn by a task of its own, and this thread draws none of
-            // them.</b> The panel's publish reaches AgentStatusHub, which calls its subscribers
-            // synchronously — one writes a frame to /dev/tty8 and another sends one to the browser —
-            // so a screen this thread painted would sit between dfu-util and the drain of its own
-            // pipe. Claiming the screen is an interlocked increment and returns; everything after it
-            // belongs to the pump.
+            // them.</b> A screen this thread painted would be composed and published between
+            // dfu-util and the drain of its own pipe. AgentStatusHub no longer runs the console or
+            // the browser on the thread that publishes, so such a publish would be short; it still
+            // has no business there. Claiming the screen moves a number under a lock and returns, and
+            // everything after it belongs to the pump.
             //
             // <b>A box and a pump per attempt, rather than one of each for the operation.</b> The
             // box is monotonic on purpose — a stage that stepped backwards would say the write had
@@ -1266,9 +1266,11 @@ public sealed class ArrayFirmwareFlash
         //
         // <b>Guarded, because this is the one publish left on the writing thread.</b> The write is
         // over and its outcome is already in the journal by the time this runs, so a screen that
-        // cannot be painted has nothing left to spoil — but an exception out of a hub subscriber here
-        // would leave the tick reporting a failure for a write that worked, which is the same lie in
-        // the other direction. Reporting never decides an outcome, at either end of the operation.
+        // cannot be painted has nothing left to spoil. The hub keeps a subscriber's failure away from
+        // whoever publishes, so what is left to catch is the screen's own composing and the card the
+        // outcome is kept on. An exception out of either would leave the tick reporting a failure for
+        // a write that worked, which is the same lie in the other direction. Reporting never decides
+        // an outcome, at either end of the operation.
         try
         {
             _services.Approval.Finished(succeeded);

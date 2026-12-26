@@ -1345,11 +1345,10 @@ public sealed class AgentArrayFlashTests
             }
 
             // Waited for rather than read at the instant the tool starts. The screen is drawn by a
-            // task of the flash's own — nothing on the reporting path runs on the thread performing
-            // the write, because a publish reaches subscribers that write to /dev/tty8 and to the
-            // browser and either of them can block — so "the panel says this while the write runs"
-            // is now an eventual fact rather than an instantaneous one. This spin is on the writing
-            // thread and the publisher is on another, so nothing here can deadlock.
+            // task of the flash's own, because nothing on the reporting path runs on the thread
+            // performing the write, so "the panel says this while the write runs" is an eventual fact
+            // rather than an instantaneous one. This spin is on the writing thread and the publisher
+            // is on another, so nothing here can deadlock.
             var deadline = DateTime.UtcNow.AddSeconds(20);
 
             while (DateTime.UtcNow < deadline && fixture.Screen?.Phase != ArrayFlashPhase.Writing)

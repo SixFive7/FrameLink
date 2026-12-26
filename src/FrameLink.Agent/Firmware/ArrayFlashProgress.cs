@@ -356,10 +356,10 @@ public sealed class ArrayFlashProgressBox
 /// <b>1. A different thread.</b> The write runs on the flash's own task and this runs on a task
 /// started before it, and the writer never awaits this one — not at the start, not at the end, not
 /// on <see cref="Dispose"/>. Every publish this makes, the very first included, happens here.
-/// <c>AgentStatusHub.Publish</c> calls its subscribers <i>synchronously, on the publisher's
-/// thread</i>, and one of those subscribers writes a frame to <c>/dev/tty8</c> while another sends
-/// one to the browser — so a publish from the writing thread would put a blocking device write
-/// between <c>dfu-util</c> and the drain of its own pipe.
+/// <c>AgentStatusHub.Publish</c> no longer runs a subscriber on the publisher's thread: the console
+/// and the browser each follow the hub on a lane of their own. The rule stands all the same, as the
+/// inner of two protections. Composing a screen and publishing it are work, and none of that work
+/// belongs between <c>dfu-util</c> and the drain of its own pipe, whatever the hub does with it.
 /// </para>
 /// <para>
 /// <b>2. A different cancellation token.</b> This owns a source of its own, created here and passed
