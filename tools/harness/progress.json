@@ -1,7 +1,7 @@
 {
   "schema": "framelink.harness.progress/1",
   "generatedBy": "tools/harness/fl.py",
-  "updatedUtc": "2026-08-24T00:08:34Z",
+  "updatedUtc": "2026-09-15T15:06:21Z",
   "readMeFirst": [
     "This is the FrameLink v2 progress file. It is written continuously by tools/harness/fl.py and is the authoritative answer to 'where does the build stand' for a session that remembers nothing. Read it top to bottom: nextActions and blockers are what to do, milestones is where the build is, capabilities is what this harness has been proven able to do, resources is the M3 ledger, findings holds the measured answers to questions the catalog was carrying open, orientation names the other durable artifacts, environment names the hosts and the credentials.",
     "Run `python tools/harness/fl.py status` first. It re-probes this session live (docker, dotnet, paramiko, the mule on tcp/22, which credentials are present) and rewrites blockers and nextActions from what it finds, so a stale obstacle cannot survive the one command a resuming session is told to run.",
@@ -111,7 +111,7 @@
       "stateFrom": "resources",
       "evidence": {
         "how": "derived-from-the-repository",
-        "what": "The agent's graph carries 81 resources against the catalog's 80, 1 net beyond it; 36 of 81 can still be shown to have been reboot-verified on real hardware, which is a floor and not a census. Both numbers are measured on every write, not recorded.",
+        "what": "The agent's graph carries 90 resources against the catalog's 81, 9 net beyond it; 36 of 90 can still be shown to have been reboot-verified on real hardware, which is a floor and not a census. Both numbers are measured on every write, not recorded.",
         "notWitnessed": "The triple bar this milestone is graded on - state-diff against the frozen v1 reference, checkpoint assertions, validation battery on the mule - has not been run for any group. The state-diff harness now exists (`fl.py parity`, judged by tools/FrameLink.Parity) and is tested against fixtures, but it has never been run against a frame: no observation has ever been collected and no parity verdict has ever been issued. The other two bars have no harness."
       }
     },
@@ -145,9 +145,9 @@
       "title": "Native AOT linux-arm64 binary built in an emulated container",
       "state": "proven",
       "provenBy": "fl.py build",
-      "provenUtc": "2026-08-23T21:16:20Z",
+      "provenUtc": "2026-09-15T15:06:21Z",
       "provenCommand": "fl.py build",
-      "detail": "0.0.0+ebc474a.dirty linux-arm64 10662576 bytes in framelink-build:arm64"
+      "detail": "0.0.0+0f21919.dirty linux-arm64 11521808 bytes in framelink-build:arm64"
     },
     "test-runner": {
       "title": "Test suite runs and propagates its exit code",
@@ -199,12 +199,12 @@
     }
   },
   "resources": {
-    "catalogTotal": 80,
+    "catalogTotal": 81,
     "catalogTotalReadFrom": "reference/resource-catalog.md",
-    "implemented": 81,
+    "implemented": 90,
     "implementedReadFrom": "tests/FrameLink.Tests/AgentResourceGraphTests.cs",
     "remaining": 0,
-    "beyondCatalog": 1,
+    "beyondCatalog": 9,
     "hardwareVerifiedCount": 36,
     "hardwareVerified": [
       "boot.config.dtoverlay-waveshare-panel",
@@ -392,12 +392,12 @@
   "artifacts": {
     "agentBinary": {
       "path": "build/out/fl-agent",
-      "version": "0.0.0+ebc474a.dirty",
+      "version": "0.0.0+0f21919.dirty",
       "runtimeIdentifier": "linux-arm64",
-      "sha256": "fce86f82a34eff5d5a5c6b668be59cb76c2d2fd0c3aa2ffab7ec45f280862dfe",
-      "sizeBytes": 10662576,
+      "sha256": "5dffdda090d65d8a7a3f07dcc676921ac568c5d742d42935cd3290f76e267a5a",
+      "sizeBytes": 11521808,
       "image": "framelink-build:arm64",
-      "builtUtc": "2026-08-23T21:16:20Z"
+      "builtUtc": "2026-09-15T15:06:21Z"
     },
     "deployed": {
       "host": "10.20.30.53",
@@ -437,7 +437,7 @@
     }
   },
   "counters": {
-    "builds": 19,
+    "builds": 21,
     "deploys": 14,
     "testRuns": 13,
     "collections": 31,
@@ -1488,6 +1488,24 @@
       "command": "cards",
       "ok": true,
       "summary": "list -> exit 0"
+    },
+    {
+      "utc": "2026-08-29T23:48:47Z",
+      "command": "build",
+      "ok": true,
+      "summary": "0.0.0+a08c6ff.dirty 11521400B b187f325368c"
+    },
+    {
+      "utc": "2026-09-15T14:58:02Z",
+      "command": "build",
+      "ok": false,
+      "summary": "The Docker daemon is not responding."
+    },
+    {
+      "utc": "2026-09-15T15:06:21Z",
+      "command": "build",
+      "ok": true,
+      "summary": "0.0.0+0f21919.dirty 11521808B 5dffdda090d6"
     }
   ]
 }
