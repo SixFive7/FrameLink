@@ -55,8 +55,9 @@
 
 .PARAMETER RestartPolicy
     What happens when the container ends by itself or this PC restarts. 'no' leaves it stopped
-    until this script runs again. 'always' lets wslc start it again, also at the first use of wslc
-    after a Windows restart. wslc has no other values.
+    until this script runs again. 'always' lets wslc start it again. By its design that includes
+    the first use of wslc after a Windows restart, which has not been tried here. wslc has no other
+    values.
 
 .PARAMETER Rehearsal
     Starts a second, separate Fleet Manager that only this PC can reach: on 127.0.0.1, with its own
