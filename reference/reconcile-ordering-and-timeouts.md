@@ -728,7 +728,8 @@ scheduled and the process is parked, so the ledger is written as an ordinary giv
 (`AgentLoopFailures.Refused`) and every surface downstream behaves as it does on the third attempt.
 The delta carries both halves: which loop stopped, and why the frame did not restart over it.
 A firmware write and a lock that another program holds on the machine are not such a refusal since
-[decision 107](../version2.md): the restart waits for them and nothing is written.
+[decision 107](../version2.md): the restart of a loop that has ended waits for them, however long that
+takes, and nothing is written.
 
 **The one reset in the agent now clears all three durable layers.** `RebootFloor.Forget()` had no
 caller at all, so decision 79's promise that "a retry grants a fresh window" was not implemented and
@@ -798,7 +799,10 @@ three attempts. In the loops beside the pass a look that times out is converted 
 [decision 107](../version2.md) that exception ended the loop, which `AgentHost` records as
 `agent.loop.<name>` and answers with a restart. Now it ends that one look: the loop says so in the
 journal and asks again at its next tick. A program that stays silent is found by the checks of the
-pass, which ask the same ones and do keep a count.
+pass, which ask the same ones and do keep a count. `ps` is asked by the memory look alone, so the
+supervision reports that one itself after five minutes without an answer. Two entries of the pass do not
+read silence as drift either: `stage.screen-owner` and `stage.page-rendered` stand as they were until the
+next look.
 The array flash is deliberately excluded from that conversion: a `dfu-util` timeout has to run the
 interrupted-flash latch and the outcome report, and throwing past those would lose the state that
 says a frame's microphone unit may be half-written.
@@ -887,12 +891,16 @@ in the ledger, counts no attempt and does not restart the frame, and looks again
 
 **A restart that is refused waits** ([decision 107](../version2.md)), at both ends of the boundary:
 `RebootHold` for a firmware write, and `SystemRebootBoundary` for a system that says no, which it does
-to everybody while `apt` runs `dpkg`. The floor stands between the two and counts one restart. The wait
-is the one thing here without an end, because every end would be the frame stopping over something that
-is not wrong with it. Three bounds came with it.
+to everybody while `apt` runs `dpkg`. The floor stands between the two and counts one restart. After an
+hour a repair goes on without its restart: the boundary answers `Refused`, the attempt counts, the floor
+takes that restart off its count, and the pass looks 30 s later. So a lock that is never let go costs a
+repair that did not take three waits of an hour, and then the frame stops for a person. For a loop of the
+agent that has ended (`RebootRequest.NothingElseHelps`) the wait has no end, because every end would be
+the frame stopping over something that is not wrong with it. Four bounds came with it.
 
 | Value | Where | What fires | Kind |
 |---|---|---|---|
 | 10 s | `RebootPatience.AskAgain` | The restart is asked for again | C |
-| 60 min | `RebootPatience.TellAfter`, which is `ProcessDeadline.PackageChange` | The Fleet Manager is told, once, that the frame cannot restart. It goes on asking | C |
+| 60 min | `RebootPatience.TellAfter`, which is `ProcessDeadline.PackageChange` | The Fleet Manager is told, once, that the frame cannot restart, and a repair goes on without its restart. The same hour, counted from the first look that found the lock, decides whether a refused press is told that unplugging helps | G |
+| 5 min | `supervision.memoryCheckInterval` once more (#38) | `ps` has not answered for that long: the Fleet Manager is told, once. The look itself is taken again at every tick | C |
 | 30 s | `FrameRecovery.LookAgain` | Whether the reason for which a press was refused is gone, so that the sentence can go | C |

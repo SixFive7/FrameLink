@@ -493,7 +493,9 @@ a person is taking the frame down.
 run at `:710`. Holds a `gpiomon` child (`Hosting/IGpioLines.cs:150-166`, item B4).
 
 **What it does.** Guide 11's GPIO daemon, inside the agent. Holds the claim on BCM 17 for the life
-of the process and turns a press into a `toggle` command on the local channel.
+of the process and turns a press into a `toggle` command on the local channel. While the agent's own
+screen covers the page a press starts nothing, and when there is a call under that screen it is sent as
+`hangup` ([decision 107](../version2.md)).
 
 **How it is driven.** Its own loop, one long-lived `WatchAsync` per claim, `RetryDelay` 30 s after
 a lost claim (`:100`), `Debounce` 50 ms (`:92`).
@@ -925,9 +927,10 @@ past 120 reboots in a rolling 6 h; then the real `systemctl reboot`.
 **Blocking: it is the only thing that can refuse a resource's reboot.** A refusal is an ordinary
 outcome — the change is written, cannot be proven, spends an attempt and reaches a person.
 
-*Since then:* only the floor refuses. A firmware write, and a system that says no because `apt` is
-installing something, are waited for, and the wait spends nothing
-([decision 107](../version2.md)).
+*Since then:* only the floor refuses at once. A firmware write, and a system that says no because `apt`
+is installing something, are waited for, and for an hour the wait spends nothing. After that hour a
+repair goes on without its restart, which does spend the attempt, and the floor takes that restart off
+its count again. A loop of the agent that has ended goes on waiting ([decision 107](../version2.md)).
 
 **Why outside — (ii), recorded** (`IRebootBoundary.cs:285`): the floor *"is deliberately not a
 resource, and can therefore never be the thing that triggers a"* reboot. Its own argument is in
@@ -1014,7 +1017,8 @@ own (§9).
 
 **Blocking:** *it holds a deciding vote the agent does not.* The page refuses a reload it is in a
 call for and takes it when the call ends (§2.10) — the agent's copy of "a call is in progress" is up
-to one heartbeat old.
+to one heartbeat old. It also leaves a call unanswered while the agent's own screen covers it, and
+answers when that screen goes and the caller is still there ([decision 107](../version2.md)).
 
 **(i)** — it is the product.
 
@@ -1104,7 +1108,9 @@ wait this defect justified, is bounded with it. See `reference/reconcile-orderin
 §"Third correction" for the numbers and for what was not verified on a frame.
 
 *Since then:* a look that times out ends that look and no longer the loop. Ending the loop cost the
-frame a restart for one slow answer ([decision 107](../version2.md)).
+frame a restart for one slow answer ([decision 107](../version2.md)). A6's look at the memory is the
+one that no check of the pass takes as well, so after five minutes without an answer the supervision
+tells the Fleet Manager itself.
 
 ### 7.2 The console stage demotes itself permanently on one failed write
 
