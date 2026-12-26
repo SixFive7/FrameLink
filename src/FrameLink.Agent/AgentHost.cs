@@ -935,7 +935,16 @@ public sealed class AgentHost
 
         _log.Info($"FrameLink Agent {AgentBuild.Version} ({AgentBuild.RuntimeIdentifier}) starting as {identity.DeviceId}.");
 
-        // Fifteen loops, and none is gated on another finishing. §1.2.2: a frame must provision
+        // The slideshow's photos, fetched afresh once a day by the agent and not by Kiosk, which
+        // empties its store without knowing whether it can fill it again (decision 104).
+        var photos = new KioskPhotoRefresh(
+            kiosk.OfflineCachePath,
+            () => kiosk.Port,
+            new HttpKioskDownload(http, _log),
+            _clock,
+            _log);
+
+        // Sixteen loops, and none is gated on another finishing. §1.2.2: a frame must provision
         // and self-heal with the server unreachable, so the reconciler runs from the first second
         // whether or not anything ever answers. What adoption gates is the resources that need
         // issued values, and it gates them through the DAG (§2.2) rather than by not running.
@@ -950,7 +959,7 @@ public sealed class AgentHost
         // two commits — which is how a fifteenth came to be missing from it without anybody
         // noticing. The names are not decoration: a loop that ends is reported by name and its
         // purpose becomes the "expected" half of the delta on the frame's own screen.
-        var running = new List<AgentLoop>(15)
+        var running = new List<AgentLoop>(16)
         {
             new("console-stage", "paint this frame's own screen for as long as the agent runs", stage.RunAsync(shutdown.Token)),
             new("control-link", "keep this frame's connection to the Fleet Manager", link.RunAsync(shutdown.Token)),
@@ -1000,8 +1009,9 @@ public sealed class AgentHost
             // — a reconcile pass landing between an exit and the relaunch would otherwise read a
             // blink as drift and reboot the frame for it.
             new("immich-kiosk", "keep the slideshow child running", kiosk.RunAsync(shutdown.Token)),
+            new("photo-refresh", "fetch the slideshow's photos afresh once a day", photos.RunAsync(shutdown.Token)),
 
-            // <b>The fifteenth, which nothing watched at all.</b> Its accept loop is started by
+            // <b>The one that nothing watched at all.</b> Its accept loop is started by
             // origin.Start() above on a fire-and-forget task against the origin's own token, and
             // the only thing that ever awaited it was DisposeAsync — so an accept that failed took
             // the frame's local HTTP server away permanently and silently, leaving the product app
@@ -1213,6 +1223,7 @@ public sealed class AgentHost
         "call-button",
         "panel-touch",
         "immich-kiosk",
+        "photo-refresh",
         "local-origin",
     ];
 
@@ -1333,9 +1344,9 @@ public sealed class AgentHost
     /// <b>The second is a stand-down, and the caller asks about it rather than this method</b>
     /// (<see cref="StoodDown"/>). §2.4's verify-reboot is asked for by the reconcile loop, which
     /// then returns so the machine can go down — with the shutdown token unsignalled, because the
-    /// agent is not being stopped. The split is not tidiness: a shutdown means all fifteen loops are
+    /// agent is not being stopped. The split is not tidiness: a shutdown means all sixteen loops are
     /// unwinding and the right thing to do is wait for them, while a stand-down means one loop
-    /// stepped aside and the other fourteen are still running, so the caller waits for the machine
+    /// stepped aside and all the others are still running, so the caller waits for the machine
     /// instead. Two endings, two decisions, one of them made here and one of them made there.
     /// </para>
     /// <para>

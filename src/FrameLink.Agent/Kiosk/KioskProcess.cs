@@ -83,27 +83,23 @@ public sealed record KioskProcessSettings
     /// <summary>How many assets that cache holds.</summary>
     public int OfflineAssetCount { get; init; } = 200;
 
-    /// <summary>After how many hours Kiosk replaces the photos it has stored.</summary>
+    /// <summary>After how many hours Kiosk may throw its stored photos away: <b>0, which is never</b>.</summary>
     /// <remarks>
     /// <para>
-    /// <b>Without it the stored photos never change.</b> The page asks for stored photos at every
-    /// slide, also while Immich can be reached, and v0.42.0 fills its store only when that store is
-    /// empty or expired. Expiry is off by default (<c>expiration_hours</c>, default 0), so a frame
-    /// kept showing the first <see cref="OfflineAssetCount"/> photos it ever downloaded: a new
-    /// photo never appeared, and a change of album changed nothing.
+    /// <b>The agent does that, with <see cref="KioskPhotoRefresh"/>, because Kiosk does it without
+    /// looking first</b> (decision 104). Read in the v0.42.0 source
+    /// (<c>checkOfflineAssetsExpiration</c>), three things go wrong with any other value. Kiosk empties
+    /// an expired store as soon as Immich answers its open <c>ping</c>, so a key that was taken back or
+    /// an album that is gone costs the frame every photo it has. The time is kept in a file that a power
+    /// cut can leave empty, and then every slide fails for good. And once the store has expired every
+    /// slide asks for that <c>ping</c> first, so a server that swallows packets holds each slide up.
     /// </para>
     /// <para>
-    /// <b>An outage does not cost the frame its photos.</b> Kiosk asks Immich whether it is there
-    /// before it empties an expired store, and keeps the old photos when it is not
-    /// (<c>checkOfflineAssetsExpiration</c>). A store that expired during an outage is replaced once
-    /// the server is back.
-    /// </para>
-    /// <para>
-    /// Not a setting: a day is short enough for a family to see a new photo and long enough that 200
-    /// photos written once a day are nothing to the card.
+    /// With 0 the file is never read and nothing is asked. It is said out loud although it is also
+    /// upstream's own default, because the whole arrangement rests on it.
     /// </para>
     /// </remarks>
-    public const int OfflineRefreshHours = 24;
+    public const int OfflineExpirationHours = 0;
 
     /// <summary>
     /// Which albums the slideshow draws from, comma-separated, or empty for upstream's own default.
@@ -172,7 +168,7 @@ public sealed record KioskProcessSettings
             : [],
         new("KIOSK_OFFLINE_MODE_ENABLED", OfflineModeEnabled ? "true" : "false"),
         new("KIOSK_OFFLINE_MODE_NUMBER_OF_ASSETS", OfflineAssetCount.ToString(CultureInfo.InvariantCulture)),
-        new("KIOSK_OFFLINE_MODE_EXPIRATION_HOURS", OfflineRefreshHours.ToString(CultureInfo.InvariantCulture)),
+        new("KIOSK_OFFLINE_MODE_EXPIRATION_HOURS", OfflineExpirationHours.ToString(CultureInfo.InvariantCulture)),
         new("KIOSK_PORT", Port.ToString(CultureInfo.InvariantCulture)),
     ];
 

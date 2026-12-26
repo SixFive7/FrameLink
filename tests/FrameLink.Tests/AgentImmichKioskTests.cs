@@ -252,15 +252,15 @@ public sealed class AgentImmichKioskTests
     }
 
     [Fact]
-    public void The_stored_photos_are_replaced_once_a_day_instead_of_never()
+    public void Kiosk_never_throws_the_stored_photos_away_by_itself()
     {
-        // Upstream's default is 0, and 0 means never: the page reads only the store, and the store
-        // is refilled only when it is empty or expired. A frame without this shows the first 200
-        // photos it ever downloaded for the rest of its life.
+        // With any other value Kiosk empties its store on a bare ping, reads its time out of a file a
+        // power cut can damage, and pings Immich at every slide of an outage. KioskPhotoRefresh does
+        // the daily refresh instead.
         var settings = new KioskProcessSettings { WorkingDirectory = "/var/lib/fl-agent/kiosk" };
 
         Assert.Equal(
-            "24",
+            "0",
             settings.Environment.Single(pair => pair.Key == "KIOSK_OFFLINE_MODE_EXPIRATION_HOURS").Value);
     }
 

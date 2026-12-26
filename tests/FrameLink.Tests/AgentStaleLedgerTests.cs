@@ -305,7 +305,7 @@ public sealed class AgentStaleLedgerTests
             GuiFreshnessTests.RepositoryRoot(), "src", "FrameLink.Agent", "AgentHost.cs"));
 
         var repaired = host.IndexOf("journal.DropUnknown(LedgerIdsOf(catalog), _clock.UtcNow);", StringComparison.Ordinal);
-        var started = host.IndexOf("var running = new List<AgentLoop>(15)", StringComparison.Ordinal);
+        var started = host.IndexOf("var running = new List<AgentLoop>(16)", StringComparison.Ordinal);
 
         Assert.True(repaired > 0, "AgentHost never drops the ledger rows this build cannot act on.");
         Assert.True(started > 0, "AgentHost no longer builds its list of loops the way this test reads it.");

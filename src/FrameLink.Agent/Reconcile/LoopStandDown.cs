@@ -44,7 +44,7 @@ namespace FrameLink.Agent.Reconcile;
 /// Deliberately not the shutdown token in another coat. A token says "everything is stopping" and
 /// is read by every loop; this says "this one loop is stepping aside while the rest keep running",
 /// which is a different sentence and calls for a different decision from the host — settle the
-/// survivors and wait for the machine, rather than wait for all fifteen to unwind.
+/// survivors and wait for the machine, rather than wait for all of them to unwind.
 /// </para>
 /// </remarks>
 public sealed class LoopStandDown

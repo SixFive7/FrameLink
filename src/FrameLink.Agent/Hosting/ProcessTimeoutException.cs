@@ -6,7 +6,7 @@ namespace FrameLink.Agent.Hosting;
 /// <remarks>
 /// <para>
 /// <b>This exists because the loops have no ledger of their own, and it deliberately reuses the one
-/// they already have.</b> Seven of the fifteen loops run external commands, and six of them are not
+/// they already have.</b> Seven of the agent's loops run external commands, and six of them are not
 /// the reconcile pass: §2.10's supervisor, §2.7's browser stage, the screen handover, the package
 /// inventory, the array firmware reporter and the array flash. Each of those has an attempt-free
 /// tick — it tries, it fails, it tries again in a few seconds — which is exactly right for a
