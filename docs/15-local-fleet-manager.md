@@ -1,6 +1,6 @@
 # Software Build Guide 15 - The Fleet Manager on Your Workstation
 
-Run the Fleet Manager on your own PC as a Docker container instead of starting it by hand with `dotnet run`, with the same bundled call server, the same database and the same address the frames already know, and with the frame software itself inside the image, which is what makes one container tag decide what every frame in the house runs. This is the guide in daily use; [guide 14](14-fleet-manager-deployment.md) is the same server on an always-on host behind a reverse proxy, and it is deferred until a release has been cut. Every step here runs on the Windows workstation: most of them in Git Bash from the repository root, and two of them in a PowerShell window opened with **Run as administrator**, which the step says so where it matters. Two things about Windows shape this guide more than anything else, and both were measured on this machine rather than reasoned about: Windows hands out the ports call media needs as temporary ports to other programs, and a database file shared between Windows and a Linux container is not safely shared at all. Steps 1 and 5 are what those two facts turn into. **About the captured output:** every EXPECTED OUTPUT block is real output from this workstation. Image digests, container ids, port counts, LiveKit node ids and timestamps will differ on yours. Where a block could not be captured, because the command needs an Administrator shell this session did not have or because running it would have taken the port a live frame is using, LOOK FOR says so in those words rather than showing something invented.
+Run the Fleet Manager on your own Windows PC as a container: the web console, the call server, the software every frame runs and the cards for new frames, all from one image with one name. This is the guide in daily use; [guide 14](14-fleet-manager-deployment.md) puts the same image on an always-on server and is deferred until a release has been cut. The container runs in WSL containers, a part of Windows that is driven with the command `wslc` and comes with WSL (`wsl --update` installs it); Docker is not needed. Every step runs on the workstation, in Git Bash, from the folder that holds this repository. Use an ordinary window: `wslc` keeps a separate set of containers and storage for windows opened with **Run as administrator**, so a Fleet Manager started there cannot be seen from anywhere else. Steps 1 and 2 are the only ones with a line that needs an administrator window, and they say which. In the commands, `10.20.30.200` is this workstation's address on the house network; where yours differs, set `FRAMELINK_LAN_IP` for the start script and use your own address in the rest. **About the captured output:** every EXPECTED OUTPUT block is real output from this workstation, taken with version 3.0.5 of `wslc`. Image digests, container ids, call server ids, sizes and times will differ on yours. Where something was not captured, LOOK FOR says so.
 
 ---
 
@@ -9,7 +9,7 @@ Run the Fleet Manager on your own PC as a Docker container instead of starting i
 
 ![PROBLEM](https://img.shields.io/badge/🤔-PROBLEM-e05d44?style=flat-square)
 
-Video calls need sixty numbered network channels, and Windows treats those same sixty numbers as scratch space it can lend to any program that asks. Sometimes a few are already lent out when the call server starts, and sometimes that stops the whole thing from starting at all.
+Video calls need sixty numbered network channels, and Windows treats those same sixty numbers as scratch space it can lend to any program that asks. A number that is lent out when the call server starts is a call that loses its sound or picture.
 
 ![APPROACH](https://img.shields.io/badge/💡-APPROACH-fbbf24?style=flat-square)
 
@@ -17,13 +17,13 @@ Tell Windows once, permanently, to stop lending those sixty numbers to anybody. 
 
 ![TECHNICAL EXPLANATION](https://img.shields.io/badge/🧠-TECHNICAL_EXPLANATION-8a2be2?style=flat-square)
 
-The UDP range `50000-50059` is published one-to-one: host port *n* maps to container port *n* and to nothing else. That is not a convention. The call server is told to advertise this PC's own LAN address, so the media candidates it offers a frame name somewhere the frame can actually send to, but each of those candidates carries the port number the call server bound *inside* the container, so a frame sent to this PC on port `50000` reaches it only while host port `50000` is the one carrying it. Remap the range and calls connect for nobody, with no error printed anywhere, which is why the fix below is a reservation rather than a different range.
+The UDP range `50000-50059` is published one-to-one: port *n* of this PC leads to port *n* in the container and to nothing else. The call server tells a frame this PC's address together with the port number it opened *inside* the container, so a frame that sends to port `50000` of this PC reaches it only while that same number leads there. Publish the range under other numbers and calls connect for nobody, with no error printed anywhere.
 
-Windows allocates ephemeral ports from a dynamic range that begins at 49152 and is 16384 wide (49152 to 65535), so the entire media range sits inside it. Any program that opens an outbound UDP socket can be handed one of these numbers, and it keeps it for as long as it likes. Measured here while the range was still two hundred wide: a probe container published 198 of 200, with `50005` held by a `svchost` socket on `127.0.0.1` and `50082` held by Microsoft Teams. Neither is a fixed service, so *which* two are missing changes between attempts, and on one attempt Docker Compose did not degrade at all: it refused outright with `failed to bind host port 0.0.0.0:50060/udp: address already in use` and the container never started. A stack that starts on Tuesday and refuses on Wednesday for a reason nobody can see is worse than one that never starts, which is what makes this step first.
+Windows hands out temporary ports from 49152 upwards, so the whole media range lies inside the pool that any program can be given a number from, and it keeps that number for as long as it likes. This was measured in August 2026, when the range was still two hundred wide and Docker ran the container: one attempt published 198 of 200, because a Windows service and Microsoft Teams each held one, and another attempt did not start at all. It was not measured again with `wslc`, and the reason for this step has not changed with it.
 
-Sixty is the width because a reservation is what makes the range dependable, and a reservation is a fixed grant: this workstation holds `50000-50059`, so that is what the stack asks for and the two agree by construction. The call server takes one port per participant connection, so sixty is an order of magnitude past a household's need; [guide 13](13-multi-device-deploy.md) contemplates several frames in one house, not sixty people in one call. To widen it, widen both ends together: `numberofports` here, the `ports:` entry in the stack file, and `FRAMELINK_LIVEKIT_UDP_END` so the call server is told about it.
+Sixty is plenty. The call server takes one port for each participant's connection, and a household is a handful of frames. To widen the range, widen both ends together: `numberofports` here, and `-MediaUdpEnd` of the start script in step 8, which passes the number on to the call server.
 
-The RUN block reads the current state, then adds the reservation if it is not already there, then reads it back. Line by line: line 1 shows the dynamic range, so you can see for yourself that it swallows the media range; line 2 shows which port ranges are already withheld from it; line 3 is the guarded reservation, with `grep -q` first, so a second run of this guide changes nothing; line 4 proves the reservation is there. `store=persistent` is what makes it survive a reboot, and it is applied early in boot, before ordinary programs are running, which is also why a reboot is the reliable way to make it take effect: `netsh` refuses to reserve a range while any port inside it is in use at that moment. **Line 3 needs a PowerShell or Command Prompt window opened with Run as administrator.** Lines 1, 2 and 4 do not.
+Line 1 shows the pool Windows lends from. Line 2 shows which ranges are already withheld from it. Line 3 adds the reservation if it is not there yet, so a second run changes nothing. Line 4 shows the result. `store=persistent` makes it survive a restart. **Line 3 needs a Git Bash window opened with Run as administrator; close that window afterwards.** Windows refuses to reserve a range while a program holds a port in it, which is why a restart of the PC is the reliable way out of a refusal: straight after it nothing has taken one yet.
 
 ![RUN THESE COMMANDS OVER SSH](https://img.shields.io/badge/👤-RUN_THESE_COMMANDS_OVER_SSH-1e40af?style=flat-square)
 
@@ -41,7 +41,7 @@ netsh int ipv4 show excludedportrange protocol=udp
 Protocol udp Dynamic Port Range
 ---------------------------------
 Start Port      : 49152
-Number of Ports : 16384
+Number of Ports : 16383
 
 
 Protocol udp Port Exclusion Ranges
@@ -49,10 +49,9 @@ Protocol udp Port Exclusion Ranges
 Start Port    End Port      
 ----------    --------      
      50000       50059     *
-     57566       57665      
-     57666       57765      
-     59236       59335      
-     59336       59435      
+     56111       56210      
+     60094       60193      
+     60194       60293      
 
 * - Administered port exclusions.
 
@@ -62,10 +61,9 @@ Protocol udp Port Exclusion Ranges
 Start Port    End Port      
 ----------    --------      
      50000       50059     *
-     57566       57665      
-     57666       57765      
-     59236       59335      
-     59336       59435      
+     56111       56210      
+     60094       60193      
+     60194       60293      
 
 * - Administered port exclusions.
 
@@ -73,145 +71,141 @@ Start Port    End Port
 
 ![LOOK FOR](https://img.shields.io/badge/🔎-LOOK_FOR-ea580c?style=flat-square)
 
-`Start Port : 49152` with `Number of Ports : 16384` covers 49152 to 65535 and therefore covers 50000 to 50059, which is the problem, stated in two lines by Windows itself. Then the row that answers it: `50000       50059     *`, where the star means an administered exclusion. It appears twice because lines 2 and 4 print the same table. **The capture above was taken on a workstation where the reservation was already in place, so line 3 printed nothing at all: the `grep -q` matched and the `netsh add` never ran.** That is the idempotent path and it is what a second run of this guide looks like; the first run instead shows no `50000` row in line 2's table, `Ok.` from line 3, and the row present in line 4's. The other excluded ranges belong to other software, will differ on your machine, and do not overlap the media range. If line 3 answers `The requested operation requires elevation`, the window is not an Administrator one. If it answers `The process cannot access the file because it is being used by another process`, some program is holding a port inside the range right now: reboot and run the line again as the first thing you do, which is the state in which nothing has had a chance to take one. If line 4 still shows no `50000` row, the reservation did not happen and every later step will still mostly work; you will simply lose a call for one participant now and then, and the stack will occasionally refuse to start.
+The row `50000       50059     *`, where the star means that somebody reserved it on purpose. It appears twice because lines 2 and 4 print the same table. **This capture was taken on a PC where the reservation was already in place, so line 3 printed nothing.** On a first run the row is missing from the first table, line 3 answers `Ok.`, and the row is in the second table. The other ranges belong to other software and will differ. `The requested operation requires elevation` means the window is not an administrator one. `The process cannot access the file because it is being used by another process` means a program holds one of the sixty right now: restart the PC and run line 3 first.
 
 ![ACHIEVED](https://img.shields.io/badge/🏆-ACHIEVED-228b22?style=flat-square)
 
-The sixty numbers call audio and video travel over now belong to FrameLink and to nothing else on this PC, permanently, so the call server can always have all of them.
+The sixty numbers that sound and picture travel over now belong to FrameLink and to nothing else on this PC, permanently.
 
-<a id="2-let-the-fleet-reach-the-container"></a>
-<img src="https://img.shields.io/badge/STEP_02-Let_the_fleet_reach_the_container-555555?style=for-the-badge&labelColor=228b22" height="50" alt="Step 02 - Let the fleet reach the container"/>
+<a id="2-let-the-frames-through-the-windows-firewall"></a>
+<img src="https://img.shields.io/badge/STEP_02-Let_the_frames_through_the_Windows_firewall-555555?style=for-the-badge&labelColor=228b22" height="50" alt="Step 02 - Let the frames through the Windows firewall"/>
 
 ![PROBLEM](https://img.shields.io/badge/🤔-PROBLEM-e05d44?style=flat-square)
 
-A program you start by hand on this PC can be reached by the frames over the house network. The very same program inside Docker cannot, and nothing anywhere says so: the container looks perfectly healthy and the frames simply never arrive.
+Windows blocks programs on this PC from being reached by other devices until a rule allows it. The Fleet Manager looks perfectly healthy from this PC itself, and the frames simply never arrive.
 
 ![APPROACH](https://img.shields.io/badge/💡-APPROACH-fbbf24?style=flat-square)
 
-Docker runs inside a small virtual machine, and Windows puts a second, separate firewall around that machine which blocks everything from outside by default. Open exactly the ports the fleet needs on that second firewall, and nothing else.
+Add two rules that open exactly the ports the frames need, and only on a network you have marked as private.
 
 ![TECHNICAL EXPLANATION](https://img.shields.io/badge/🧠-TECHNICAL_EXPLANATION-8a2be2?style=flat-square)
 
-`networkingMode=mirrored` in `C:\Users\jori\.wslconfig` makes the Linux virtual machine share this PC's network interfaces rather than sit behind a private one. A consequence of that sharing is that ports Docker publishes are bound *inside* the virtual machine, so they are governed by the Hyper-V firewall, a separate rule set from the Windows Firewall you see in the control panel, with its own default action per virtual machine. **Whether that line is in your `.wslconfig` is the whole of whether this step applies to you**, and it is worth opening the file and looking before you run anything: this workstation had it when the effect below was measured and does not have it now, so the same PC has been on both sides of this.
+The ports of a WSL container are opened on this PC by an ordinary Windows process, so the ordinary Windows Defender Firewall decides who may reach them. (The separate Hyper-V firewall, which governs a Linux machine that shares this PC's network, plays no part.) A connection from this PC to itself never passes the firewall, which is why every check on `127.0.0.1` succeeds whether or not these rules exist. Only another device can prove them, and step 8 does.
 
-The effect was measured rather than guessed, from a network namespace that is not this PC's own network stack, which is the closest thing available to standing where the frame stands. With mirrored networking on, against `10.20.30.200:5199`, the Fleet Manager started by hand as an ordinary Windows program: `200` in three milliseconds. Against `10.20.30.200:5299` and `10.20.30.200:7880`, both published by Docker: both timed out after five seconds. Same address, same host, same moment; the difference is which side of the virtual machine boundary the listener is on.
+TCP `5199` is the console and the frames' own connection. TCP `7880` is the call server's front door and TCP `7881` its way in for a network that blocks UDP. UDP `50000-50059` is the sound and picture itself. The rules hold for the `Private` profile, so they close by themselves when this PC joins a network that is marked public.
 
-The other half was measured too, on the same PC after the line was removed from `.wslconfig` and Windows was restarted. `C:\Users\jori\.wslconfig` then read `[wsl2]`, `dnsTunneling=true`, `autoProxy=true` and nothing else, `Get-NetFirewallHyperVRule` listed no FrameLink rule at all, and the frame at `10.20.30.53` reached the container on `5199` and was adopted within seconds of the stack starting. So with ordinary NAT publishing the rules below are not needed, and the way you tell which case you are in is the file, not the symptom.
-
-The RUN block's first two lines say why in one screen. The virtual machine's default inbound action is `Block` and its loopback is enabled (which is precisely the observed behaviour, because `127.0.0.1` is loopback and the LAN address is not), and the only inbound rules that allow anything are ICMP and mDNS. There is no rule permitting TCP or UDP from anywhere, so the frames' traffic is dropped before it reaches Docker at all.
-
-Lines 3 and 4 add two rules scoped to that one virtual machine and to these ports only: TCP `5199` for the console and the frames' own websocket, TCP `7880` and `7881` for call signalling and its TCP media fallback, and UDP `50000-50059` for call media. Both are guarded on their own name, so running this guide twice creates nothing twice. **Both need a PowerShell window opened with Run as administrator.** The alternative fix is to delete `networkingMode=mirrored` from `.wslconfig` and run `wsl --shutdown`, which restores Docker's ordinary port publishing on all interfaces. It is fewer moving parts, and it restarts every container on the machine and changes a setting that was presumably chosen for a reason, so it is mentioned rather than recommended.
+Line 1 shows how Windows has marked the network this PC is on. Lines 2 and 3 add the rules when they are not there yet. Line 4 lists them. **Lines 2 and 3 need a Git Bash window opened with Run as administrator; close that window afterwards.**
 
 ![RUN THESE COMMANDS OVER SSH](https://img.shields.io/badge/👤-RUN_THESE_COMMANDS_OVER_SSH-1e40af?style=flat-square)
 
 ```bash
-powershell -NoProfile -Command "Get-NetFirewallHyperVVMSetting -Name '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}' -PolicyStore ActiveStore | Format-List Name,DefaultInboundAction,LoopbackEnabled"
-powershell -NoProfile -Command "Get-NetFirewallHyperVRule -PolicyStore ActiveStore -VMCreatorId '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}' | Where-Object { \$_.Direction -eq 'Inbound' -and \$_.Action -eq 'Allow' -and \$_.Enabled -eq 'True' } | Select-Object -ExpandProperty DisplayName"
-powershell -NoProfile -Command "if (-not (Get-NetFirewallHyperVRule -Name 'FrameLink-Dev-TCP' -ErrorAction SilentlyContinue)) { New-NetFirewallHyperVRule -Name 'FrameLink-Dev-TCP' -DisplayName 'FrameLink dev stack (TCP)' -VMCreatorId '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}' -Direction Inbound -Protocol TCP -LocalPorts 5199,7880,7881 -Action Allow }"
-powershell -NoProfile -Command "if (-not (Get-NetFirewallHyperVRule -Name 'FrameLink-Dev-UDP' -ErrorAction SilentlyContinue)) { New-NetFirewallHyperVRule -Name 'FrameLink-Dev-UDP' -DisplayName 'FrameLink dev stack (UDP media)' -VMCreatorId '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}' -Direction Inbound -Protocol UDP -LocalPorts 50000-50059 -Action Allow }"
+powershell -NoProfile -Command "(Get-NetConnectionProfile).NetworkCategory"
+powershell -NoProfile -Command "if (-not (Get-NetFirewallRule -Name 'FrameLink-TCP' -ErrorAction SilentlyContinue)) { New-NetFirewallRule -Name 'FrameLink-TCP' -DisplayName 'FrameLink Fleet Manager (TCP)' -Direction Inbound -Protocol TCP -LocalPort 5199,7880,7881 -Profile Private -Action Allow }"
+powershell -NoProfile -Command "if (-not (Get-NetFirewallRule -Name 'FrameLink-UDP' -ErrorAction SilentlyContinue)) { New-NetFirewallRule -Name 'FrameLink-UDP' -DisplayName 'FrameLink calls (UDP)' -Direction Inbound -Protocol UDP -LocalPort 50000-50059 -Profile Private -Action Allow }"
+powershell -NoProfile -Command "Get-NetFirewallRule -Name 'FrameLink-*' | Format-Table Name,Enabled,Profile,Action"
 ```
 
 ![EXPECTED OUTPUT](https://img.shields.io/badge/🍓-EXPECTED_OUTPUT-0d9488?style=flat-square)
 
 ```text
-Name                 : {40E0AC32-46A5-438A-A0B2-2B479E8F2E90}
-DefaultInboundAction : Block
-LoopbackEnabled      : True
-
-
-
-WslCore Inbound ICMPv4 Default Allow Rule
-WslCore Inbound ICMPv6 Default Allow Rule
-WslCore Inbound IPv4 mDNS Default Allow Rule
-WslCore Inbound IPv6 mDNS Default Allow Rule
+Private
 ```
 
 ![LOOK FOR](https://img.shields.io/badge/🔎-LOOK_FOR-ea580c?style=flat-square)
 
-`DefaultInboundAction : Block` together with a list containing only ICMP and mDNS is the diagnosis in two lines: nothing is allowed in except pings and name lookups, so no frame can reach anything Docker publishes. **That block is the output of lines 1 and 2 only. Lines 3 and 4 were not run and their output was not captured, because creating a Hyper-V firewall rule needs an Administrator shell that this session did not have**. Run them yourself in an elevated window, then re-run line 2 and look for `FrameLink dev stack (TCP)` and `FrameLink dev stack (UDP media)` in the list. `New-NetFirewallHyperVRule: Access is denied` means the window is not elevated. `The term 'New-NetFirewallHyperVRule' is not recognized` means this build of Windows predates the Hyper-V firewall, in which case the `.wslconfig` route in the technical explanation is the only one available. If your `.wslconfig` has no `networkingMode=mirrored` line at all then none of this applies to you: Docker publishes ports as ordinary Windows listeners and the frames can already reach them. The real proof either way is step 7, which asks the question from outside this PC's own network stack.
+`Private`. **That is the output of line 1 only. Lines 2 to 4 were not run and their output was not captured**, because this workstation already lets its own network in by another rule and changing its firewall was not part of the session. When you run them, line 4 has to list `FrameLink-TCP` and `FrameLink-UDP`, both enabled and both `Allow`. If line 1 says `Public`, the rules will not apply: open the properties of your network in the Windows settings and mark it as private. `Access is denied` on lines 2 and 3 means the window is not an administrator one.
 
 ![ACHIEVED](https://img.shields.io/badge/🏆-ACHIEVED-228b22?style=flat-square)
 
-You know why a container that looks healthy can be unreachable, and the frames' console traffic, call signalling and call media have an explicit path in, and nothing else does.
+The frames' connection, the calls and nothing else have a way in to this PC. You have not proven it yet; that takes another device, in step 8.
 
-<a id="3-build-the-fleet-manager-image"></a>
-<img src="https://img.shields.io/badge/STEP_03-Build_the_Fleet_Manager_image-555555?style=for-the-badge&labelColor=228b22" height="50" alt="Step 03 - Build the Fleet Manager image"/>
+<a id="3-build-the-frame-programs-and-the-fleet-manager-image"></a>
+<img src="https://img.shields.io/badge/STEP_03-Build_the_frame_programs_and_the_Fleet_Manager_image-555555?style=for-the-badge&labelColor=228b22" height="50" alt="Step 03 - Build the frame programs and the Fleet Manager image"/>
 
 ![PROBLEM](https://img.shields.io/badge/🤔-PROBLEM-e05d44?style=flat-square)
 
-The Fleet Manager is source code, and Docker can only run a finished, packaged program.
+The Fleet Manager and the programs that run on a frame are source code, and a container can only run a finished, packaged program.
 
 ![APPROACH](https://img.shields.io/badge/💡-APPROACH-fbbf24?style=flat-square)
 
-Run one script. It compiles the server, packs it into a container image, starts that image, and refuses to call the build a success until the thing it built actually answers a request.
+Run two scripts. The first makes the two programs for the frames, the second packs them together with the server into one image, starts that image, and refuses to call it a success until it answers.
 
 ![TECHNICAL EXPLANATION](https://img.shields.io/badge/🧠-TECHNICAL_EXPLANATION-8a2be2?style=flat-square)
 
-`deploy/fleet-manager/build-image.sh` drives a two-stage build: the .NET SDK image plus the Native AOT toolchain publishes the server as one self-contained executable, and `debian:trixie-slim` plus four packages delivers it. There is no .NET runtime in the delivered image, which is why it comes out around 63 MB rather than several hundred. It is the same script and the same image [guide 14](14-fleet-manager-deployment.md) uses on a server; nothing about the image is development-specific, and that is deliberate: the thing you develop against should be the thing you eventually deploy.
+`fl.py build` makes two programs for the small computer in a frame. **`fl-agent`** is the software that runs a frame. **`fl-starter`** is a small program that goes on a new card and does one thing: it fetches the agent from your Fleet Manager when the frame is first switched on (step 11). A container builds both, and the first run downloads the tools for that, which takes a few minutes.
 
-Three lines of its output are worth reading rather than skimming. **`agent payload`** names the agent binary baked into the image, which the Fleet Manager serves to every frame as its update feed; a checkout that has never run `python tools/harness/fl.py build` says `NONE`, which is a valid image that simply cannot update a fleet. **`version=0.0.0+<sha>.dirty`** means the working tree had uncommitted changes, so this artifact is not reproducible, printed as a warning rather than enforced, and entirely normal during development. **The tag substitutes `-` for `+`** because an OCI tag may not contain `+`; the label inside the image keeps the real string.
+`build-image.sh` compiles the server into one self-contained program and puts it on a small Debian with four extra packages. It copies the two frame programs into the image as they are at that moment. From then on that copy is fixed: building a newer agent changes nothing in an image that exists already. That makes one image name decide what the whole house runs, because a frame asks its Fleet Manager every hour which agent it should have and then **matches** the answer, newer or older. Without `fl-agent` in it the image is still a working Fleet Manager that offers no agent, and without `fl-starter` it cannot make a card. The script says `NONE` for whichever is missing.
 
-The word *baked* in that first sentence is the whole of how updates work here, and it is worth being exact about. The container **is** the release feed: there is no bucket, no CDN and nothing for an operator to publish to, and the Dockerfile's build stage copies whatever `build/out/<runtime>/fl-agent` held at that moment into `/app/agent/` inside the image, alongside the `.version` file beside it. From then on the copy is frozen. Rebuilding the agent with `fl.py build` afterwards changes the workstation's `build/out` and changes nothing this image serves; the image only picks a new agent up when it is built again. So the two version strings printed above are independent by construction and routinely differ: `version=` is the server's own commit, `agent payload` is whichever agent build happened to be sitting in `build/out` when the image was made. Neither is wrong when they disagree. The copy is also a shell loop rather than a `COPY` line, so an image built from a checkout that never built an agent is a valid image that serves no agent, rather than a build failure.
+The version is the commit the code was built from. `.dirty` behind it means there were changes that were not committed, so nobody can build exactly that again. The name of the image has a `-` where the version has a `+`, because an image name may not hold a `+`.
 
-That is what makes an image tag mean something for the whole fleet rather than just for the server, and it is why step 9's rollback is one variable. A frame asks its Fleet Manager every hour what agent it should be running and then **matches** that answer, upgrading or downgrading, whichever direction it has to move, so the tag you start the stack with decides what every frame in the house is running within the hour. Step 10 is how you read the answer the frames are getting.
-
-The last line prints the tag. Keep it: step 6 needs it, and step 9's rollback is nothing more than starting the stack again with a previous one, which is a question a moving tag like `:latest` cannot answer.
+`context` is how much of this repository went into the build. A file named `.dockerignore` keeps the rest out, and a number that suddenly runs into gigabytes means it no longer does.
 
 ![RUN THESE COMMANDS OVER SSH](https://img.shields.io/badge/👤-RUN_THESE_COMMANDS_OVER_SSH-1e40af?style=flat-square)
 
 ```bash
-cd /c/Source/SixFive7/FrameLink
+python tools/harness/fl.py build
 bash deploy/fleet-manager/build-image.sh
 ```
 
 ![EXPECTED OUTPUT](https://img.shields.io/badge/🍓-EXPECTED_OUTPUT-0d9488?style=flat-square)
 
 ```text
-[image] repo=/c/Source/SixFive7/FrameLink
-[image] version=0.0.0+74cdedf.dirty  tag=framelink/fleet-manager:0.0.0-74cdedf.dirty
-[image] platform=linux/amd64  rid=linux-x64
-[image] agent payload: linux-arm64 0.0.0+74cdedf.dirty
-[image] docker build ...
+==> Building src/FrameLink.Agent and fl-starter for linux-arm64 in framelink-build:cross-amd64
+    version 0.0.0+54f8d06
+...
+  OK  fl-agent  11,654,568 bytes  sha256 7575a1bbf4e9d1e93eb1017f509eaa8272d77e40db7eced38e916b008e87121b
+  OK  fl-starter 1.0.0  6,752,600 bytes  sha256 1b5cde38f76b2563797c9212099d0553ceffd63370248fbe36fbf752eb10b6b5
+[image] repo=<your folder>
+[image] version=0.0.0+54f8d06  tag=framelink/fleet-manager:0.0.0-54f8d06
+[image] rid=linux-x64
+[image] frame program: linux-arm64 fl-agent 0.0.0+54f8d06
+[image] frame program: linux-arm64 fl-starter 1.0.0
+[image] wslc build ...
+...
+  [build] [image] context: 402 files, 25M
 ...
 [image] smoke test: starting the image with no configuration (§3.2's unconfigured state)
-[image] container be3038031f1c on 127.0.0.1:32768
+[image] container eb318e93c03c on 127.0.0.1:57010
 [image] unconfigured instance names its own variable, as §3.2 requires
-[image] image framelink/fleet-manager:0.0.0-74cdedf.dirty  63075392 bytes
-[image] digest sha256:ffc086a2e9030dbb286a6d40af34b44da051f82f6a054606a92eb6a5a69fcc37
-[image] done. Deploy with FRAMELINK_IMAGE=framelink/fleet-manager:0.0.0-74cdedf.dirty
+[image] the web console is served
+[image] the image carries fl-agent 0.0.0+54f8d06 for the frames
+[image] the image carries fl-starter 1.0.0 for the frames
+[image] image framelink/fleet-manager:0.0.0-54f8d06  177635860 bytes
+[image] digest sha256:95ad70a69f8ae125b6bef8d4b08cb5e31bfc2188ca5bfbcd46c89146f93d2a0b
+[image] done. Start it with FRAMELINK_IMAGE=framelink/fleet-manager:0.0.0-54f8d06
 ```
 
 ![LOOK FOR](https://img.shields.io/badge/🔎-LOOK_FOR-ea580c?style=flat-square)
 
-The `...` stands in for several hundred lines of Docker build progress, which are noise unless something fails; the four lines after it are what matter. `unconfigured instance names its own variable` is the smoke test passing: the script started the image it had just built, waited for its health endpoint, and confirmed the server tells an anonymous caller which environment variable it is missing. A build that never reaches that line produced an image that does not run, and the script exits 7 after printing the container's own last forty log lines. **Write down the tag on the final line.** If `agent payload` says `NONE`, run `python tools/harness/fl.py build` first and build again; if you are only working on the server that does not matter yet.
+Two lines that start with `OK`, one for each program. Then, from the second script: `the web console is served`, and one `the image carries ...` line for each program, with the same versions as the two `OK` lines. The script asked the running image for all of that; it did not assume it. The `...` lines stand for a long list of build progress that matters only when something fails, and the folder on the `repo=` line is left out here. **Write down the name on the last line.** Step 6 needs it, and going back to an older version later is nothing more than naming an older one. If the script stops with `ERROR`, the text behind it says what was wrong, and nothing you had before has changed.
 
 ![ACHIEVED](https://img.shields.io/badge/🏆-ACHIEVED-228b22?style=flat-square)
 
-You have a container image that has been proven to start and serve on this machine, tagged with a name that will never mean anything else.
+You have one image that holds the server, the call server's settings and both frame programs. It has been proven to start on this PC, and its name will never mean anything else.
 
-<a id="4-create-the-volume-that-must-outlive-the-stack"></a>
-<img src="https://img.shields.io/badge/STEP_04-Create_the_volume_that_must_outlive_the_stack-555555?style=for-the-badge&labelColor=228b22" height="50" alt="Step 04 - Create the volume that must outlive the stack"/>
+<a id="4-create-the-volume-that-must-outlive-everything"></a>
+<img src="https://img.shields.io/badge/STEP_04-Create_the_volume_that_must_outlive_everything-555555?style=for-the-badge&labelColor=228b22" height="50" alt="Step 04 - Create the volume that must outlive everything"/>
 
 ![PROBLEM](https://img.shields.io/badge/🤔-PROBLEM-e05d44?style=flat-square)
 
-Everything the Fleet Manager knows about your frames (which ones you adopted, what you named them, and the secret that lets them make calls) lives in one small file. If that file is ever deleted, every frame in the house becomes a stranger the server has never met.
+Everything the Fleet Manager knows about your frames (which ones you adopted, what you named them, and the secret that lets them make calls) lives in one small file. If that file is ever lost, every frame in the house becomes a stranger the server has never met.
 
 ![APPROACH](https://img.shields.io/badge/💡-APPROACH-fbbf24?style=flat-square)
 
-Create the storage for that file by hand, once, before anything else exists, so that no later mistake with the stack can take it away with it.
+Create the storage for that file by hand, once, so that nothing else ever creates or replaces it.
 
 ![TECHNICAL EXPLANATION](https://img.shields.io/badge/🧠-TECHNICAL_EXPLANATION-8a2be2?style=flat-square)
 
-The stack file declares this volume `external: true`, which means Compose will never create it, never adopt it and, the part that matters, never remove it. `docker compose down -v`, a wrong project name and a mistyped command all leave an external volume exactly where it was. The cost of that protection is this one command; everything else here is disposable and this is not.
+A *volume* is storage that belongs to no container: containers come and go, and it stays. `wslc` creates a volume by itself when a container asks for one that does not exist, silently and empty. That is a trap here, because one typing error would then start a Fleet Manager that looks healthy and has never heard of your frames. So the start script in step 8 refuses to start when this volume is missing, and refuses one without a database in it unless you tell it that you are starting a new fleet.
 
-What it holds is worth being precise about, because it is not simply "data". Identity in FrameLink is the keypair the agent generates on its own first boot, and adoption is the act of binding that key to a record. A Fleet Manager that has lost the record has not lost a row; it has lost the binding, and every frame it has ever adopted reappears in the pending queue as an unknown device that has to be adopted again by hand. The volume also carries the call server's API secret, which every call token in the fleet is signed with, and the call server binary itself.
+The volume holds the fleet database and the call server. In that database is each frame's public key, which is what adoption ties to a name. Lose it and every frame has to be adopted again by hand. Card images go into a second volume, `framelink-images`, which the scripts create by themselves, because everything in that one can be downloaded or made again.
 
-It is named `framelink-data` rather than something with "dev" in it on purpose. After step 8 this volume holds the real fleet database, and a name that suggested it was scratch would be a name that eventually gets somebody to delete it. `docker volume create` is idempotent by construction: run it twice and the second run prints the same name and changes nothing.
+`wslc volume create` answers with an error when the volume exists already, so the command asks first and a second run does nothing.
 
 ![RUN THESE COMMANDS OVER SSH](https://img.shields.io/badge/👤-RUN_THESE_COMMANDS_OVER_SSH-1e40af?style=flat-square)
 
 ```bash
-docker volume create framelink-data
+wslc volume inspect framelink-data > /dev/null 2>&1 || wslc volume create framelink-data
 ```
 
 ![EXPECTED OUTPUT](https://img.shields.io/badge/🍓-EXPECTED_OUTPUT-0d9488?style=flat-square)
@@ -222,144 +216,142 @@ framelink-data
 
 ![LOOK FOR](https://img.shields.io/badge/🔎-LOOK_FOR-ea580c?style=flat-square)
 
-One line, the volume's name, and nothing else. Printing the name again on a second run is correct and is not a warning: the command is a no-op against a volume that already exists. `error during connect` means Docker Desktop is not running.
+One line with the name of the volume. On every later run the command prints nothing at all, which means the volume is already there. The first `wslc` command after Windows has started can take a quarter of a minute, because it starts the small virtual machine that the containers live in.
 
 ![ACHIEVED](https://img.shields.io/badge/🏆-ACHIEVED-228b22?style=flat-square)
 
-The one piece of storage that must survive every future mistake now exists, and it exists independently of the stack that is about to use it.
+The one piece of storage that has to survive every future mistake exists, apart from everything that is about to use it.
 
 <a id="5-move-an-existing-fleet-database-into-the-volume"></a>
 <img src="https://img.shields.io/badge/STEP_05-Move_an_existing_fleet_database_into_the_volume-555555?style=for-the-badge&labelColor=228b22" height="50" alt="Step 05 - Move an existing fleet database into the volume"/>
 
 ![PROBLEM](https://img.shields.io/badge/🤔-PROBLEM-e05d44?style=flat-square)
 
-You already have a Fleet Manager database sitting in an ordinary Windows folder, with frames adopted into it. The container cannot simply read that folder, and the obvious way of making it, pointing the container at the folder, quietly corrupts the file.
+You may already have a Fleet Manager database in an ordinary Windows folder, with frames adopted into it. Letting the container use that folder directly looks like it works, and can quietly damage the file.
 
 ![APPROACH](https://img.shields.io/badge/💡-APPROACH-fbbf24?style=flat-square)
 
-Copy the database into the volume once, with a script that checks the copy arrived byte for byte and never touches the folder it came from.
+Copy the database into the volume once, with a script that checks that the copy is identical and never changes the folder it came from. For a new fleet, skip this step.
 
 ![TECHNICAL EXPLANATION](https://img.shields.io/badge/🧠-TECHNICAL_EXPLANATION-8a2be2?style=flat-square)
 
-Skip this step entirely if you have no existing database (step 6 will create a fresh one), but do not skip it and come back later, because a volume that already holds a database is one this script refuses to overwrite.
+**Why a copy and not a shared folder.** A Windows folder reaches a Linux container over a file protocol, and the locks that keep two programs from writing to one database at the same time do not survive the crossing. Measured in August 2026 with Docker: while a Windows program held the database locked, a write from the container succeeded in fifty milliseconds, and afterwards the two sides disagreed about what the file said. No error appeared anywhere. `wslc` shares Windows folders over such a protocol too, and the measurement was not repeated there.
 
-**Why a copy and not a shared folder.** Docker Desktop presents a Windows folder to a Linux container over 9p, and SQLite's file locking does not survive that crossing. Measured here, on a copy of a real fleet database: with a process on the Windows side holding `BEGIN EXCLUSIVE` on the file, a write issued inside the container returned success in fifty milliseconds, and afterwards the two sides disagreed about the contents, with the container able to read a fleet setting the Windows side could not see. Two writers, no mutual exclusion, no error anywhere. The file that would eventually be destroyed is the one holding every adopted frame's identity binding. The same comparison also settles the performance question in the same direction, and by less than you would guess: three hundred writes took 6.2 seconds through the shared folder and 3.3 seconds in the volume. Correctness is the argument; speed is a bonus.
+**What the script does.** It sends the files into the volume, gives them to the user the Fleet Manager runs as (number `10001`), and compares a checksum of the copy with one of the original. A volume that already holds a database is left alone, because a second run is far more likely to be a repeat than a wish to put an older copy over a live fleet.
 
-**Why the script and not a `docker cp`.** Three things need to be true and none of them is automatic. The copy travels as a tar stream on standard input rather than through a shared folder, because a shared folder is the mechanism whose locking does not work here and because Git Bash silently rewrites a `-v C:\...:/data` argument into a path that does not exist. The files land owned by `10001`, the unprivileged user the image runs as. And the destination is checked with `sha256sum` against the source afterwards, which turns "the command did not fail" into "the database on the other side is the database that went in".
-
-**It refuses rather than risks.** A `framelink.db-wal` file beside the database means SQLite did not close cleanly, which on a live folder means a Fleet Manager still has it open; copying a database and its write-ahead log while a writer is mid-transaction produces a set of files that do not agree with each other, and the symptom arrives days later as a fleet that has forgotten a frame. So the script stops and says so. A volume that already holds a database is left alone and the script exits successfully, because a second run is far more likely to be somebody repeating a procedure than somebody asking to overwrite a live fleet with an older copy.
-
-**A `-wal` left behind by a Fleet Manager that was killed is a different problem, and it is the one that silently loses data.** Stopping a server cleanly folds the write-ahead log back into `framelink.db` and deletes it; killing one (a reboot, a closed terminal window, a power cut) leaves the log sitting there holding every transaction committed since the last checkpoint, and `framelink.db` alone is the fleet as it was some hours ago. The script copies `framelink.db` and nothing else, so importing in that state produces a volume that is internally consistent, verifies by hash, and is quietly out of date. Measured here on the real fleet database: the file alone said the frame last checked in at 10:35 UTC running agent `0.0.0+fe61154.dirty`, while the same file with its 667 kB log replayed said 11:38 UTC and `0.0.0+0384c01.dirty`, an hour of the fleet's history, sitting in a file the import does not read. Both looked perfectly healthy. What makes the difference recoverable is that a log is only ever *ahead* of the database, so replaying it is a repair rather than a guess.
+**When it refuses.** A file `framelink.db-wal` beside the database means that a Fleet Manager still has it open, or that one was killed instead of stopped. That file is a log with the newest changes, and `framelink.db` alone is then the fleet as it was some hours ago. If a Fleet Manager is running, stop it and the log disappears. If none is, repair a copy: put `framelink.db`, `framelink.db-wal` and `framelink.db-shm` together in an empty folder, open the copy there once with `python -c "import sqlite3; c=sqlite3.connect('framelink.db'); print(c.execute('PRAGMA integrity_check').fetchone()); c.execute('PRAGMA wal_checkpoint(TRUNCATE)'); c.close()"`, check that it said `ok` and that the two extra files are gone, and import from that folder.
 
 ![RUN THESE COMMANDS OVER SSH](https://img.shields.io/badge/👤-RUN_THESE_COMMANDS_OVER_SSH-1e40af?style=flat-square)
 
 ```bash
-bash deploy/fleet-manager/import-database.sh /c/Users/jori/framelink-control-data
+bash deploy/fleet-manager/import-database.sh ~/framelink-control-data
 ```
 
 ![EXPECTED OUTPUT](https://img.shields.io/badge/🍓-EXPECTED_OUTPUT-0d9488?style=flat-square)
 
 ```text
-[import] source /c/Users/jori/framelink-scratch/cutover-20260816T183153Z/import-src
-[import] volume framelink-data
-[import] volume framelink-data exists
-[import] source sha256 ab42c16a56917364b01bd2b04d57e7a307897e0bede6ea30d591206fb03f6d93
-[import] imported sha256 ab42c16a56917364b01bd2b04d57e7a307897e0bede6ea30d591206fb03f6d93 — byte for byte identical
-total 804
-drwxr-xr-x 2 10001 10001   4096 Aug 16 18:41 .
-drwxr-xr-x 1 root  root    4096 Aug 16 18:41 ..
--rw-r----- 1 10001 10001 815104 Aug 16 18:32 framelink.db
+[import] source <your folder>
+[import] volume framelink-import-proof
+[import] volume framelink-import-proof exists
+[import] source sha256 82ed379e8c9ac432733fb2e7a5e2f462cde5cf576cb0ed3f961d3754fcd6d0b7
+[import] imported sha256 82ed379e8c9ac432733fb2e7a5e2f462cde5cf576cb0ed3f961d3754fcd6d0b7 — byte for byte identical
+total 112
+drwxr-xr-x 2 10001 10001   4096 Dec 26 04:00 .
+drwxr-xr-x 1 root  root    4096 Dec 26 04:00 ..
+-rw-r----- 1 10001 10001 106496 Dec 26 04:00 framelink.db
 [import] done. The source directory was not modified.
 ```
 
 ![LOOK FOR](https://img.shields.io/badge/🔎-LOOK_FOR-ea580c?style=flat-square)
 
-The two `sha256` lines must be the same string, and the line that says so is the whole point of the step. One `framelink.db` in the listing, owned by `10001 10001`, which is the unprivileged user inside the image, and a file owned by anyone else is one the Fleet Manager cannot write. **The capture above names a folder under `framelink-scratch` rather than the one in the command, because the Fleet Manager it came from had been killed rather than stopped and its log had to be replayed first; the source path is the only line that differs.** That recovery is three steps and it never writes to the folder you are recovering: copy `framelink.db`, `framelink.db-wal` and `framelink.db-shm` into an empty folder, open the copy once with any SQLite that understands write-ahead logging (`python -c "import sqlite3; c=sqlite3.connect('framelink.db'); print(c.execute('PRAGMA integrity_check').fetchone()); c.execute('PRAGMA wal_checkpoint(TRUNCATE)'); c.close()"` in that folder does it), and confirm the `-wal` and `-shm` are gone and `integrity_check` said `ok`. Point the import at that folder. Note that *reading* a write-ahead-logging database creates an empty `-wal` and `-shm` again, so if you inspect the recovered copy before importing, copy the single file into a fresh folder rather than deleting anything. Two refusals are normal rather than faults. `ERROR: ...framelink.db-wal exists, so a Fleet Manager still has this database open` means exactly what it says: stop whatever is running, wait for the `-wal` and `-shm` files to disappear from the folder, and run it again. This was captured verbatim from a real run against the live folder while the Fleet Manager was up, and the folder was untouched afterwards. `the volume already holds framelink.db (sha256 ...)` followed by `nothing to do` is the idempotent path, and on a second run it is the correct answer.
+The two long `sha256` values must be the same, and the line that says `byte for byte identical` is the point of the step. Below it stands one `framelink.db` that belongs to `10001 10001`. **This capture is of a test database going into a test volume, so yours says `framelink-data` where it says `framelink-import-proof`; the folder on the first line is left out.** On a second run the script prints the checksum of the database that is already there and `nothing to do`. If it says that the database is still open, read the last paragraph above.
 
 ![ACHIEVED](https://img.shields.io/badge/🏆-ACHIEVED-228b22?style=flat-square)
 
-Your existing fleet (every adopted frame, its name, its settings and its call credential) is now inside the volume, verified identical, with the original still sitting untouched where it was.
+Your frames' identities, names and settings are in the volume, proven identical to the original, and the original is still where it was.
 
-<a id="6-start-the-stack-on-a-spare-port"></a>
-<img src="https://img.shields.io/badge/STEP_06-Start_the_stack_on_a_spare_port-555555?style=for-the-badge&labelColor=228b22" height="50" alt="Step 06 - Start the stack on a spare port"/>
+<a id="6-rehearse-on-a-copy-of-the-data"></a>
+<img src="https://img.shields.io/badge/STEP_06-Rehearse_on_a_copy_of_the_data-555555?style=for-the-badge&labelColor=228b22" height="50" alt="Step 06 - Rehearse on a copy of the data"/>
 
 ![PROBLEM](https://img.shields.io/badge/🤔-PROBLEM-e05d44?style=flat-square)
 
-The image needs storage, a password, an address and a set of network ports before it is a service rather than a program, and it must not disturb the Fleet Manager the frames are currently talking to while you are still finding out whether it works.
+You want to know that this image works with your data before the frames depend on it, and without a test changing anything they rely on.
 
 ![APPROACH](https://img.shields.io/badge/💡-APPROACH-fbbf24?style=flat-square)
 
-Start it on a spare address that nothing is using, prove it there, and only move it to the real one in step 8.
+Start a second Fleet Manager that only this PC can reach, on a copy of the data.
 
 ![TECHNICAL EXPLANATION](https://img.shields.io/badge/🧠-TECHNICAL_EXPLANATION-8a2be2?style=flat-square)
 
-`deploy/fleet-manager/framelink.dev.yml` is a sibling of the deployment stack rather than a variant of it. That one describes a server behind Traefik, Authelia, a certificate resolver and a firewall generator; none of that exists on a workstation, and a Traefik label with no Traefik reading it is not a harmless leftover: it reads like security that is present when it is not. So this file carries none of them, uses plain HTTP, and says so.
+`wslc-up.ps1 -Rehearsal` starts a separate Fleet Manager with a container name, network, ports and volumes of its own. It listens on `127.0.0.1`, the address by which a PC reaches only itself, so no frame can find it: the console on `5299`, the call server on `7890` and `7891`, and ten media ports from `42000`. It refuses to run on the real volume.
 
-Plain HTTP is a real trade and worth stating once: there is no certificate and no name, a frame reaches this Fleet Manager as `http://<this PC's LAN address>:5199`, and the operator password crosses the house network in the clear when you sign in. That is acceptable for a workstation on a home network and is not acceptable anywhere else, and it is one of the reasons this is not the deployment file.
+Line 1 removes an earlier rehearsal, if there is one. Line 2 makes the volume for the copy. Line 3 fills it, from a source it can only read; it stops if the source has a `framelink.db-wal`, because then a Fleet Manager is running on it and a copy would not be whole (step 9 shows how to stop it cleanly). Lines 4 and 5 ask for the password you will sign in to the console with, at least 24 characters, and keep it in this window only. The start script hands it to the container by name, so it is in no command, no list of processes and no file. Line 6 names the image from step 3; use your own.
 
-The password comes from the shell rather than from a file. An `.env` beside a compose file is a password on disk, which this project forbids, so `read -rsp` takes it without echoing it and without leaving it in shell history, and the compose file refuses to render at all when the variable is unset, naming the variable in the error. Every `docker compose` command for this stack needs that variable set in the same window, because Compose reads the whole file every time; `docker logs` and `docker ps` do not, which is why the later steps use those for inspection.
-
-`FRAMELINK_HTTP_PORT=5299` is the spare address. The default in the compose file is `5199`, and 5199 is not an arbitrary choice: it is the port already written into the frame's own `endpoints.json`, which the agent persists when it is installed and, by design, never rediscovers. That is exactly what makes step 8's cutover invisible to the fleet, and exactly why you do not want to take that port until you are ready.
+For a new fleet there is nothing to copy: leave line 3 out and add `-AllowEmptyData` to the last line, here and once in step 8.
 
 ![RUN THESE COMMANDS OVER SSH](https://img.shields.io/badge/👤-RUN_THESE_COMMANDS_OVER_SSH-1e40af?style=flat-square)
 
 ```bash
+powershell -NoProfile -ExecutionPolicy Bypass -File deploy/fleet-manager/wslc-down.ps1 -Rehearsal
+wslc volume inspect framelink-data-rehearsal > /dev/null 2>&1 || wslc volume create framelink-data-rehearsal
+MSYS_NO_PATHCONV=1 wslc run --rm -v framelink-data:/from:ro -v framelink-data-rehearsal:/to debian:trixie-slim sh -c 'test -e /from/framelink.db && test ! -e /from/framelink.db-wal && rm -f /to/framelink.db* && cp -a /from/. /to/ && ls -l /to'
 read -rsp 'operator password (24 characters or more): ' FRAMELINK_OPERATOR_PASSWORD
 export FRAMELINK_OPERATOR_PASSWORD
-export FRAMELINK_IMAGE=framelink/fleet-manager:0.0.0-74cdedf.dirty
-export FRAMELINK_HTTP_PORT=5299
-docker compose -p framelink -f deploy/fleet-manager/framelink.dev.yml up -d
-docker compose -p framelink -f deploy/fleet-manager/framelink.dev.yml ps --format 'table {{.Name}}\t{{.Image}}\t{{.Status}}'
+export FRAMELINK_IMAGE=framelink/fleet-manager:0.0.0-54f8d06
+powershell -NoProfile -ExecutionPolicy Bypass -File deploy/fleet-manager/wslc-up.ps1 -Rehearsal
 ```
 
 ![EXPECTED OUTPUT](https://img.shields.io/badge/🍓-EXPECTED_OUTPUT-0d9488?style=flat-square)
 
 ```text
- Network framelink-dev Creating
- Network framelink-dev Created
- Container framelink-dev Creating
- Container framelink-dev Created
- Container framelink-dev Starting
- Container framelink-dev Started
-NAME            IMAGE                                         STATUS
-framelink-dev   framelink/fleet-manager:0.0.0-74cdedf.dirty   Up 12 seconds (health: starting)
+[down] there is no container framelink-rehearsal; nothing to do
+total 960
+-rw-r----- 1 10001 10001 978944 Sep 23 20:05 framelink.db
+drwxr-xr-x 2 10001 10001   4096 Aug 16 18:43 livekit
+[up] started framelink-rehearsal from framelink/fleet-manager:0.0.0-54f8d06, restart policy 'no'
+[up] healthy
+[up] http://127.0.0.1:5299 answers
+[up] the web console is served
+[up] the call server answers on http://127.0.0.1:7890/, with 10 media ports published
+[up] agent offered to the frames: 0.0.0+54f8d06
+[up] done. Console: http://127.0.0.1:5299/
 ```
 
 ![LOOK FOR](https://img.shields.io/badge/🔎-LOOK_FOR-ea580c?style=flat-square)
 
-Six lines ending in `Started`, then a table with the tag you built in step 3 and never `latest`. The `read` on the first line prints only its own prompt and takes no visible input, so the capture above begins at the first Compose line. `health: starting` is correct for the first twenty seconds and becomes `healthy` after it; re-run the last command to watch it change. Three failures are worth naming. `error while interpolating services.framelink.environment.FRAMELINK_OPERATOR_PASSWORD: required variable FRAMELINK_OPERATOR_PASSWORD is missing a value: export it in this shell first` means the variable is not set in this window. Compose is refusing rather than starting something unconfigured, which is the intended behaviour, and it is the same refusal for every `docker compose` command including `ps` and `stop`. `failed to bind host port 0.0.0.0:50060/udp: address already in use` means step 1's reservation is not in place and something borrowed a media port; the port number in the message changes every time, which is the tell. `external volume "framelink-data" not found` means step 4 was skipped.
+`framelink.db` in the short list, then a series of `[up]` lines that ends in `done`. The script asked every one of those questions itself: a line that reads `the web console is served` means it fetched a file of the console and got it. The whole thing takes about three quarters of a minute. **The volume for the copy already existed when this was captured, so line 2 printed nothing; the first time, it prints the volume's name. The password question of line 4 was answered by a script, so its text is not in the block.** A line that starts with `[up] ERROR:` says what is missing and what to do about it, and then nothing was started.
 
 ![ACHIEVED](https://img.shields.io/badge/🏆-ACHIEVED-228b22?style=flat-square)
 
-The Fleet Manager is running in Docker on this PC with its storage, its password and its media ports, on an address nothing else is using, and the instance the frames are talking to has not been touched.
+A complete Fleet Manager runs on a copy of your data, where no frame can reach it, and the real data has only been read.
 
 <a id="7-prove-the-console-and-the-call-server"></a>
 <img src="https://img.shields.io/badge/STEP_07-Prove_the_console_and_the_call_server-555555?style=for-the-badge&labelColor=228b22" height="50" alt="Step 07 - Prove the console and the call server"/>
 
 ![PROBLEM](https://img.shields.io/badge/🤔-PROBLEM-e05d44?style=flat-square)
 
-A container that says it is healthy has only checked itself. It has not shown that the call server inside it is running, that the two hundred media ports actually got published, or that anything outside this PC can reach any of it.
+A container that says it is healthy has only looked at itself. You want to have seen the console with your own frames in it, and to know that the call server really started.
 
 ![APPROACH](https://img.shields.io/badge/💡-APPROACH-fbbf24?style=flat-square)
 
-Ask it four questions from outside the container, and one of them from outside this PC entirely.
+Ask it from outside the container, then open the console in a browser and sign in.
 
 ![TECHNICAL EXPLANATION](https://img.shields.io/badge/🧠-TECHNICAL_EXPLANATION-8a2be2?style=flat-square)
 
-Line by line. `/healthz` is the liveness probe the container's own health check uses and answers `ok` and nothing else. `/api/status` is the interesting one and is deliberately reachable with no session at all: it is what the browser asks before anybody has signed in, and `"configured":true` proves the password arrived from your shell intact; `false` arrives with a `problem` field saying whether the variable is unset or shorter than the twenty-four character floor. Neither answer contains the password or any part of it; the credential is compared as a digest and never rendered.
+Line 1 is the question the container's own health check asks. Line 2 is what the browser asks before anybody has signed in: `"configured":true` means your password arrived. It shows neither the password nor any part of it. Line 3 asks the call server whether it listens.
 
-The third line asks the call server itself whether it is listening on the signalling port. On its first start the Fleet Manager downloads the pinned `livekit-server` release, refuses it unless it matches both the checksum upstream publishes and the digest recorded in this repository, unpacks it into the volume, generates its configuration with a freshly created API secret and starts it as a child process. That is why the first start logs `installed` and every later one does not: the installer hashes what is already on disk and returns without fetching a byte.
+Lines 4 and 5 read the log. The call server, LiveKit, is a program of its own that the Fleet Manager starts and watches over. The first time, the Fleet Manager downloads the one version it was built for, compares it with a checksum that is fixed in this repository, and refuses it when they differ. It keeps the program in the data volume, so a copy of the volume has it already and nothing is downloaded again.
 
-The fourth line counts published UDP mappings, and the fifth is the one that matters most. It runs a throwaway container in the Docker virtual machine's own network namespace and has it call this PC's LAN address, which is not this PC's own network stack, and is therefore the closest available stand-in for a frame. A success there is the thing step 2 was for. It is also the check that fails first and most confusingly if step 2 was skipped, because everything on `127.0.0.1` will have worked perfectly.
+In the last line, `rtc.portICERange` must be the media ports the script published. `nodeIP` is the address the call server gives to a frame for sound and picture. In a rehearsal that is the container's own address, which no frame can reach, and that is right for a rehearsal: it proves everything but a call. In step 8 it has to be this PC's address.
 
 ![RUN THESE COMMANDS OVER SSH](https://img.shields.io/badge/👤-RUN_THESE_COMMANDS_OVER_SSH-1e40af?style=flat-square)
 
 ```bash
-curl -fsS http://127.0.0.1:5299/healthz
-curl -fsS http://127.0.0.1:5299/api/status
-curl -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:7880/
-docker port framelink-dev | grep -c udp
-docker logs framelink-dev 2>&1 | head -12
+curl -fsS -w '\n' http://127.0.0.1:5299/healthz
+curl -fsS -w '\n' http://127.0.0.1:5299/api/status
+curl -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:7890/
+wslc logs framelink-rehearsal 2>&1 | grep -A1 LiveKitService
+wslc logs framelink-rehearsal 2>&1 | grep -o 'starting LiveKit server.*'
 ```
 
 ![EXPECTED OUTPUT](https://img.shields.io/badge/🍓-EXPECTED_OUTPUT-0d9488?style=flat-square)
@@ -368,191 +360,231 @@ docker logs framelink-dev 2>&1 | head -12
 ok
 {"configured":true,"variable":"FRAMELINK_OPERATOR_PASSWORD"}
 200
-60
-info: fl-control[1000]
-      FrameLink Fleet Manager starting with an operator password configured.
-info: FrameLink.Control.Alerting.FleetWatch[1901]
-      ALERT call-server-down cleared [call-server-down]: No frame in this fleet can place a call
-warn: FrameLink.Control.Alerting.FleetWatch[1900]
-      ALERT device-offline opened [device-offline:T1RJ-6JCQ-9HN8-3920]: "Mule" has gone quiet — The frame has not been in contact with this Fleet Manager since 2026-08-16 11:38 UTC, which is 7 hours ago. It may be switched off, off the network, or stuck. Its photos keep playing if it was green when contact dropped.
-info: FrameLink.Control.LiveKit.LiveKitService[1809]
-      LiveKit 1.13.5 installed at /var/lib/fl-control/livekit/livekit-server.
 info: FrameLink.Control.LiveKit.LiveKitService[1810]
-      LiveKit 1.13.5 started as pid 23, signalling on port 7880.
-2026-08-16T18:43:19.872Z	INFO	livekit	routing/interfaces.go:181	using single-node routing
-2026-08-16T18:43:19.881Z	INFO	livekit	service/server.go:292	starting LiveKit server	{"portHttp": 7880, "nodeID": "ND_GAfbZ4MZFGti", "nodeIP": "172.18.0.2", "version": "1.13.5", "bindAddresses": ["0.0.0.0"], "rtc.portTCP": 7881, "rtc.portICERange": [50000, 50059]}
+      LiveKit 1.13.5 started as pid 22, signalling on port 7890.
+starting LiveKit server	{"portHttp": 7890, "nodeID": "ND_qwAbU7uXq5tU", "nodeIP": "172.21.0.2", "version": "1.13.5", "bindAddresses": ["0.0.0.0"], "rtc.portTCP": 7891, "rtc.portICERange": [42000, 42009]}
 ```
 
 ![LOOK FOR](https://img.shields.io/badge/🔎-LOOK_FOR-ea580c?style=flat-square)
 
-`ok`, then `"configured":true`, then `200` from the call server, then `60`, then `started as pid` and LiveKit's own two lines with `rtc.portICERange: [50000, 50059]`, which is step 1's reservation and the stack's published range agreeing, read off the running server rather than assumed. **The block was captured with the stack on `5199` rather than `5299`, because on that run nothing held `5199` and the rehearsal was skipped; the port in the first two commands is all that changes with it.** **One line in it is superseded outright, and it is the one worth checking:** the block was captured before the Fleet Manager was given an address to advertise for media, so LiveKit's start-up line there reports a `nodeIP` of `172.18.0.2`, which is the container's own address on the Docker bridge and nothing a frame can reach. A current run prints the address from `FRAMELINK_LIVEKIT_PUBLIC_URL` instead, which on this workstation is `10.20.30.200`, and that is what you should see; the block is left as it was captured rather than edited to match, because a rewritten capture is an invented one. A count below `60` means something borrowed a media port before the container started and step 1's reservation is not in place; a count in the single digits means the range did not publish at all. The `ALERT call-server-down cleared` line appears only when the database you imported carried an open alert that this instance has just resolved, which is a good sign rather than a warning: the state came across, and the call server that was missing is now running. The `ALERT device-offline opened` line beside it is the same mechanism reading the other half of an imported database: the frame's last contact is hours old because the server it was talking to has been down, and it clears on its own within five minutes of the frame reconnecting in step 8. On any start after the first, the `installed at` line is **absent**, and that is the correct idempotent behaviour. `refused: the download does not match the checksum upstream published` means the release was tampered with or the pin is stale, and the Fleet Manager will not run it; everything except calling keeps working. **The off-host reachability check is not in the captured block above**: run `docker run --rm --network host --entrypoint sh framelink/fleet-manager:latest -c "curl -sS -m 5 -o /dev/null -w '%{http_code}\n' http://10.20.30.200:5199/healthz"`, substituting your own LAN address, and anything other than a prompt `200` means step 2 is unfinished and no frame will be able to connect in step 8. On the run captured above that question was answered by the frame itself half a minute later, which is the only version of it that counts.
+`ok`, then `"configured":true`, then `200`, then `LiveKit ... started`. Now open `http://127.0.0.1:5299` in a browser and sign in: your frames must be in the list, under the names you gave them. They are shown as out of contact, because they talk to another address. A frame that is not in the list means that the copy came from the wrong database. If the last line is missing, wait a few seconds and run lines 4 and 5 again. `refused: the download does not match` in the log means that the call server was not what it should be; the Fleet Manager then runs without calls, and that is on purpose.
 
 ![ACHIEVED](https://img.shields.io/badge/🏆-ACHIEVED-228b22?style=flat-square)
 
-You have seen the console answer, the password arrive, the call server download itself and start, and the media range publish. You have also seen the one that decides whether step 8 can work: whether anything outside this PC can reach any of it.
+You have seen your own fleet in the new console, and the call server running beside it. What is left is to let the frames in.
 
-<a id="8-cut-over-from-dotnet-run-to-the-container"></a>
-<img src="https://img.shields.io/badge/STEP_08-Cut_over_from_dotnet_run_to_the_container-555555?style=for-the-badge&labelColor=228b22" height="50" alt="Step 08 - Cut over from dotnet run to the container"/>
+<a id="8-take-over-the-address-the-frames-know"></a>
+<img src="https://img.shields.io/badge/STEP_08-Take_over_the_address_the_frames_know-555555?style=for-the-badge&labelColor=228b22" height="50" alt="Step 08 - Take over the address the frames know"/>
 
 ![PROBLEM](https://img.shields.io/badge/🤔-PROBLEM-e05d44?style=flat-square)
 
-The frames are talking to a Fleet Manager you started by hand, and its database is the live one. Swapping in the container means moving that database across without losing a single frame's identity, and doing it in a way that is safe to repeat if you are interrupted halfway.
+A frame remembers one address for its Fleet Manager and never looks for another. Whatever answers there is the Fleet Manager, so the change has to happen at that address.
 
 ![APPROACH](https://img.shields.io/badge/💡-APPROACH-fbbf24?style=flat-square)
 
-Stop the hand-started one, copy its database into the volume, start the container on the same address the frames already know, and watch a frame come back.
+Make sure nothing else answers at the address, stop the rehearsal, and start the same image without the word rehearsal.
 
 ![TECHNICAL EXPLANATION](https://img.shields.io/badge/🧠-TECHNICAL_EXPLANATION-8a2be2?style=flat-square)
 
-Nothing has to be *done* to any frame, and the reason is worth understanding because it is what makes this cheap. When an agent is installed it is given the Fleet Manager's address, and it writes that address into its own `endpoints.json` and then never asks anything again: not a cache with a refresh, an early return. So a frame pointed at `http://10.20.30.200:5199` stays pointed there for as long as it exists, and the entire cutover is the question of who is listening on that port.
+Nothing has to be done to any frame. Each one keeps trying its remembered address, `http://10.20.30.200:5199` here, and connects within a minute of something answering there. Without `-Rehearsal` the start script uses the real volume, opens port `5199` and the call ports to the whole network, and tells the call server to give out this PC's own address. It stops when this PC does not have that address, when another program answers on `5199`, and when another container runs on the same volume.
 
-**The frames do not come through it unchanged, though, and one of the two changes is the agent they are running.** A Fleet Manager started by hand with `dotnet run` from this repository serves `build/out` *live*: it walks up the source tree, finds that directory and reads it on every request, so whatever `fl.py build` last produced is what the fleet is being offered, and rebuilding the agent changes the answer immediately with no restart. The container cannot do that: it has no source tree, and it serves the frozen copy step 3 baked into the tag you are starting. So the moment the container takes port 5199, the fleet is being offered a possibly different agent, and each frame will match it, downgrading if that is the direction, at its next handshake, which is seconds away because it is reconnecting anyway. That is by design and it is what a tag is *for*, but it is not nothing, and the way to have it be a non-event is to check before you start: build the image from the same checkout you last ran `fl.py build` in, and read step 10 afterwards. The other change is the calling settings, which is what the reader will actually see, and LOOK FOR describes it.
+Two things can change on a frame when it connects. It takes the agent that is inside this image, newer or older than the one it runs. And when its call settings are new to it, it restarts once to prove that they survive a restart. A frame that keeps restarting is a fault; one restart is not.
 
-Every line is safe to run twice. Line 1 asks whether the hand-started instance is still up, and you want it to fail. Line 2 stops the container from step 6 and leaves the volume alone. Line 3 is the import, which refuses if the database is still open, refuses if the volume already holds one, and otherwise verifies the copy by hash. Lines 4 and 5 start the stack on 5199. If you get interrupted after line 3 and start again from the top, line 3 says `nothing to do` and lines 4 and 5 recreate a container that was already correct.
+**After a restart of Windows** the Fleet Manager does not come back by itself: run lines 4 to 7 of step 6 again, without `-Rehearsal`. Adding `-RestartPolicy always` makes `wslc` start it again whenever it ends by itself. That should also bring it back at the first use of `wslc` after Windows has started, but nobody has tried that yet.
 
-The order matters in one place. Stop the hand-started Fleet Manager **before** the import, not after: SQLite in write-ahead-logging mode keeps three files while it is open, a clean shutdown folds the log back into `framelink.db` and deletes the other two, and the import refuses to run while it can see them. Waiting for the folder to hold one file is the whole of the safety check.
+**Two limits of this setup.** The connection is plain HTTP, so your password crosses the house network unprotected when you sign in from another device. And every frame reaches the container from one and the same address, that of the container's network, so the limit on how often a stranger may knock is shared by the whole house. Both are acceptable at home and nowhere else, and [guide 14](14-fleet-manager-deployment.md) is the setup without them.
 
-Going back is the same sequence in reverse and takes about a minute: `docker compose ... down`, then start the Fleet Manager by hand again against the original folder, which is still exactly where it was because the import only ever read from it. That is the property to keep in mind if anything below does not go the way it should: nothing you have done is one-way.
+**Going back.** If the Fleet Manager you ran before was a container, start its image again (step 9). If you started it by hand with `dotnet run`, stop this one with `wslc-down.ps1`, unpack a backup from step 9 into a new, empty folder, and point the old one at that folder. Do not point it at the folder you imported from: that one stopped where you left it, and every change since is only in the volume.
 
 ![RUN THESE COMMANDS OVER SSH](https://img.shields.io/badge/👤-RUN_THESE_COMMANDS_OVER_SSH-1e40af?style=flat-square)
 
 ```bash
 curl -sS -m 3 http://127.0.0.1:5199/healthz
-docker compose -p framelink -f deploy/fleet-manager/framelink.dev.yml down
-bash deploy/fleet-manager/import-database.sh /c/Users/jori/framelink-control-data
-export FRAMELINK_HTTP_PORT=5199
-docker compose -p framelink -f deploy/fleet-manager/framelink.dev.yml up -d
-docker compose -p framelink -f deploy/fleet-manager/framelink.dev.yml ps --format 'table {{.Name}}\t{{.Image}}\t{{.Status}}'
+powershell -NoProfile -ExecutionPolicy Bypass -File deploy/fleet-manager/wslc-down.ps1 -Rehearsal
+powershell -NoProfile -ExecutionPolicy Bypass -File deploy/fleet-manager/wslc-up.ps1
+wslc logs framelink-dev 2>&1 | grep -o 'nodeIP": "[^"]*"'
+wslc logs framelink-dev 2>&1 | grep 'is online'
+wslc volume ls
 ```
 
 ![EXPECTED OUTPUT](https://img.shields.io/badge/🍓-EXPECTED_OUTPUT-0d9488?style=flat-square)
 
 ```text
- Container framelink-dev Stopping
- Container framelink-dev Stopped
- Container framelink-dev Removing
- Container framelink-dev Removed
- Network framelink-dev Removing
- Network framelink-dev Removed
-DRIVER    VOLUME NAME
-local     framelink-data
- Network framelink-dev Creating 
- Network framelink-dev Created 
- Container framelink-dev Creating 
- Container framelink-dev Created 
- Container framelink-dev Starting 
- Container framelink-dev Started 
-NAME            IMAGE                                   STATUS
-framelink-dev   framelink/fleet-manager:0.0.0-fac2694   Up 3 seconds (health: starting)
-info: FrameLink.Control.Agent.AgentSocketHandler[1301]
-      Device T1RJ-6JCQ-9HN8-3920 is online from 172.18.0.1.
+[up] started framelink-rehearsal from framelink/fleet-manager:0.0.0-54f8d06, restart policy 'no'
+[up] healthy
+[up] http://127.0.0.1:5299 answers
+[up] the web console is served
+[up] the call server answers on http://127.0.0.1:7890/, with 10 media ports published
+[up] agent offered to the frames: 0.0.0+54f8d06
+[up] done. Console: http://127.0.0.1:5299/
 ```
 
 ![LOOK FOR](https://img.shields.io/badge/🔎-LOOK_FOR-ea580c?style=flat-square)
 
-Line 1 must **fail** with a `curl: (7)` connection refusal naming port 5199 before you go any further; the exact wording of the rest of that line varies between curl builds and does not matter. If it answers `ok`, the hand-started Fleet Manager is still running: stop it in the window you started it in, and check the folder until `framelink.db` is the only file left in it. **The captured block above is three runs joined:** lines 2 and a `docker volume ls` straight afterwards, from a session where a step-6 container existed (the pair is worth seeing together, because Compose removed the container and the network and did not touch the volume), then lines 4 and 5 from the cutover itself, then the one line from `docker logs framelink-dev` that decides whether any of this worked. Line 3's output is step 5's. If Docker answers `address already in use` for 5199, line 1 was not really failing.
+**The real start was not captured when this guide was written, so the block shows the `[up]` lines of the rehearsal of step 6 instead.** Expect the same lines with these differences: the name `framelink-dev`, the port `5199`, a second `answers` line for `http://10.20.30.200:5199`, the call server on `http://10.20.30.200:7880/`, and 60 media ports in place of 10.
 
-`Device ... is online from ...` is the frame arriving; run `docker logs -f framelink-dev` and wait for it, which takes under a minute. On the run captured above it appeared thirty seconds after the container started, with nothing done to the frame at all. The address beside it is the container network's gateway rather than the frame's own address, because Docker's published port rewrites the source address; the frame's real address still appears in its own journal and in nothing else. Then open `http://127.0.0.1:5199` in a browser, sign in, and confirm the frame is listed under the name you gave it rather than sitting in the adoption queue as a stranger. A frame in the queue means the volume holds the wrong database, so go back, and step 9's archive is what you restore.
+Line 1 must **fail**, with a message that it could not connect to port 5199. If it says `ok`, another Fleet Manager is still running: stop that one first. Line 4 must say `nodeIP": "10.20.30.200"`, this PC's own address. Line 5 prints a line for each frame that has connected, and it is the one that decides whether this worked: run it again until every frame is there, which should take about a minute. Line 6 shows that `framelink-data` is where it was.
 
-**Expect each frame to reboot once, shortly after it reconnects, and expect it to be the calling settings that cause it.** This is the first Fleet Manager in the fleet's life that has a call server, so `call.livekitUrl` and `call.token` reach the frame as settings it has never held; the agent records the URL, and its rule is that a change is not believed until it has survived a restart, so it reboots to prove it. The frame's own journal says so in those words: `app.config.livekit-url: drifted` with `observed 'nothing recorded on this frame'`, then `rebooting to prove ... stuck (attempt 1)`. On the run captured above the frame rebooted, came back, and reported `converged` with all 81 of its resources in sync about a minute later. A frame that reboots repeatedly for the *same* resource, with the attempt number climbing to 3, is the fault this looks like and is not: check that `FRAMELINK_LIVEKIT_PUBLIC_URL` names an address the frame can actually reach before assuming the frame is broken.
+Then take a telephone that is on the house Wi-Fi and open `http://10.20.30.200:5199/healthz`. It must say `ok`. If it does so on this PC and not on the telephone, the firewall rules of step 2 are missing. Open the console, check that every frame is listed under its own name and that none waits for adoption, and make one call from a frame. That call is the only proof that sound and picture get through.
 
 ![ACHIEVED](https://img.shields.io/badge/🏆-ACHIEVED-228b22?style=flat-square)
 
-The Fleet Manager the fleet talks to is now a container rather than a program in a terminal window, at the same address, with the same frames adopted under the same names, and the folder it came from is still there, untouched, if you want to go back.
+The Fleet Manager your frames talk to is this container, at the address they already knew, with every frame under its own name.
 
 <a id="9-back-up-the-database-and-roll-back"></a>
 <img src="https://img.shields.io/badge/STEP_09-Back_up_the_database_and_roll_back-555555?style=for-the-badge&labelColor=228b22" height="50" alt="Step 09 - Back up the database and roll back"/>
 
 ![PROBLEM](https://img.shields.io/badge/🤔-PROBLEM-e05d44?style=flat-square)
 
-There is no backup button anywhere in FrameLink, the one file that matters is now inside a Docker volume you cannot open from Explorer, and sooner or later you will build a version that behaves worse than the one it replaced.
+There is no backup button in FrameLink, the one file that matters is inside a volume you cannot open from Explorer, and sooner or later a new version will behave worse than the one before it.
 
 ![APPROACH](https://img.shields.io/badge/💡-APPROACH-fbbf24?style=flat-square)
 
-Stop the server for a few seconds, copy the volume's contents into one compressed file, and start it again. Going back to an older version is a separate, simpler thing: name the older image and start the stack again.
+Stop the server for a few seconds, copy the volume into one small file, and start it again. Going back to an older version is separate and simpler: name the older image and run the start script again.
 
 ![TECHNICAL EXPLANATION](https://img.shields.io/badge/🧠-TECHNICAL_EXPLANATION-8a2be2?style=flat-square)
 
-Stopping first is what makes the copy trustworthy. The database is SQLite in write-ahead-logging mode, so while it is running there are three files and copying them one at a time can produce a set that does not agree with itself. A clean shutdown folds the log back into the database and deletes the other two, which is why the archive below contains exactly one file. The frames are unharmed by the pause: one that was green when contact dropped keeps showing photos and simply reconnects.
+**Stopping first is what makes the copy whole.** While it runs, the database is spread over three files that belong together. A clean stop folds them back into one, and `-t 30` gives it the time to do that. The frames do not mind: they keep showing photos and connect again by themselves.
 
-`images/` and `livekit/` are excluded on purpose: generated SD-card images at roughly 3 GB each, and the 50 MB call-server binary. Both are reproducible, so including them would turn a 56 kB backup into a multi-gigabyte one that is no more useful. `MSYS_NO_PATHCONV=1` is on the two `docker run` lines because Git Bash otherwise rewrites `/data` into a Windows path inside the container's own arguments and the copy fails on a folder nobody typed; it is the single most confusing Windows-specific failure in this whole guide, and it announces itself with `Cannot open: No such file or directory` naming a path containing `Program Files/Git`.
+The call server and any card images are left out of the backup because both can be made again. What remains is about a tenth of a megabyte. `MSYS_NO_PATHCONV=1` stops Git Bash from changing `/data` into a Windows path. The file goes to your own folder and not into this repository, because it holds the secret that calls are signed with. Keep it somewhere that is not this disk.
 
-Rolling back to an older build is one edit and no restore, and the reason is a rule rather than luck: the database schema only ever grows. Tables and nullable columns are added; nothing is repurposed or removed. An older Fleet Manager started against a newer volume therefore finds every table and column it knows about exactly where it left them and never reads the ones added after it. That was exercised here: an image built ten commits earlier came up healthy against a database written by the current build, signed a session in, took three hundred writes without a failure and still listed the adopted frame under its own name. It is a property to defend rather than assume, so a future change that renames or drops a column is a change that breaks rollback and must say so.
+**To put a backup back**, stop the Fleet Manager as in line 1, run `MSYS_NO_PATHCONV=1 wslc run --rm -i -v framelink-data:/data debian:trixie-slim tar xzf - -C /data < ~/framelink-data.tar.gz`, and start it again as in line 4. Into a new volume, for example on another PC, it is the same command after step 4.
 
-**Naming an older tag rolls the frames back too, and that is the point of it rather than a side effect.** Step 3's `agent payload` is inside the image, so an older tag carries the agent that was in `build/out` when that image was built, and every frame in the house matches whatever its Fleet Manager serves, within the hour on its own timer, or within seconds if it reconnects. So one variable moves the server *and* the fleet, together, in both directions, which is the whole reason the agent is baked in rather than published somewhere separately: there is no way to end up with a server from one build talking to frames from another, because there is only ever one thing to choose. It also means a rollback aimed at a server bug will take the frames' agent with it, and an older tag built from a checkout that had no agent in `build/out` serves none at all: the frames keep running what they have and simply stop being offered anything, which is safe but is not the same as being rolled back. Step 10 is how you tell those apart in one command, and it is worth running immediately after any tag change.
+**To go back a version**, set `FRAMELINK_IMAGE` to the older name and run the start script again. It stops the running container cleanly, replaces it and says which image it replaced. No data has to be put back, because the database only ever gains tables and columns, so an older version finds everything it knows about. An older image brings its older agent, and every frame moves to that within the hour. That is meant: one name moves the server and the frames together. `wslc image ls` lists the images you still have.
 
 ![RUN THESE COMMANDS OVER SSH](https://img.shields.io/badge/👤-RUN_THESE_COMMANDS_OVER_SSH-1e40af?style=flat-square)
 
 ```bash
-docker compose -p framelink -f deploy/fleet-manager/framelink.dev.yml stop
-MSYS_NO_PATHCONV=1 docker run --rm -v framelink-data:/data:ro debian:trixie-slim tar czf - -C /data --exclude=images --exclude=livekit . > framelink-data.tar.gz
-MSYS_NO_PATHCONV=1 docker run --rm -i debian:trixie-slim tar tzvf - < framelink-data.tar.gz
-docker compose -p framelink -f deploy/fleet-manager/framelink.dev.yml start
+wslc stop -t 30 framelink-dev
+MSYS_NO_PATHCONV=1 wslc run --rm -v framelink-data:/data:ro debian:trixie-slim tar czf - -C /data --exclude=images --exclude=livekit . > ~/framelink-data.tar.gz
+MSYS_NO_PATHCONV=1 wslc run --rm -i debian:trixie-slim tar tzvf - < ~/framelink-data.tar.gz
+wslc start framelink-dev
 ```
 
 ![EXPECTED OUTPUT](https://img.shields.io/badge/🍓-EXPECTED_OUTPUT-0d9488?style=flat-square)
 
 ```text
- Container framelink-dev Stopping
- Container framelink-dev Stopped
-drwxr-xr-x 10001/10001       0 2026-08-16 03:23 ./
--rw-r----- 10001/10001  634880 2026-08-16 03:23 ./framelink.db
- Container framelink-dev Starting
- Container framelink-dev Started
+framelink-rehearsal
+drwxr-xr-x 10001/10001       0 2026-12-26 04:37 ./
+-rw-r----- 10001/10001  978944 2026-12-26 04:37 ./framelink.db
+framelink-rehearsal
 ```
 
 ![LOOK FOR](https://img.shields.io/badge/🔎-LOOK_FOR-ea580c?style=flat-square)
 
-Exactly one `framelink.db` in the listing, owned by `10001/10001`. **A `framelink.db-wal` or `framelink.db-shm` in the listing means the container had not finished stopping when the copy ran**. Wait for the `Stopped` line before starting the archive; that failure was reproduced here by running the copy without the stop, and it produced a three-file archive that is not safe to restore from. The database is around 600 kB on a small fleet and the archive around 56 kB, so keep every copy you ever make, somewhere that is not this disk. Restoring is the same shape in reverse against a stopped stack: `MSYS_NO_PATHCONV=1 docker run --rm -i -v framelink-data:/data debian:trixie-slim tar xzf - < framelink-data.tar.gz`. To roll back to an older build instead, set `FRAMELINK_IMAGE` to the earlier tag and run step 6's `up -d` again; `Recreate` and `Recreated` rather than `Creating` is what tells you Compose replaced a container instead of finding none, and `Up ... (healthy)` afterwards is the older build reading the newer database without complaint.
+Exactly one `framelink.db` in the list, that belongs to `10001/10001`, between two lines with the name of the container. **The block was captured on the rehearsal of step 6, so it says `framelink-rehearsal` where yours says `framelink-dev`.** A `framelink.db-wal` or `framelink.db-shm` in the list means that the server had not finished stopping: throw that copy away and start again from line 1. The times are in UTC.
 
 ![ACHIEVED](https://img.shields.io/badge/🏆-ACHIEVED-228b22?style=flat-square)
 
-You hold a small, consistent, restorable copy of every adopted frame's identity, name, settings and call credential, and you can move the Fleet Manager, and with it the software running on every frame in the house, forwards and backwards between builds with one variable.
+You hold a small, whole copy of every frame's identity, name and settings, and you can move the server and the frames together, forwards and back, by naming an image.
 
 <a id="10-read-which-agent-the-fleet-is-being-served"></a>
 <img src="https://img.shields.io/badge/STEP_10-Read_which_agent_the_fleet_is_being_served-555555?style=for-the-badge&labelColor=228b22" height="50" alt="Step 10 - Read which agent the fleet is being served"/>
 
 ![PROBLEM](https://img.shields.io/badge/🤔-PROBLEM-e05d44?style=flat-square)
 
-The version on the outside of the container is the server's. The frames are running a different program with its own version, handed to them by that same container, and nothing you have run so far has shown you which one.
+The version in the name of the container is the server's. The frames run a different program with a version of its own, handed to them by that same container.
 
 ![APPROACH](https://img.shields.io/badge/💡-APPROACH-fbbf24?style=flat-square)
 
-Ask the running container three short questions: which build of the server it is, what frame software it is carrying, and what it hands out when a frame asks.
+Ask the running container which server it is, which frame programs it holds, and what it answers when a frame asks.
 
 ![TECHNICAL EXPLANATION](https://img.shields.io/badge/🧠-TECHNICAL_EXPLANATION-8a2be2?style=flat-square)
 
-Line 1 reads the label the build script stamped on the image, which is the server's own version and the thing your tag was named after. Line 2 lists the frame software carried inside the image at `/app/agent/linux-arm64`, the frozen copy step 3 baked in, with the timestamp on those two files being the moment the *image* was built rather than the moment the agent was. `MSYS_NO_PATHCONV=1` is there for the reason step 9 gives. Line 3 is the only one of the three that is the fleet's own view: it asks the exact web address a frame asks, over the network rather than through Docker, and gets back the exact answer a frame gets back. It needs no password because it is deliberately outside the sign-in (a frame too old to be adopted must still be able to repair itself), and it is read at this PC's LAN address rather than `127.0.0.1` on purpose, so that a reply also proves the path step 2 opened is still open.
+Line 1 reads the version that was stamped on the image. Line 2 lists the two frame programs inside it, each with a small file that holds its version. Line 3 is the question a frame asks, at the address a frame uses, so an answer also shows that this PC's own address works. It needs no password, on purpose: a frame that is too old to sign in must still be able to repair itself. `\u002B` in the answer is how a plus sign is written there.
 
-The three answers are three different facts and it is normal for the first to disagree with the other two. `linux-arm64` is in the address because that is the kind of computer a frame is; a Fleet Manager can carry software for more than one kind and hands each frame the one that matches it. The `\u002B` in the reply is simply how a plus sign is spelled inside this kind of message, so `0.0.0\u002Bebc474a.dirty` on the last line and `0.0.0+ebc474a.dirty` are the same version, written two ways.
+That answer is what every frame in the house will be running within the hour, whether or not anybody meant it to. It is also why installing an agent on a frame by hand does not last: the frame goes back to the served one, measured at six seconds. The starter is in the list and not in the answer, because no frame ever asks for it. It leaves this container only on a card.
 
-What the reply is *for* is the thing worth carrying away from this guide. Every frame asks this address once an hour and then makes itself match the answer, in whichever direction that requires, so this one line is what every frame in the house will be running shortly whether or not anybody intended it. It is also what makes installing frame software by hand pointless unless this agrees with it: a hand-installed build that this address does not name is undone the next time a frame asks, which was measured at six seconds. `python tools/harness/fl.py status` prints the same answer beside the locally built one and says whether they agree, and reports the feed as *unchecked* rather than as agreement when it cannot reach it.
+The versions of the server and the agent are the same when both were built from the same commit, as in step 3, and may differ when they were not. The starter counts by itself, and its number changes only when the starter does.
 
 ![RUN THESE COMMANDS OVER SSH](https://img.shields.io/badge/👤-RUN_THESE_COMMANDS_OVER_SSH-1e40af?style=flat-square)
 
 ```bash
-docker inspect framelink-dev --format '{{index .Config.Labels "org.opencontainers.image.version"}}'
-MSYS_NO_PATHCONV=1 docker exec framelink-dev ls -l /app/agent/linux-arm64
-curl -fsS http://10.20.30.200:5199/agent/release/linux-arm64
+wslc inspect --type container framelink-dev | grep -m1 org.opencontainers.image.version
+MSYS_NO_PATHCONV=1 wslc exec framelink-dev ls -l /app/agent/linux-arm64
+curl -fsS -w '\n' http://10.20.30.200:5199/agent/release/linux-arm64
 ```
 
 ![EXPECTED OUTPUT](https://img.shields.io/badge/🍓-EXPECTED_OUTPUT-0d9488?style=flat-square)
 
 ```text
-0.0.0+9dc0050.dirty
-total 10420
--rwxr-xr-x 1 root root 10662576 Aug 23 22:40 fl-agent
--rw-r--r-- 1 root root       19 Aug 23 22:40 fl-agent.version
-{"version":"0.0.0\u002Bebc474a.dirty","runtimeIdentifier":"linux-arm64","sha256":"fce86f82a34eff5d5a5c6b668be59cb76c2d2fd0c3aa2ffab7ec45f280862dfe","sizeBytes":10662576,"url":"/agent/binary/linux-arm64"}
+        "org.opencontainers.image.version": "0.0.0+54f8d06"
+total 17988
+-rwxr-xr-x 1 root root 11654568 Dec 26 04:31 fl-agent
+-rw-r--r-- 1 root root       13 Dec 26 04:31 fl-agent.version
+-rwxr-xr-x 1 root root  6752600 Dec 26 04:31 fl-starter
+-rw-r--r-- 1 root root        5 Dec 26 04:31 fl-starter.version
+{"version":"0.0.0\u002B54f8d06","runtimeIdentifier":"linux-arm64","sha256":"7575a1bbf4e9d1e93eb1017f509eaa8272d77e40db7eced38e916b008e87121b","sizeBytes":11654568,"url":"/agent/binary/linux-arm64"}
 ```
 
 ![LOOK FOR](https://img.shields.io/badge/🔎-LOOK_FOR-ea580c?style=flat-square)
 
-Three answers, and the last one is the one that matters: a `version` in it, and a `sha256` and `sizeBytes` that match the `fl-agent` line above, `10662576` in both, here. **The first line and the last line naming different versions is correct and is not a fault**: `0.0.0+9dc0050.dirty` is the server, `0.0.0+ebc474a.dirty` is the frame software it happened to be carrying, and they are stamped at different moments from different builds. The last line has no line break after it, so your prompt will appear on the end of it. `curl: (22) The requested URL returned error: 404` on line 3 means this image was built from a checkout with no frame software in it: the container is fine, the frames simply keep running what they already have; build it again after `python tools/harness/fl.py build`. Re-run that line without the `f` in `-fsS` to see the server say so in its own words, which is where the `no-release` wording lives. `curl: (7)` on line 3 while lines 1 and 2 answered means the container is running but nothing outside this PC can reach it, which is step 2 unfinished. `error: no such object: framelink-dev` on line 1 means the stack is not up; start it with step 6. If you have just changed `FRAMELINK_IMAGE` and rolled back, run this again straight away; the version on the last line is what the whole house converges onto, and reading it is cheaper than discovering it.
+In the last line a `version`, and a `sizeBytes` that is the size of `fl-agent` in the list above it. **The block was captured on the rehearsal of step 6, so with `framelink-rehearsal` in lines 1 and 2 and `http://127.0.0.1:5299` in line 3; the answers do not show the difference.** `error: 404` on line 3 means that this image holds no agent: the frames keep the one they have, and step 3 builds an image that does have one. `Failed to connect` on line 3 while lines 1 and 2 answer means that the port is not open on that address.
 
 ![ACHIEVED](https://img.shields.io/badge/🏆-ACHIEVED-228b22?style=flat-square)
 
-You can see, in three short commands, exactly which frame software your Fleet Manager is handing out, which is what decides what every frame in the house ends up running, and the one thing a container tag alone never tells you.
+You can see which software your frames will be running shortly, which the name of the container does not tell you.
+
+<a id="11-make-a-card-for-a-new-frame"></a>
+<img src="https://img.shields.io/badge/STEP_11-Make_a_card_for_a_new_frame-555555?style=for-the-badge&labelColor=228b22" height="50" alt="Step 11 - Make a card for a new frame"/>
+
+![PROBLEM](https://img.shields.io/badge/🤔-PROBLEM-e05d44?style=flat-square)
+
+A new frame needs a memory card with an operating system on it that already knows where your Fleet Manager is, and preparing one by hand is a guide of its own.
+
+![APPROACH](https://img.shields.io/badge/💡-APPROACH-fbbf24?style=flat-square)
+
+Download the operating system once, let the Fleet Manager turn it into a ready-made card image, and write that image to a card like any other.
+
+![TECHNICAL EXPLANATION](https://img.shields.io/badge/🧠-TECHNICAL_EXPLANATION-8a2be2?style=flat-square)
+
+**What is on the card.** The image is Raspberry Pi OS with three additions: the small program `fl-starter`, the setting that starts it when the frame is switched on, and a file `framelink.conf` with the address of your Fleet Manager. The agent is not on it. The starter fetches the agent from your Fleet Manager at the first start, so a card that has been in a drawer for a year still gives a frame of today, and the new frame needs this Fleet Manager to be running at that moment. After that the frame starts without it. The starter stays on the frame and looks once a minute whether the agent has failed for good; if it has, it puts the one your Fleet Manager serves by then in its place, when that is a different one.
+
+**What is not on the card.** No password, no key and no Wi-Fi name. A frame makes its own key at its first start and then waits in the console until you press **Adopt**, so a lost card gives nobody anything. Because there is no Wi-Fi name on it, the frame needs a network cable at its first start. One image serves for any number of frames.
+
+Line 1 downloads the operating system into the volume for card images, about half a gigabyte. The version is fixed in this repository together with its checksum. The script checks the download, unpacks it, checks the result, and does nothing when the right file is already there. The Fleet Manager itself checks it again and refuses any other file.
+
+Line 2 signs in with the password from this window, asks for an image, waits for it and saves it as `framelink-card.img` in your own folder; the web console has no page for this yet. The Fleet Manager works on a copy, never on the download, and checks the file system before it hands the image out. `FL_CONTROL_URL` sets another address for the frame, `FL_SAVE_TO` another file and `FL_SERVER` another Fleet Manager.
+
+Then write the file to a card of 4 GB or more with Raspberry Pi Imager: choose **Use custom** as the operating system and answer no when it offers to change settings.
+
+![RUN THESE COMMANDS OVER SSH](https://img.shields.io/badge/👤-RUN_THESE_COMMANDS_OVER_SSH-1e40af?style=flat-square)
+
+```bash
+bash deploy/fleet-manager/fetch-base-image.sh
+bash deploy/fleet-manager/make-card-image.sh
+```
+
+![EXPECTED OUTPUT](https://img.shields.io/badge/🍓-EXPECTED_OUTPUT-0d9488?style=flat-square)
+
+```text
+[base] volume framelink-images
+[base] image  2026-06-18-raspios-trixie-arm64-lite.img
+[base] downloading https://downloads.raspberrypi.com/raspios_lite_arm64/images/raspios_lite_arm64-2026-06-19/2026-06-18-raspios-trixie-arm64-lite.img.xz
+2026-06-18-raspios-trixie-arm64-lite.img.xz: OK
+2026-06-18-raspios-trixie-arm64-lite.img.partial: OK
+total 2057968
+-rw-r--r-- 1 10001 10001 2977955840 Dec 26 04:28 2026-06-18-raspios-trixie-arm64-lite.img
+[base] done. The Fleet Manager can generate card images from it.
+[card] signed in at http://127.0.0.1:5299
+[card] making an image for a frame that dials http://10.20.30.200:5199/
+[card]   Verify the pinned base image
+[card]   Take a working copy of the base image
+[card]   Check the filesystem before offering the image
+[card]   Publish the checked image
+[card] made, with starter 1.0.0
+[card] saving to <your folder>/framelink-card.img
+[card] saved 2977955840 bytes, sha256 eaee70388b23b6360526573acf8be3c277e1eb00b1f8f21792e09e63c17ffffb
+[card] done. Write it to a card of 4 GB or more with Raspberry Pi Imager, as a custom image.
+```
+
+![LOOK FOR](https://img.shields.io/badge/🔎-LOOK_FOR-ea580c?style=flat-square)
+
+Twice `OK` behind a file name, which are the two checks of the download, and at the end `saved` with a size and a checksum. On this PC each of the two lines took about a minute. On a second run line 1 says `it is already there` and line 2 makes the image again. **Line 2 was captured against the rehearsal of step 6, with `FL_SERVER=http://127.0.0.1:5299`, and that address is the only trace of it; the folder is left out.** The finished image was opened and read back afterwards: the starter, its start setting and the address were on it, and nothing of the agent. **It was not written to a card, and no frame has been started from it.** `holds no linux-arm64 starter program` in an error means that the image of step 3 was made without `fl-starter`; `refuses the password` means that this window holds another password than the Fleet Manager was started with.
+
+![ACHIEVED](https://img.shields.io/badge/🏆-ACHIEVED-228b22?style=flat-square)
+
+You have one file that turns any card into a new frame. When such a frame is first switched on, with a network cable, it fetches its software and appears in the console, waiting for you to adopt it.
 
 ---
 
@@ -560,4 +592,4 @@ You can see, in three short commands, exactly which frame software your Fleet Ma
 
 ![CHECKPOINT](https://img.shields.io/badge/🚩-CHECKPOINT-228b22?style=for-the-badge)
 
-`docker ps` shows `framelink-dev` `Up ... (healthy)` running the immutable tag you built, `docker port framelink-dev | grep -c udp` reports the media range published, and `docker logs framelink-dev` shows the call server started as a child process. A frame that was adopted before the cutover reconnects on its own within a minute and appears in the console under its own name rather than in the adoption queue, with nothing done to the frame itself. `curl -fsS http://10.20.30.200:5199/agent/release/linux-arm64` answers a line of JSON naming a `version`, a `sha256` and a `sizeBytes`, which is the frame software this Fleet Manager is handing out and therefore what the whole fleet converges onto, not the container tag, and routinely a different string from it. `docker compose ... down` followed by `docker volume ls` leaves `framelink-data` exactly where it was, and the folder the database was imported from is still sitting there untouched, so going back to `dotnet run` is always one minute away.
+`wslc container ls` shows `framelink-dev` as `Up ... (healthy)`, from the image name you wrote down in step 3. From another device in the house, `http://10.20.30.200:5199` opens the console, and every frame you had is in it under its own name and in contact, with nothing done to the frames themselves. `curl -fsS http://10.20.30.200:5199/agent/release/linux-arm64` answers with the version of the agent that the whole house runs within the hour. You hold a backup of `framelink-data` outside this PC, and a card image for the next frame.

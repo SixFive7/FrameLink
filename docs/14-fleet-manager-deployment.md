@@ -1,6 +1,6 @@
 # Software Build Guide 14 - Fleet Manager Deployment
 
-Put the FrameLink Fleet Manager into production: build its container image on your workstation, ship it to your always-on Docker host, and run it there as a Portainer stack published at `https://framelink.huisman.io` through your existing Traefik, with the call server supervised inside it and alerting wired to Home Assistant. **This guide is for later, and nothing in it is a pending action.** Deployment onto the server waits until a release has been cut; until then the Fleet Manager runs on the workstation under Docker, and that is [guide 15](15-local-fleet-manager.md), the guide in daily use, and the one to read first. What follows is the procedure kept ready for the day the server deployment happens, with its reasoning intact so that none of it has to be worked out twice. Unlike every guide before it, **the target is your server, not the frame**: steps 2 and 3 run on your Windows workstation in Git Bash, and every other step runs over SSH on the Docker host. Five things must be true on that day before step 1: the name resolves to that host, Traefik is running there with a working certificate resolver, Authelia is available, Portainer manages that Docker endpoint, and the `/24` question of step 5 has been answered. Both candidates are already computed in `deploy/fleet-manager/stack.env.example`, so answering it is a minute's work rather than an investigation. Every value this guide takes from the server's own configuration (the entrypoint names, the certificate resolver, the reverse proxy's address, the firewall schema) was true when it was written and must be re-checked against that configuration on the day, because an estate moves and a stale value that looks confident is worse than a blank. **About the captured output:** every EXPECTED OUTPUT block below is real output from a real Docker host running exactly these files, but that host is the author's workstation, not the server, so image digests, container ids, generated keys, LiveKit node ids, the pinned container address and timestamps will differ line for line. Where a value must match rather than merely resemble, LOOK FOR says so.
+Put the FrameLink Fleet Manager into production: build its container image on your workstation, ship it to your always-on Docker host, and run it there as a Portainer stack published at `https://framelink.huisman.io` through your existing Traefik, with the call server supervised inside it and alerting wired to Home Assistant. **This guide is for later, and nothing in it is a pending action.** Deployment onto the server waits until a release has been cut; until then the Fleet Manager runs on the workstation as a WSL container, and that is [guide 15](15-local-fleet-manager.md), the guide in daily use, and the one to read first. What follows is the procedure kept ready for the day the server deployment happens, with its reasoning intact so that none of it has to be worked out twice. Unlike every guide before it, **the target is your server, not the frame**: steps 2 and 3 run on your Windows workstation in Git Bash, and every other step runs over SSH on the Docker host. Five things must be true on that day before step 1: the name resolves to that host, Traefik is running there with a working certificate resolver, Authelia is available, Portainer manages that Docker endpoint, and the `/24` question of step 5 has been answered. Both candidates are already computed in `deploy/fleet-manager/stack.env.example`, so answering it is a minute's work rather than an investigation. Every value this guide takes from the server's own configuration (the entrypoint names, the certificate resolver, the reverse proxy's address, the firewall schema) was true when it was written and must be re-checked against that configuration on the day, because an estate moves and a stale value that looks confident is worse than a blank. **About the captured output:** every EXPECTED OUTPUT block below is real output, but none of it comes from the server. Step 2 was captured on the author's workstation in December 2026, where WSL containers do the building. Everything from the second half of step 3 on was captured there in August 2026, when that workstation still ran Docker, with an older image. So image digests, container ids, generated keys, LiveKit node ids, the pinned container address and timestamps will differ line for line. Where a value must match rather than merely resemble, LOOK FOR says so.
 
 ---
 
@@ -56,43 +56,49 @@ Run one script on your workstation. It compiles the server, packs it into a cont
 
 ![TECHNICAL EXPLANATION](https://img.shields.io/badge/🧠-TECHNICAL_EXPLANATION-8a2be2?style=flat-square)
 
-`deploy/fleet-manager/build-image.sh` drives a two-stage Docker build. The first stage is the .NET SDK image plus the Native AOT toolchain (the same `clang` / `zlib1g-dev` / `binutils` set the agent's build image installs), and it publishes the server as a single self-contained ELF. The second stage is `debian:trixie-slim` plus four packages: `ca-certificates` for HTTPS, `e2fsprogs` and `mtools` for the SD-image generator, and `curl` for the container's own health check. There is no .NET runtime in the delivered image at all, which is why it comes out at roughly 63 MB rather than several hundred.
+`deploy/fleet-manager/build-image.sh` drives a two-stage build with `wslc`, the command for WSL containers, which come with Windows' own WSL; the workstation needs no Docker, and the result is an ordinary image. The first stage is the .NET SDK image plus the Native AOT toolchain (`clang`, `zlib1g-dev` and `binutils`), and it publishes the server as a single self-contained ELF. The second stage is `debian:trixie-slim` plus four packages: `ca-certificates` for HTTPS, `e2fsprogs` and `mtools` for the SD-image generator, and `curl` for the container's own health check. There is no .NET runtime in the delivered image at all, which is why it comes out at about 178 MB unpacked, Debian and both frame programs included.
 
-**The architecture is `linux/amd64`, and that is a decision rather than a default.** The agent is built for arm64 because it runs on a Raspberry Pi; this does not. Your Docker host is amd64, so the build is native instead of emulated, and the image generator's whole affordability argument rests on an amd64 server writing an arm64 card image with no emulation in the path. Override with `FL_RID=linux-arm64 FL_PLATFORM=linux/arm64` if your server is an arm64 board; the pinned LiveKit release carries both Linux builds deliberately.
+**The architecture is `linux/amd64`, and that is a decision rather than a default.** The agent is built for arm64 because it runs on a Raspberry Pi; this does not. Your Docker host and your workstation are both amd64, so the build is native, and the card generator is affordable because an amd64 server can write an arm64 card image with no emulation in the path. `wslc` builds only for the machine it runs on. If your server is an arm64 board, build the image on that board with its own Docker, from `deploy/fleet-manager/Dockerfile` with `--build-arg FL_RID=linux-arm64`, which has not been tried; the pinned LiveKit release carries both Linux builds deliberately.
 
 Three details in the output are worth understanding:
 
-1. **`agent payload`** names the agent binary being baked into the image. The Fleet Manager serves that binary to every frame as its update feed, so an image built from a checkout that has never run `fl.py build` says `NONE` and serves no update. That is a valid image, not a broken one, but a fleet pointed at it can never self-update.
+1. **`frame program`** names what goes into the image for the frames: `fl-agent`, which the Fleet Manager serves to every frame as its update feed, and `fl-starter`, which it puts on the card of a new frame to fetch that agent ([guide 15 step 11](15-local-fleet-manager.md#11-make-a-card-for-a-new-frame)). `fl.py build` makes both. From a checkout that has never run it the script says `NONE` twice. That is a valid image, not a broken one, but a fleet pointed at it can never self-update, and it cannot make a card.
 2. **`version=0.0.0+<sha>.dirty`** means the build was made from a working tree with uncommitted changes. A release is built from a clean tree and has no `.dirty`. It is a warning that this artifact is not reproducible, printed rather than enforced.
 3. **The tag substitutes `-` for `+`**, because an OCI tag may not contain `+`. Both strings describe one artifact; the label inside the image keeps the real one.
 
 ![RUN THESE COMMANDS OVER SSH](https://img.shields.io/badge/👤-RUN_THESE_COMMANDS_OVER_SSH-1e40af?style=flat-square)
 
 ```bash
-cd /c/Source/SixFive7/FrameLink
+python tools/harness/fl.py build
 bash deploy/fleet-manager/build-image.sh
 ```
 
 ![EXPECTED OUTPUT](https://img.shields.io/badge/🍓-EXPECTED_OUTPUT-0d9488?style=flat-square)
 
 ```text
-[image] repo=/c/Source/SixFive7/FrameLink
-[image] version=0.0.0+a95958b.dirty  tag=framelink/fleet-manager:0.0.0-a95958b.dirty
-[image] platform=linux/amd64  rid=linux-x64
-[image] agent payload: linux-arm64 0.0.0+aa5b77f.dirty
-[image] docker build ...
+[image] repo=<your folder>
+[image] version=0.0.0+54f8d06  tag=framelink/fleet-manager:0.0.0-54f8d06
+[image] rid=linux-x64
+[image] frame program: linux-arm64 fl-agent 0.0.0+54f8d06
+[image] frame program: linux-arm64 fl-starter 1.0.0
+[image] wslc build ...
+...
+  [build] [image] context: 402 files, 25M
 ...
 [image] smoke test: starting the image with no configuration (§3.2's unconfigured state)
-[image] container 1f8b3e503524 on 127.0.0.1:32770
+[image] container eb318e93c03c on 127.0.0.1:57010
 [image] unconfigured instance names its own variable, as §3.2 requires
-[image] image framelink/fleet-manager:0.0.0-a95958b.dirty  63050331 bytes
-[image] digest sha256:da69f07d90ddd68254e15503a994e90963746baf1f6d4f96dd2be1a7357398de
-[image] done. Deploy with FRAMELINK_IMAGE=framelink/fleet-manager:0.0.0-a95958b.dirty
+[image] the web console is served
+[image] the image carries fl-agent 0.0.0+54f8d06 for the frames
+[image] the image carries fl-starter 1.0.0 for the frames
+[image] image framelink/fleet-manager:0.0.0-54f8d06  177635860 bytes
+[image] digest sha256:95ad70a69f8ae125b6bef8d4b08cb5e31bfc2188ca5bfbcd46c89146f93d2a0b
+[image] done. Start it with FRAMELINK_IMAGE=framelink/fleet-manager:0.0.0-54f8d06
 ```
 
 ![LOOK FOR](https://img.shields.io/badge/🔎-LOOK_FOR-ea580c?style=flat-square)
 
-The `...` replaces several hundred lines of Docker build progress, which are noise unless something fails. What matters is the last four lines. `unconfigured instance names its own variable` is the smoke test passing: the script started the image it had just built, waited for `/healthz`, and confirmed the server told an anonymous caller which environment variable it is missing. A build that never reaches that line has produced an image that does not run, and the script exits 7 after printing the container's own last forty log lines. **Write down the tag on the final line**: it is what step 5 and the rollback in step 10 both need. If `agent payload` says `NONE`, run `python tools/harness/fl.py build` first and build the image again.
+The block is the second command's; the first one's output is shown in [guide 15 step 3](15-local-fleet-manager.md#3-build-the-frame-programs-and-the-fleet-manager-image). Each `...` replaces a stretch of build progress, which is noise unless something fails, and the folder on the `repo=` line is left out. What matters is everything after the smoke test. The script started the image it had just built, waited for `/healthz`, confirmed that the server told an anonymous caller which environment variable it is missing, fetched a file of the web console, and read the versions of both frame programs out of the running container. A build that fails one of those exits with code 7, and says which. **Write down the tag on the final line**: it is what step 5 and the rollback in step 10 both need. If a line says `NONE`, the first command did not finish; run it again and then the second.
 
 ![ACHIEVED](https://img.shields.io/badge/🏆-ACHIEVED-228b22?style=flat-square)
 
@@ -111,16 +117,16 @@ Write the image to a single file, copy that file to the server the way you would
 
 ![TECHNICAL EXPLANATION](https://img.shields.io/badge/🧠-TECHNICAL_EXPLANATION-8a2be2?style=flat-square)
 
-`docker save` writes an image (every layer, its configuration and its tags) into one tar file that `docker load` on any other machine turns back into exactly the same image, digest included. It needs no registry, no account and no credentials, which is why it is the path this guide takes: a private registry is a second thing to run, secure and back up in order to move one file a few times a year.
+`wslc save` writes an image (every layer, its configuration and its tags) into one tar file that `docker load` on the server turns back into exactly the same image. It needs no registry, no account and no credentials, which is why it is the path this guide takes: a private registry is a second thing to run, secure and back up in order to move one file a few times a year.
 
-`build-image.sh` will produce the tarball for you if you set `FL_SAVE_TO`, which saves the separate `docker save` below. The two commands are shown apart here because the interesting half is the second one, and because it is the half that runs somewhere else.
+`build-image.sh` will produce the tarball for you if you set `FL_SAVE_TO`, which saves the separate `wslc save` below. The two commands are shown apart here because the interesting half is the second one, and because it is the half that runs somewhere else.
 
 If you would rather push to a registry, nothing in the stack file cares: `FRAMELINK_IMAGE` is a plain image reference, so `ghcr.io/<you>/fleet-manager:<tag>` works exactly as a locally loaded tag does. What must not change is that the reference is **immutable**. `:latest` moves, and step 10's rollback is "run the previous tag", a question `:latest` cannot answer.
 
 ![RUN THESE COMMANDS OVER SSH](https://img.shields.io/badge/👤-RUN_THESE_COMMANDS_OVER_SSH-1e40af?style=flat-square)
 
 ```bash
-docker save framelink/fleet-manager:0.0.0-a95958b.dirty -o fleet-manager.tar
+wslc save framelink/fleet-manager:0.0.0-54f8d06 -o fleet-manager.tar
 scp fleet-manager.tar YOUR-SERVER:/tmp/fleet-manager.tar
 ssh YOUR-SERVER docker load -i /tmp/fleet-manager.tar
 ssh YOUR-SERVER rm /tmp/fleet-manager.tar
@@ -134,7 +140,7 @@ Loaded image: framelink/fleet-manager:0.0.0-a95958b.dirty
 
 ![LOOK FOR](https://img.shields.io/badge/🔎-LOOK_FOR-ea580c?style=flat-square)
 
-`docker save` and `scp` print nothing and a progress meter respectively; the line above is `docker load`'s and is the only one that matters. It must name the same tag you built. `Loaded image ID: sha256:...` **without** a tag means the tar was written from an untagged image and the stack will not find it, so rebuild and save again. The tar is around 63 MB, so a slow link is the only thing that makes this step take any time. Deleting it afterwards is tidiness, not safety.
+`wslc save` prints nothing, `scp` shows a progress meter, and the line above is `docker load`'s and is the only one that matters. It must name the same tag you built. **It is from August 2026, when both ends were Docker, and names the image of that day. `wslc save` was run for this guide and made a file of 181 MB in four seconds, in the standard layout that `docker load` reads; loading that file on a Docker host has not been tried.** The commands and blocks of the steps after this one name that older image too: use your own tag. `Loaded image ID: sha256:...` **without** a tag means the tar was written from an untagged image and the stack will not find it, so rebuild and save again. A slow link is the only thing that makes this step take any time. Deleting it afterwards is tidiness, not safety.
 
 ![ACHIEVED](https://img.shields.io/badge/🏆-ACHIEVED-228b22?style=flat-square)
 
@@ -171,7 +177,7 @@ sha256:da69f07d90ddd68254e15503a994e90963746baf1f6d4f96dd2be1a7357398de 0.0.0+a9
 
 ![LOOK FOR](https://img.shields.io/badge/🔎-LOOK_FOR-ea580c?style=flat-square)
 
-The `sha256:` value **must be character-for-character the `digest` line from step 2**. This is the one value in this guide that has to match exactly rather than merely resemble. The version label must carry a `+`, not a `-`; a `-` there would mean the label was built from the tag rather than from the version, which no build in this repository does. `Error: No such image` means step 3's `docker load` ran somewhere other than where you are now looking.
+The `sha256:` value **must be character-for-character the `digest` line from step 2**, with one exception. Docker keeps images in one of two ways, and the newer one names an image by its manifest instead of by its configuration. If the value differs, compare it with the manifest's name in the file you copied: `tar xOf fleet-manager.tar index.json | grep -o 'sha256:[0-9a-f]*'` on the workstation. It has to match one of the two exactly. The version label must carry a `+`, not a `-`; a `-` there would mean the label was built from the tag rather than from the version, which no build in this repository does. `Error: No such image` means step 3's `docker load` ran somewhere other than where you are now looking.
 
 ![ACHIEVED](https://img.shields.io/badge/🏆-ACHIEVED-228b22?style=flat-square)
 
@@ -436,7 +442,7 @@ Upgrading is steps 2, 3 and 4 with a new commit, then editing `FRAMELINK_IMAGE` 
 
 A rollback across a version that *did* change a column's meaning would need step 9's archive restored first. Nothing in FrameLink has ever done that, and this is the property that has to be defended rather than assumed.
 
-**The tag carries the agent too, so a rollback moves the fleet and not only the server.** Step 3's `agent payload` is inside the image, and a frame asks its Fleet Manager hourly what agent it should be running and then matches the answer in whichever direction that requires, so naming an older tag hands every frame the agent that was in `build/out` when *that* image was built, and they converge onto it within the hour, or within seconds of reconnecting after the recreate. That is the intended behaviour and it is why the agent is baked in rather than published separately: there is no way to end up with a server from one build talking to frames from another. Two consequences follow and both belong in the decision to roll back. A rollback aimed at a server-side bug takes the frames' agent with it whether or not that was wanted. And an older tag built from a checkout with nothing in `build/out` serves no agent at all: the frames keep running what they already have and are simply offered nothing, which is safe, and is not the same as being rolled back. `curl -fsS https://framelink.huisman.io/agent/release/linux-arm64` answers with the version actually being served and is the one-line way to tell those two apart; it needs no session, because a frame too old to be adopted must still be able to repair itself.
+**The tag carries the agent too, so a rollback moves the fleet and not only the server.** The agent from step 2 is inside the image, and a frame asks its Fleet Manager hourly what agent it should be running and then matches the answer in whichever direction that requires, so naming an older tag hands every frame the agent that was in `build/out` when *that* image was built, and they converge onto it within the hour, or within seconds of reconnecting after the recreate. That is the intended behaviour and it is why the agent is baked in rather than published separately: there is no way to end up with a server from one build talking to frames from another. Two consequences follow and both belong in the decision to roll back. A rollback aimed at a server-side bug takes the frames' agent with it whether or not that was wanted. And an older tag built from a checkout with nothing in `build/out` serves no agent at all: the frames keep running what they already have and are simply offered nothing, which is safe, and is not the same as being rolled back. `curl -fsS https://framelink.huisman.io/agent/release/linux-arm64` answers with the version actually being served and is the one-line way to tell those two apart; it needs no session, because a frame too old to be adopted must still be able to repair itself.
 
 ![RUN THESE COMMANDS OVER SSH](https://img.shields.io/badge/👤-RUN_THESE_COMMANDS_OVER_SSH-1e40af?style=flat-square)
 
