@@ -641,7 +641,12 @@ public sealed class ArrayFlashWriteResource : IResource
         return new ResourceAction(
             outcome.Summary,
             "Writing the microphone's own software, which somebody has agreed to and which must not be interrupted "
-            + "once it has started.");
+            + "once it has started.")
+        {
+            // A call or an update that began after the look above. A restart here would prove nothing
+            // and lose the yes, which lives in this process alone (decision 106).
+            Waited = outcome.Refusal is ArrayFlashRefusal.CallInProgress or ArrayFlashRefusal.AgentRestartPending,
+        };
     }
 
     private static string Expected => "no firmware write outstanding on this frame";

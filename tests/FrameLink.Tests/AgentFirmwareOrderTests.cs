@@ -65,6 +65,56 @@ public sealed class AgentFirmwareOrderTests
         Assert.Equal(1, page.Acts);
     }
 
+    [Theory]
+    [InlineData("a call")]
+    [InlineData("an update")]
+    public async Task A_write_that_only_waited_does_not_restart_the_frame(string what)
+    {
+        // The look at the write finds the frame free, and then something else is first. The write is
+        // left, and the restart that follows every change used to come all the same and lose the yes.
+        using var fixture = new FlashFixture();
+        await fixture.ReadyToFlashAsync();
+        fixture.Authorise(approved: false);
+        var flash = fixture.Flash();
+        using var loop = Loop(fixture, flash, new Page(), beforeTheWrite: () =>
+        {
+            if (what == "a call")
+            {
+                fixture.CallActive = true;
+            }
+            else
+            {
+                // While the unit is being read, which is past the look at what is waiting.
+                fixture.Processes.Before = _ =>
+                {
+                    fixture.Processes.Before = null;
+                    Assert.Null(fixture.Window().GoDown("This frame is about to restart into a new version"));
+                };
+            }
+        });
+
+        Assert.Equal(PassResult.Escalated, (await loop.PassAsync()).Result);
+        await flash.PrepareAsync(Token);
+        Assert.True(fixture.HoldTheScreen());
+
+        var waited = await loop.PassAsync();
+
+        Assert.Equal(0, Writes(fixture));
+        Assert.Empty(loop.Boundary.Crossings);
+        Assert.True(flash.YesStands, "the yes was lost");
+        Assert.All(waited.Statuses, row => Assert.Equal(ResourceStatusKind.InSync, row.Kind));
+        Assert.Null(loop.Journal.Read().Pending);
+        Assert.Equal(loop.Clock.UtcNow + new ReconcileOptions().UnevaluableRecheck, waited.NextAttemptUtc);
+
+        // The call is over, or the update came to nothing, and the write goes on where it was.
+        fixture.CallActive = false;
+        fixture.Window().StayUp();
+        await loop.PassAsync();
+
+        Assert.Equal(1, Writes(fixture));
+        Assert.Equal(fixture.Authorisation, fixture.Consumed);
+    }
+
     [Fact]
     public async Task Only_a_persons_yes_for_the_write_that_is_outstanding_goes_first()
     {
@@ -209,9 +259,11 @@ public sealed class AgentFirmwareOrderTests
     }
 
     /// <summary>A pass over the page and the last two steps of the firmware, wired as the host does.</summary>
-    private static ReconcileHarness Loop(FlashFixture fixture, ArrayFirmwareFlash flash, Page page)
+    private static ReconcileHarness Loop(
+        FlashFixture fixture, ArrayFirmwareFlash flash, Page page, Action? beforeTheWrite = null)
     {
-        var loop = new ReconcileHarness(page, new Loose(fixture.Consent()), new Loose(fixture.Written(flash)))
+        var loop = new ReconcileHarness(
+            page, new Loose(fixture.Consent()), new Loose(fixture.Written(flash), beforeTheWrite))
         {
             First = () => flash.YesStands ? ArrayFlashWriteResource.ResourceName : null,
         };
@@ -244,7 +296,7 @@ public sealed class AgentFirmwareOrderTests
     }
 
     /// <summary>A step without the steps it needs, which are not what is looked at here.</summary>
-    private sealed class Loose(IResource inner) : IResource
+    private sealed class Loose(IResource inner, Action? beforeTheFirstAct = null) : IResource
     {
         public string Name => inner.Name;
 
@@ -257,7 +309,11 @@ public sealed class AgentFirmwareOrderTests
         public ValueTask<ResourceObservation> ObserveAsync(CancellationToken cancellationToken) =>
             inner.ObserveAsync(cancellationToken);
 
-        public ValueTask<ResourceAction> ActAsync(CancellationToken cancellationToken) =>
-            inner.ActAsync(cancellationToken);
+        public ValueTask<ResourceAction> ActAsync(CancellationToken cancellationToken)
+        {
+            beforeTheFirstAct?.Invoke();
+            beforeTheFirstAct = null;
+            return inner.ActAsync(cancellationToken);
+        }
     }
 }

@@ -191,7 +191,17 @@ public sealed record ResourceObservation(bool InSync, string Expected, string Ob
 /// resource because only the resource knows what its change means; a gloss synthesised by the
 /// loop could only ever restate the command in different words.
 /// </param>
-public readonly record struct ResourceAction(string Change, string Gloss);
+public readonly record struct ResourceAction(string Change, string Gloss)
+{
+    /// <summary>
+    /// Whether nothing was changed, because something else had to go first (decision 106).
+    /// </summary>
+    /// <remarks>
+    /// Not a failure and not a choice about reboots, which stays the loop's: there is no change for a
+    /// reboot to prove. A resource says it only when it has touched nothing at all.
+    /// </remarks>
+    public bool Waited { get; init; }
+}
 
 /// <summary>The reconciler's verdict on one resource.</summary>
 public sealed record ResourceStatus

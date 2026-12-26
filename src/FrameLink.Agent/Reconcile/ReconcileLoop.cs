@@ -1070,7 +1070,7 @@ public sealed class ReconcileLoop
             result = Worst(result, applied.Result);
             detail ??= applied.Detail;
 
-            if (applied.Status.NextAttemptUtc is { } retryAt)
+            if (applied.Next is { } retryAt)
             {
                 earliest = Sooner(earliest, retryAt);
             }
@@ -1125,7 +1125,7 @@ public sealed class ReconcileLoop
     }
 
     /// <summary>Act, journal, count down, cross the boundary, verify.</summary>
-    private async Task<(ResourceStatus Status, PassResult Result, string? Detail)> ApplyAsync(
+    private async Task<(ResourceStatus Status, PassResult Result, string? Detail, DateTimeOffset? Next)> ApplyAsync(
         IResource resource,
         ResourceLedgerEntry entry,
         ResourceObservation observation,
@@ -1187,6 +1187,29 @@ public sealed class ReconcileLoop
             _services.Interlock?.Applying(null);
         }
 
+        if (action.Waited)
+        {
+            // Nothing was changed, so there is nothing for a reboot to prove and no attempt to count.
+            // The row says what a look says now, which for a wait is that nothing is wrong.
+            _services.Log.Info($"{resource.Name}: nothing was changed. {action.Change}");
+
+            var recheck = Recheck();
+            var now = await ObserveAsync(resource, "observe", cancellationToken).ConfigureAwait(false);
+
+            return now.InSync
+                ? (new ResourceStatus { Name = resource.Name, Kind = ResourceStatusKind.InSync },
+                    PassResult.Converged, null, recheck)
+                : (new ResourceStatus
+                {
+                    Name = resource.Name,
+                    Kind = ResourceStatusKind.Progressing,
+                    Delta = now.Delta,
+                    Attempts = Spent(entry),
+                    AttemptBudget = _services.Options.AttemptBudget,
+                    NextAttemptUtc = recheck,
+                }, PassResult.Pending, null, recheck);
+        }
+
         // Journalled before the reboot is requested, never after. This write is the only thing
         // standing between a frame that goes down mid-contract and a frame that comes back with
         // no idea what it changed.
@@ -1233,7 +1256,7 @@ public sealed class ReconcileLoop
         var status = LastFor(outcome.Statuses, resource.Name)
             ?? new ResourceStatus { Name = resource.Name, Kind = ResourceStatusKind.AwaitingReboot };
 
-        return (status, outcome.Result, outcome.Detail);
+        return (status, outcome.Result, outcome.Detail, status.NextAttemptUtc);
     }
 
     /// <summary>
