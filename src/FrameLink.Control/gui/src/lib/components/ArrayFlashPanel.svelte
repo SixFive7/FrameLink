@@ -17,6 +17,11 @@
 	 * destroys the unit, and for an attended write the only mitigation that exists is the person in
 	 * the room. Taking the bypass removes them, so the acceptance is what replaces them.
 	 *
+	 * **The same dialog answers a question that is already standing.** The frame stops and shows its
+	 * question until somebody answers it, however long that takes, so the operator has to be able to
+	 * answer for a household that is away. It replaces the armed authorisation by one that carries
+	 * the acceptance, and it is offered as the same quiet link, for the same reason.
+	 *
 	 * **The standing is the frame's own sentence, never a paraphrase.** `detail` is whatever the
 	 * agent last said about this frame — which interlock stopped it and what to do about it, or
 	 * both firmware readings and how long the write took. This component decides the colour and
@@ -113,7 +118,7 @@
 				unattended ? 'Authorised, unattended' : 'Authorised',
 				unattended
 					? 'One write on this frame, with nobody asked. It is spent the instant the write starts.'
-					: 'One write on this frame, once somebody standing at it agrees on the screen.'
+					: 'The frame stops and asks on its own screen, until somebody answers there or from here.'
 			);
 		} catch (cause) {
 			toasts.error('Could not authorise a firmware write', cause);
@@ -131,7 +136,7 @@
 			view = await api.withdrawArrayFlash(deviceId);
 			toasts.ok(
 				'Authorisation withdrawn',
-				'This reaches a write that has not started. One already begun is not touched by it.'
+				'The frame takes the question away and goes on. A write that has already begun is not touched.'
 			);
 		} catch (cause) {
 			toasts.error('Could not withdraw the authorisation', cause);
@@ -285,6 +290,16 @@
 					<p class="note">“{armed.note}”</p>
 				{/if}
 
+				{#if !armed.unattended && armed.namesTheTarget && view.phase !== 'writing'}
+					<p class="standing-question">
+						The frame stands still for this question until somebody answers it, at the frame or from
+						here.
+						<button class="bypass" type="button" onclick={openBypass}>
+							Answer Yes from here, with nobody at the frame…
+						</button>
+					</p>
+				{/if}
+
 				{#if !armed.namesTheTarget}
 					<p class="caution">
 						This value names a different image from the one this Fleet Manager pins, so the frame
@@ -361,16 +376,18 @@
 	onconfirm={() => void authorise(false)}
 	oncancel={() => (askHousehold = false)}
 >
-	This frame will ask somebody standing at it to agree on its own screen, and will not write
-	anything until they do. The authorisation stays armed until then, and is spent the instant the
-	write starts — it authorises one write, on this frame, and nothing afterwards.
+	This frame stops and shows a question on its own screen: what microphone it found, what firmware
+	runs on it, what it wants to write, and two buttons, Yes and Shut down. The question stays there
+	until somebody answers it, and the frame shows no photos until then. You can also answer it from
+	here, or withdraw it. The authorisation is spent the instant the write starts. It covers one
+	write, on this frame, and nothing afterwards.
 </ConfirmDialog>
 
 <ConfirmDialog
 	bind:open={askUnattended}
 	title="Write firmware with nobody at this frame?"
-	confirmLabel="I accept this — authorise it"
-	cancelLabel="No, ask the household"
+	confirmLabel="I accept this, write it"
+	cancelLabel={armed ? 'No, leave the question at the frame' : 'No, ask the household'}
 	tone="danger"
 	wide
 	{busy}
@@ -584,6 +601,17 @@
 		font-size: var(--text-sm);
 		color: var(--text-2);
 		font-style: italic;
+	}
+
+	.standing-question {
+		display: flex;
+		align-items: baseline;
+		gap: var(--space-2) var(--space-4);
+		flex-wrap: wrap;
+		margin: 0;
+		font-size: var(--text-sm);
+		color: var(--text-2);
+		line-height: var(--leading-normal);
 	}
 
 	.caution {

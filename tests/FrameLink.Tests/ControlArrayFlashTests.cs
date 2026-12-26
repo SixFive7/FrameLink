@@ -98,6 +98,15 @@ public sealed class ControlArrayFlashTests
         Assert.Equal(4, ArrayFlashPin.UnattendedWarning.Count);
     }
 
+    [Fact]
+    public void The_steps_this_server_asks_a_frame_to_look_at_again_are_the_frame_s_own()
+    {
+        // Named on both sides because this server does not reference the agent. A name that drifted
+        // would be a retry for a step no frame has, and the frame would stand still for good.
+        Assert.Equal(ArrayFlashChain.StepsToRetry(granted: true), ArrayFlashPin.StepsToRetryOnGrant);
+        Assert.Equal(ArrayFlashChain.StepsToRetry(granted: false), ArrayFlashPin.StepsToRetryOnWithdrawal);
+    }
+
     // -------------------------------------------------------------------------------------------
     // Composition: what the operator never types
     // -------------------------------------------------------------------------------------------
@@ -417,6 +426,116 @@ public sealed class ControlArrayFlashTests
         Assert.Null(view.Authorisation);
         Assert.Equal(ArrayFlashPhases.NotAuthorised, view.Phase);
         Assert.Null(await server.EffectiveAsync(deviceId, ArrayFirmwareFlash.AuthorisationKey));
+    }
+
+    [Fact]
+    public async Task Withdrawing_tells_the_frame_to_look_at_its_firmware_steps_again()
+    {
+        // A frame that has stopped for its question does not look at that step again until somebody
+        // resets it. With the setting gone and no retry it stood there for a question nobody was
+        // asking any more.
+        await using var server = await ControlServer.StartAsync(Password);
+        using var key = DeviceIdentity.CreateKeyPair();
+        var deviceId = await server.EnrolAsync(key, Password);
+
+        (await server.Client.PostAsJsonAsync(
+            $"/api/devices/{deviceId}/array-flash",
+            new ArrayFlashRequest(),
+            ControlJson.Default.ArrayFlashRequest,
+            Token)).EnsureSuccessStatusCode();
+
+        await using var agent = await server.ConnectAgentAsync(key);
+
+        (await server.Client.DeleteAsync($"/api/devices/{deviceId}/array-flash", Token)).EnsureSuccessStatusCode();
+
+        var (steps, armedAtTheFirst) = await RetriesAsync(agent, ArrayFlashPin.StepsToRetryOnWithdrawal.Count);
+
+        Assert.Equal(ArrayFlashPin.StepsToRetryOnWithdrawal, steps);
+        Assert.False(armedAtTheFirst, "the retry arrived before the setting it is about had gone");
+    }
+
+    [Fact]
+    public async Task Authorising_tells_the_frame_to_look_at_its_firmware_steps_again()
+    {
+        // The same in the other direction: a frame that had stopped over a write that went wrong
+        // would never get as far as asking about the next one.
+        await using var server = await ControlServer.StartAsync(Password);
+        using var key = DeviceIdentity.CreateKeyPair();
+        var deviceId = await server.EnrolAsync(key, Password);
+
+        await using var agent = await server.ConnectAgentAsync(key);
+
+        (await server.Client.PostAsJsonAsync(
+            $"/api/devices/{deviceId}/array-flash",
+            new ArrayFlashRequest(),
+            ControlJson.Default.ArrayFlashRequest,
+            Token)).EnsureSuccessStatusCode();
+
+        var (steps, armedAtTheFirst) = await RetriesAsync(agent, ArrayFlashPin.StepsToRetryOnGrant.Count);
+
+        Assert.Equal(ArrayFlashPin.StepsToRetryOnGrant, steps);
+        Assert.True(armedAtTheFirst, "the retry arrived before the setting it is about");
+    }
+
+    [Fact]
+    public async Task Withdrawing_from_a_frame_that_is_not_connected_is_not_an_error()
+    {
+        // The frame is sent its settings when it connects, and works the same steps out from those.
+        await using var server = await ControlServer.StartAsync(Password);
+        using var key = DeviceIdentity.CreateKeyPair();
+        var deviceId = await server.EnrolAsync(key, Password);
+
+        (await server.Client.PostAsJsonAsync(
+            $"/api/devices/{deviceId}/array-flash",
+            new ArrayFlashRequest(),
+            ControlJson.Default.ArrayFlashRequest,
+            Token)).EnsureSuccessStatusCode();
+
+        var response = await server.Client.DeleteAsync($"/api/devices/{deviceId}/array-flash", Token);
+
+        response.EnsureSuccessStatusCode();
+        Assert.Null((await response.ReadAsync(ControlJson.Default.ArrayFlashStatusResponse)).Authorisation);
+    }
+
+    /// <summary>
+    /// The next <paramref name="count"/> retries a frame is sent, and whether it held an
+    /// authorisation when the first of them arrived.
+    /// </summary>
+    private static async Task<(IReadOnlyList<string?> Steps, bool ArmedAtTheFirst)> RetriesAsync(
+        TestAgent agent,
+        int count)
+    {
+        var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(20);
+        var steps = new List<string?>();
+        var armed = false;
+        var armedAtTheFirst = false;
+
+        while (steps.Count < count && DateTimeOffset.UtcNow < deadline)
+        {
+            if (await agent.ReceiveAsync(TimeSpan.FromMilliseconds(200)) is not { } envelope)
+            {
+                continue;
+            }
+
+            switch (envelope.Kind)
+            {
+                case ControlWire.KindPing:
+                    await agent.PongAsync(envelope.PayloadAs(ProtocolJson.Default.AgentPing)?.Sequence ?? 0);
+                    break;
+
+                case ControlWire.KindSettings:
+                    armed = envelope.PayloadAs(ProtocolJson.Default.SettingsPush)?.Values
+                        .ContainsKey(ArrayFirmwareFlash.AuthorisationKey) == true;
+                    break;
+
+                case ControlWire.KindRetry:
+                    armedAtTheFirst |= steps.Count == 0 && armed;
+                    steps.Add(envelope.PayloadAs(ProtocolJson.Default.RetryRequest)?.Resource);
+                    break;
+            }
+        }
+
+        return (steps, armedAtTheFirst);
     }
 
     [Fact]

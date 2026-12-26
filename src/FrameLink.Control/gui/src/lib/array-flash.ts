@@ -92,6 +92,8 @@ export function describeRefusal(refusal: string): string {
 			return 'Nobody at the frame has agreed yet';
 		case 'ArrayNotRecognised':
 			return 'The unit on the bus is not one this build knows';
+		case 'AnotherStepFirst':
+			return 'The frame has stopped on another step first';
 		default:
 			return refusal;
 	}

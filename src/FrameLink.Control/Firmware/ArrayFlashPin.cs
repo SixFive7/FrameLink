@@ -76,6 +76,31 @@ public static class ArrayFlashPin
     /// <summary>The word every composed ticket opens with, so the trail says where it came from.</summary>
     public const string Issuer = "fleet-manager";
 
+    /// <summary>The steps on the frame that are looked at afresh when a write is authorised.</summary>
+    /// <remarks>
+    /// The agent's own names (<c>ArrayFlashChain.StepsToRetry</c>), spelled here because this server
+    /// does not reference the agent. A test holds the two together, as it does for the key and the
+    /// warnings above.
+    /// </remarks>
+    public static IReadOnlyList<string> StepsToRetryOnGrant { get; } =
+    [
+        "firmware.xvf3800.authorised",
+        "firmware.xvf3800.consent",
+        "firmware.xvf3800.written",
+        "firmware.xvf3800.verified",
+    ];
+
+    /// <summary>The same, for an authorisation that is taken back.</summary>
+    /// <remarks>
+    /// Without <c>firmware.xvf3800.verified</c>, which is about a write that has already happened.
+    /// </remarks>
+    public static IReadOnlyList<string> StepsToRetryOnWithdrawal { get; } =
+    [
+        "firmware.xvf3800.authorised",
+        "firmware.xvf3800.consent",
+        "firmware.xvf3800.written",
+    ];
+
     /// <summary>Longest operator note a composed ticket will carry.</summary>
     public const int NoteLimit = 200;
 }

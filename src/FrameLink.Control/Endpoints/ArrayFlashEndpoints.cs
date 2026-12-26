@@ -35,10 +35,19 @@ namespace FrameLink.Control.Endpoints;
 /// is online so the console can say when the push actually left.
 /// </para>
 /// <para>
+/// <b>Both directions send the frame a retry of the firmware steps as well.</b> Those steps are
+/// gates: a frame that has stopped for its question does not look at it again until the step is
+/// reset. Without the retry, taking an authorisation back left the frame standing still for a
+/// question nobody was asking any more, and a new authorisation after a failed write never got as
+/// far as its own question. A frame that is offline misses the retry and works the same thing out
+/// from the settings it is sent when it connects, so an unsent retry is not an error here.
+/// </para>
+/// <para>
 /// <b>Withdrawing is deleting the override, and it is honest about what it cannot undo.</b> Once
 /// the frame has spent the authorisation the write is either happening or over, and removing a
 /// settings row reaches none of it. What withdrawal is for is the window between arming and the
-/// frame acting — which on a frame waiting for its household to agree can be hours.
+/// frame acting — which on a frame waiting for its household to agree has no end at all, because
+/// the question stands until somebody answers it.
 /// </para>
 /// </remarks>
 public static class ArrayFlashEndpoints
@@ -97,6 +106,7 @@ public static class ArrayFlashEndpoints
         IFleetTelemetryStore telemetry,
         AgentConnectionRegistry registry,
         SettingsPublisher publisher,
+        RetryPublisher retries,
         TimeProvider clock,
         ILoggerFactory loggers,
         CancellationToken cancellationToken)
@@ -163,6 +173,8 @@ public static class ArrayFlashEndpoints
             authorisation);
 
         await publisher.PushAsync(deviceId, cancellationToken).ConfigureAwait(false);
+        await RetryStepsAsync(deviceId, ArrayFlashPin.StepsToRetryOnGrant, retries, clock, cancellationToken)
+            .ConfigureAwait(false);
 
         var record = await devices.FindAsync(deviceId, cancellationToken).ConfigureAwait(false) ?? device;
 
@@ -178,6 +190,8 @@ public static class ArrayFlashEndpoints
         IFleetTelemetryStore telemetry,
         AgentConnectionRegistry registry,
         SettingsPublisher publisher,
+        RetryPublisher retries,
+        TimeProvider clock,
         ILoggerFactory loggers,
         CancellationToken cancellationToken)
     {
@@ -197,11 +211,39 @@ public static class ArrayFlashEndpoints
         {
             loggers.CreateLogger(LogCategory).ArrayFlashWithdrawn(deviceId);
             await publisher.PushAsync(deviceId, cancellationToken).ConfigureAwait(false);
+            await RetryStepsAsync(deviceId, ArrayFlashPin.StepsToRetryOnWithdrawal, retries, clock, cancellationToken)
+                .ConfigureAwait(false);
         }
 
         return Results.Json(
             await ViewAsync(device, settings, telemetry, registry, cancellationToken).ConfigureAwait(false),
             ControlJson.Default.ArrayFlashStatusResponse);
+    }
+
+    /// <summary>Resets the firmware steps on the frame, after the settings it will find there.</summary>
+    /// <remarks>
+    /// One retry per step and never the device-wide one, which would also reset whatever else this
+    /// frame has given up on. After the push and in this order, because a step that is looked at
+    /// again before the setting has arrived gives up again over the old one.
+    /// </remarks>
+    private static async Task RetryStepsAsync(
+        string deviceId,
+        IReadOnlyList<string> steps,
+        RetryPublisher retries,
+        TimeProvider clock,
+        CancellationToken cancellationToken)
+    {
+        foreach (var step in steps)
+        {
+            var outcome = await retries
+                .RetryAsync(deviceId, step, clock.GetUtcNow(), cancellationToken)
+                .ConfigureAwait(false);
+
+            if (outcome is not RetryOutcome.Sent)
+            {
+                return;
+            }
+        }
     }
 
     private static async Task<ArrayFlashStatusResponse> ViewAsync(
