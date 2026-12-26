@@ -215,9 +215,11 @@ specifically so this list is assertable.
    `control-lan-url`. **Nothing else.** `ImageSeed` has exactly two fields, both URLs, and refuses
    user-info, query strings, fragments and control characters — so "helpfully pre-seed the identity"
    cannot be done by adding a line, it needs the record widened, which is a review a person performs.
-2. The `fl-agent` binary at `/usr/local/bin/fl-agent`, mode `0100755`, uid 0, gid 0.
-3. `fl-agent.service` at `/etc/systemd/system/`, mode `0100644`, uid 0, gid 0 — written from the
-   agent's own embedded copy of the unit.
+2. The `fl-starter` binary at `/usr/local/bin/fl-starter`, mode `0100755`, uid 0, gid 0. It fetches
+   the agent from the Fleet Manager on the first start (decision 99, 26 December 2026; until then
+   the agent itself was on the card).
+3. `fl-starter.service` at `/etc/systemd/system/`, mode `0100644`, uid 0, gid 0, from the starter's
+   own unit file. The agent writes its own unit when it is installed.
 4. The `multi-user.target.wants` symlink that *is* `systemctl enable`.
 
 Then `e2fsck -fn` as the gate, and the artifact is not offered unless it exits 0.
@@ -232,8 +234,8 @@ Then `e2fsck -fn` as the gate, and the artifact is not offered unless it exits 0
   that would work and says it needs a card and a boot to prove.
 - **Any secret at all**, by the shape of the type rather than by anybody remembering.
 
-**The consequence, stated plainly:** a generated image contains an agent and an address. Everything
-that makes a frame *useful* arrives over the network afterwards.
+**The consequence, stated plainly:** a generated image contains a starter and an address. Everything
+that makes a frame *useful* arrives over the network afterwards, the agent included.
 
 ---
 
@@ -333,8 +335,8 @@ present and where it can come from.
 
 | # | What is needed | Can it be offline today? | If not, what would make it |
 | ---: | --- | --- | --- |
-| 1 | A lit, correctly rotated panel | **Yes** — positions 2–3 need no network | — |
-| 2 | The agent binary and its unit | **Yes** — baked into the generated image | — |
+| 1 | A lit, correctly rotated panel | **Yes, once the agent is on the card** (row 2) — its first two entries after the version need no network | — |
+| 2 | The agent binary and its unit | **Yes on a LAN** — the starter on the card fetches it from the Fleet Manager on the first start (decision 99) | — |
 | 3 | A reachable Fleet Manager for adoption and settings | **Yes on a LAN.** But the container fetches `livekit-server` from GitHub at start | Vendor `livekit-server` into the container image (Apache-2.0, no obstacle) |
 | 4 | `labwc` + `chromium` + the portal / GStreamer / PipeWire stack | **No** — 122–332 MB of apt | A LAN apt mirror, or a fat generated image |
 | 5 | `immich-kiosk` | **No** — GitHub | Fleet-Manager mirror, or embed (AGPL policy reversal) |
@@ -351,8 +353,8 @@ offline-capable frame*. What produces one is a LAN-side source of packages and p
 **The minimum set, as one sentence:** a frame reaches a useful state with no internet if and only if
 it can reach, on its LAN, (a) a Fleet Manager whose container already carries `livekit-server`,
 (b) an apt mirror or a base image with the fourteen packages already installed, (c) an Immich server
-with photographs, and (d) a source for `immich-kiosk` and `xvf_host` — with the DFU images and the
-agent itself already inside the binary and the image respectively.
+with photographs, and (d) a source for `immich-kiosk` and `xvf_host` — with the DFU images
+already inside the agent, which comes from (a).
 
 ---
 
