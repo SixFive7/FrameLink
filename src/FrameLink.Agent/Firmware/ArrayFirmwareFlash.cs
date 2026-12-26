@@ -1092,6 +1092,15 @@ public sealed class ArrayFirmwareFlash
                 (_services.Window.GoingDown ?? "This frame is about to restart") + "; the firmware write is waiting.");
         }
 
+        // The last look at what a write waits for. The one that let it come this far was taken before the
+        // images were read back and the unit was asked what it runs, which takes seconds, and a call can
+        // begin in them (decision 107). Nothing is spent yet, so the write simply comes back later.
+        if (Deferral() is { } deferred)
+        {
+            _services.Approval.StepAside();
+            return Quiet(deferred.Kind, deferred.Why);
+        }
+
         // Spent first, durably, and only then is anything started. Everything after this line may
         // die at any instant; nothing after this line may authorise a write this method did not
         // perform. The whole authorisation string goes in, which is what makes the operator's

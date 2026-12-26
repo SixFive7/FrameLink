@@ -698,6 +698,33 @@ public sealed class AgentArrayFlashTests
     }
 
     [Fact]
+    public async Task A_call_that_begins_while_the_unit_is_being_read_holds_the_write_back_as_well()
+    {
+        using var fixture = new FlashFixture();
+        await fixture.ReadyToFlashAsync();
+        fixture.Authorise();
+        var flash = fixture.Flash();
+
+        // The first program that runs is the one that reads the unit, which is past the look at what the
+        // write has to wait for.
+        fixture.Processes.Before = _ => fixture.CallActive = true;
+
+        var action = await fixture.Written(flash).ActAsync(TestContext.Current.CancellationToken);
+
+        Assert.True(action.Waited, "a call was answered with a restart");
+        Assert.DoesNotContain(
+            fixture.Processes.Commands,
+            line => line.StartsWith(ArrayFirmwareFlash.DfuUtil, StringComparison.Ordinal));
+        Assert.Null(fixture.Consumed);
+        Assert.Null(fixture.Window().Reason);
+
+        // The yes still stands, and the write follows when the call is over.
+        fixture.Processes.Before = null;
+        fixture.CallActive = false;
+        Assert.True((await flash.TickAsync(TestContext.Current.CancellationToken)).Flashed);
+    }
+
+    [Fact]
     public async Task A_pending_agent_restart_defers_the_write_rather_than_racing_it()
     {
         // The other half of the update stand-down, from this side: an agent that has already swapped
