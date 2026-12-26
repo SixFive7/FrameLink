@@ -211,7 +211,7 @@ public sealed class BrowserStage
         // The mirror is the browser stage. Every publish that repaints the console also reaches
         // the page, so the two surfaces cannot disagree about what the frame is doing.
         _subscription = services.Hub.Subscribe(status =>
-            _ = services.Channel.PublishAsync(Compose(status, services.Clock.UtcNow), CancellationToken.None));
+            services.Channel.PublishAsync(Compose(status, services.Clock.UtcNow), CancellationToken.None));
     }
 
     /// <summary>Where the stage currently stands.</summary>

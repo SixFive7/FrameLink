@@ -201,14 +201,16 @@ public sealed class AgentCountdownTests
         await harness.ConvergeAsync();
         resource.Drift();
 
+        // Read off the hub at every step the countdown waits, rather than from a subscriber: a
+        // subscriber is given the newest state and not every one, and this clock does not wait.
         var frames = new List<string>();
-        using var subscription = harness.Hub.Subscribe(status =>
+        harness.Clock.OnDelay = clock =>
         {
-            if (status.Reconcile.Countdown is not null)
+            if (harness.Hub.Current is { Reconcile.Countdown: not null } status)
             {
-                frames.Add(StageRenderer.Render(status, harness.Clock.UtcNow, 0, 160, 30, colour: false));
+                frames.Add(StageRenderer.Render(status, clock.UtcNow, 0, 160, 30, colour: false));
             }
-        });
+        };
 
         await harness.PassAsync();
 
@@ -278,20 +280,13 @@ public sealed class AgentCountdownScopeTests
             new ReconcileOptions { Countdown = CountdownDuration.Default },
             resources);
 
-        var countdowns = 0;
-        using var subscription = harness.Hub.Subscribe(status =>
-        {
-            if (status.Reconcile.Countdown is not null)
-            {
-                countdowns++;
-            }
-        });
-
         var outcome = await harness.ConvergeAsync();
 
+        // A countdown puts itself on the screen and then waits, so a frame that never waited never
+        // showed one.
         Assert.Equal(PassResult.Converged, outcome.Result);
-        Assert.Equal(0, countdowns);
         Assert.Empty(harness.Clock.Delays);
+        Assert.Null(harness.Hub.Current.Reconcile.Countdown);
         Assert.Equal(3, harness.Boundary.Crossings.Count);
     }
 
@@ -518,13 +513,13 @@ public sealed class AgentProvisioningPaceTests
             resources);
 
         var countdowns = 0;
-        using var subscription = harness.Hub.Subscribe(status =>
+        harness.Clock.OnDelay = _ =>
         {
-            if (status.Reconcile.Countdown is not null)
+            if (harness.Hub.Current.Reconcile.Countdown is not null)
             {
                 countdowns++;
             }
-        });
+        };
 
         var outcome = await harness.ConvergeAsync();
 

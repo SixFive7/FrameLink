@@ -258,6 +258,48 @@ public sealed class AgentMemory
         return DeviceStateLadder.Remembered;
     }
 
+    /// <summary>
+    /// How long letting go of <see cref="Follow"/> waits for the last answer to reach the card.
+    /// </summary>
+    /// <remarks>
+    /// Together with <see cref="Stage.ConsoleStage.CloseWait"/> it has to fit inside the unit's
+    /// <c>TimeoutStopSec</c>, or systemd would end the agent in the middle of the write this waits
+    /// for.
+    /// </remarks>
+    public static readonly TimeSpan FollowSettle = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// Keeps the Fleet Manager's last authoritative answer on disk for as long as the returned
+    /// handle lives (§2.6).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The hub gives a subscriber the newest state and skips what was overtaken. That loses nothing
+    /// here: <see cref="AgentStatus.LastAuthoritative"/> stays in the status through every silence,
+    /// so the newest state always carries the newest answer, and the newest answer is the only one
+    /// the next start of the agent may go by. An answer that was replaced before it was written down
+    /// is an answer that no longer holds.
+    /// </para>
+    /// <para>
+    /// Disposing the handle waits for a write that is still owed, because the answer a frame was
+    /// given just before it restarts is the one the restart will read.
+    /// </para>
+    /// </remarks>
+    public IDisposable Follow(AgentStatusHub hub)
+    {
+        ArgumentNullException.ThrowIfNull(hub);
+
+        return hub.Subscribe(
+            status =>
+            {
+                if (status.LastAuthoritative is { } answered)
+                {
+                    RememberAnswer(answered);
+                }
+            },
+            FollowSettle);
+    }
+
     /// <summary>Records what the Fleet Manager authoritatively answered (§2.6).</summary>
     /// <remarks>
     /// Ignores <see cref="DeviceStateLadder.RememberedCause"/> — that condition is this file being

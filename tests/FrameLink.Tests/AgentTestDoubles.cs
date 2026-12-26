@@ -21,11 +21,30 @@ namespace FrameLink.Tests;
 /// </remarks>
 internal sealed class RecordingLog : IAgentLog
 {
-    public List<string> Lines { get; } = [];
+    private readonly Lock _gate = new();
+    private readonly List<string> _lines = [];
+
+    /// <summary>Everything logged so far, copied, because the screen logs from a thread of its own.</summary>
+    public IReadOnlyList<string> Lines
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return [.. _lines];
+            }
+        }
+    }
 
     public string Transcript => string.Join('\n', Lines);
 
-    public void Write(AgentLogLevel level, string message) => Lines.Add($"{level}: {message}");
+    public void Write(AgentLogLevel level, string message)
+    {
+        lock (_gate)
+        {
+            _lines.Add($"{level}: {message}");
+        }
+    }
 }
 
 /// <summary>Records every mode application so "root-only" is an assertable outcome.</summary>
@@ -342,6 +361,10 @@ internal static class AgentServerScript
 /// <summary>A terminal that keeps every frame it was asked to paint.</summary>
 internal sealed class MemoryTerminal : ITerminal
 {
+    private readonly Lock _gate = new();
+    private readonly List<string> _frames = [];
+    private readonly SemaphoreSlim _written = new(0);
+
     public MemoryTerminal(int columns = 80, int rows = 24, bool colour = false)
     {
         Columns = columns;
@@ -357,11 +380,46 @@ internal sealed class MemoryTerminal : ITerminal
 
     public bool SupportsColour { get; }
 
-    public List<string> Frames { get; } = [];
+    /// <summary>Every frame so far, copied, because the screen paints from a thread of its own.</summary>
+    public IReadOnlyList<string> Frames
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return [.. _frames];
+            }
+        }
+    }
 
     public bool IsDisposed { get; private set; }
 
-    public void Write(string text) => Frames.Add(text);
+    public void Write(string text)
+    {
+        lock (_gate)
+        {
+            _frames.Add(text);
+        }
+
+        _written.Release();
+    }
+
+    /// <summary>Waits until a frame that <paramref name="matches"/> has been painted.</summary>
+    /// <remarks>Woken by the paint itself. The time limit is there to end a test that has failed.</remarks>
+    public async Task<string> WaitForFrameAsync(Func<string, bool> matches, CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            if (Frames.FirstOrDefault(matches) is { } frame)
+            {
+                return frame;
+            }
+
+            Assert.True(
+                await _written.WaitAsync(TimeSpan.FromSeconds(60), cancellationToken),
+                "the frame that was waited for was never painted");
+        }
+    }
 
     public void Dispose() => IsDisposed = true;
 }

@@ -161,19 +161,14 @@ public sealed class AgentHost
             // must be able to name who to ask before, and whether or not, it ever reaches a Fleet
             // Manager again (decision 71).
             Contact = memory.Contact,
-        });
+        }, _log);
 
         // The hub is the one place LastAuthoritative is decided, by either of the two paths that
         // set it, so mirroring it here catches a mid-session change of mind as well as a fresh
         // handshake — §2.6's "an authoritative answer always wins", including the answer that says
-        // this frame is no longer adopted.
-        using var remembering = hub.Subscribe(status =>
-        {
-            if (status.LastAuthoritative is { } answered)
-            {
-                memory.RememberAnswer(answered);
-            }
-        });
+        // this frame is no longer adopted. Declared before the loops exist, so it is let go after
+        // they have ended, and letting it go waits for the last answer to be on the card.
+        using var remembering = memory.Follow(hub);
 
         var systemFiles = HostSystemFiles.Instance;
         var display = new SysfsDisplayProbe(systemFiles);

@@ -154,6 +154,10 @@ public sealed class AgentMemoryTests
 
         await AnswerAsync(after, AgentServerScript.Pending());
 
+        // The answer is written down beside the link rather than on its thread, and letting the
+        // process go is what waits for it.
+        after.Dispose();
+
         Assert.False(after.Hub.Current.ProductRuns);
         Assert.Equal(HandshakeStatus.Pending, after.Memory.Read().Verdict);
     }
@@ -427,6 +431,7 @@ public sealed class AgentMemoryTests
         using var after = Process(files);
         after.Hub.Publish(status => status with { Attempt = 1 });
         await OutageAsync(after);
+        after.Dispose();
 
         var reloaded = new AgentMemory(files.Store, new RecordingLog(), new ManualClock()).Read();
 
@@ -594,13 +599,7 @@ internal sealed class FrameProcess : IDisposable
             Contact = Memory.Contact,
         });
 
-        _remembering = Hub.Subscribe(status =>
-        {
-            if (status.LastAuthoritative is { } answered)
-            {
-                Memory.RememberAnswer(answered);
-            }
-        });
+        _remembering = Memory.Follow(Hub);
     }
 
     public IStateStore Store { get; }

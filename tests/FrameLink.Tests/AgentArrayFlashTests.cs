@@ -1266,18 +1266,16 @@ public sealed class AgentArrayFlashTests
         await fixture.ReadyToFlashAsync();
         fixture.Authorise(approved: false);
 
-        var publishes = 0;
-        using var subscription = fixture.Hub.Subscribe(_ => publishes++);
-
         var flash = fixture.Flash(reuseWindow: true);
+        var before = fixture.Hub.Published;
         await flash.TickAsync(TestContext.Current.CancellationToken);
 
-        Assert.Equal(1, publishes);
+        Assert.Equal(before + 1, fixture.Hub.Published);
 
         await flash.TickAsync(TestContext.Current.CancellationToken);
         await flash.TickAsync(TestContext.Current.CancellationToken);
 
-        Assert.Equal(1, publishes);
+        Assert.Equal(before + 1, fixture.Hub.Published);
     }
 
     [Fact]

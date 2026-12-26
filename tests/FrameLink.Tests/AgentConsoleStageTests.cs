@@ -297,19 +297,22 @@ public sealed class AgentConsoleStageTests
     }
 
     [Fact]
-    public void The_stage_paints_on_every_tick_and_again_whenever_the_status_changes()
+    public async Task The_stage_paints_when_it_is_asked_and_again_whenever_the_status_changes()
     {
         var terminal = new MemoryTerminal();
         var hub = new AgentStatusHub(AgentStatusFactory.Starting());
         var clock = new ManualClock();
         using var stage = new ConsoleStage(terminal, hub, clock) { TickInterval = TimeSpan.FromMilliseconds(10) };
 
-        stage.Paint();
-        var afterFirstPaint = terminal.Frames.Count;
+        await stage.PaintAsync();
+        Assert.Equal(1, stage.PaintedFrames);
+
+        // Nothing but the publish asks for this one: the animation loop is not running.
         hub.Publish(status => status with { Attempt = 4 });
 
-        Assert.Equal(afterFirstPaint + 1, terminal.Frames.Count);
-        Assert.Contains("Attempt 4", AnsiText.Strip(terminal.Frames[^1]), StringComparison.Ordinal);
+        await terminal.WaitForFrameAsync(
+            frame => AnsiText.Strip(frame).Contains("Attempt 4", StringComparison.Ordinal),
+            TestContext.Current.CancellationToken);
     }
 
     [Fact]
@@ -452,7 +455,7 @@ public sealed class AgentConsoleFailureTests
     }
 
     [Fact]
-    public void The_condition_is_journalled_once_rather_than_once_per_frame()
+    public async Task The_condition_is_journalled_once_rather_than_once_per_frame()
     {
         // At a 120 ms tick a per-frame version of this line is eight journal entries a second,
         // forever, on a fleet of frames that are all in this state until the overlay lands. Both
@@ -469,7 +472,7 @@ public sealed class AgentConsoleFailureTests
 
         for (var frame = 0; frame < 40; frame++)
         {
-            stage.Paint();
+            await stage.PaintAsync();
             hub.Publish(status => status with { Attempt = frame });
         }
 
@@ -477,7 +480,7 @@ public sealed class AgentConsoleFailureTests
     }
 
     [Fact]
-    public void A_failed_write_demotes_the_stage_and_says_so_where_the_no_display_warning_goes()
+    public async Task A_failed_write_demotes_the_stage_and_says_so_where_the_no_display_warning_goes()
     {
         // The same two surfaces the no-display warning uses: the journal, and ConsoleVisibility on
         // the hub — which is what reaches the Fleet Manager. On a frame whose own screen is the
@@ -494,7 +497,7 @@ public sealed class AgentConsoleFailureTests
         Assert.True(stage.CanWrite);
         Assert.True(hub.Current.ConsoleVisibility!.Value.Visible);
 
-        stage.Paint();
+        await stage.PaintAsync();
 
         Assert.False(stage.CanWrite);
         Assert.False(stage.Visibility.Visible);
@@ -505,20 +508,21 @@ public sealed class AgentConsoleFailureTests
     }
 
     [Fact]
-    public void A_console_that_has_already_refused_is_not_written_to_again()
+    public async Task A_burst_of_changes_is_not_a_burst_of_attempts_at_a_console_that_refused()
     {
         var terminal = new FailingTerminal { FailWrites = true };
         var hub = new AgentStatusHub(AgentStatusFactory.Starting());
         var stage = new ConsoleStage(terminal, hub, new ManualClock(), StaticDisplayProbe.Visible, new RecordingLog());
 
-        stage.Paint();
-        stage.Paint();
-        stage.Paint();
+        await stage.PaintAsync();
+        await stage.PaintAsync();
+        await stage.PaintAsync();
         hub.Publish(status => status with { Attempt = 7 });
         stage.Dispose();
 
-        // One attempt, and nothing since — including the cursor-restoring write dispose would
-        // otherwise make.
+        // One attempt, and nothing since, including the cursor-restoring write dispose would
+        // otherwise make. When it is tried again is the animation loop's decision, and nobody runs
+        // it here.
         Assert.Equal(1, terminal.WriteAttempts);
         Assert.Equal(0, stage.PaintedFrames);
         Assert.Null(stage.LastFrame);
@@ -572,6 +576,172 @@ public sealed class AgentConsoleFailureTests
         Assert.Equal(ExitCodes.Success, exit);
         Assert.True(device.DisposeAttempted);
         Assert.Single(log.Lines, line => line.Contains("no longer write to the console", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_console_that_refused_is_tried_again_and_shows_what_was_said_meanwhile()
+    {
+        // The second fault. One write that failed used to be the last write of the process, so the
+        // message a frame puts up when it needs somebody never reached the panel.
+        var terminal = new FailingTerminal { FailFirst = 3 };
+        var log = new RecordingLog();
+        var hub = new AgentStatusHub(AgentStatusFactory.Starting());
+        var clock = new ManualClock();
+        using var stop = new CancellationTokenSource();
+        using var stage = new ConsoleStage(terminal, hub, clock, StaticDisplayProbe.Visible, log);
+
+        clock.OnDelay = _ =>
+        {
+            if (stage.PaintedFrames > 0)
+            {
+                stop.Cancel();
+                return;
+            }
+
+            Assert.False(hub.Current.ConsoleVisibility!.Value.Visible);
+            hub.Publish(status => status with { Attempt = 42 });
+        };
+
+        await stage.RunAsync(stop.Token);
+
+        Assert.Contains("Attempt 42", AnsiText.Strip(stage.LastFrame!), StringComparison.Ordinal);
+        Assert.True(stage.CanWrite);
+        Assert.True(hub.Current.ConsoleVisibility!.Value.Visible);
+
+        // One wait after each refusal, and the animation's own once it is taking frames again. The
+        // changes published in between are not attempts, or the waits would have grown faster.
+        Assert.Equal(
+            [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(4), stage.TickInterval],
+            clock.Delays);
+
+        Assert.Single(log.Lines, line => line.Contains("no longer write to the console", StringComparison.Ordinal));
+        Assert.Single(log.Lines, line => line.Contains("takes output again", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_console_that_never_comes_back_costs_one_attempt_in_half_a_minute_and_not_the_loop()
+    {
+        // The host reads a loop that returns while the agent runs as a loop that died, and restarts
+        // the frame for it. So the loop may not return on account of the console, however long the
+        // console stays away.
+        var terminal = new FailingTerminal { FailWrites = true };
+        var clock = new ManualClock();
+        using var stop = new CancellationTokenSource();
+        using var stage = new ConsoleStage(
+            terminal,
+            new AgentStatusHub(AgentStatusFactory.Starting()),
+            clock,
+            StaticDisplayProbe.Visible,
+            new RecordingLog());
+
+        clock.OnDelay = _ =>
+        {
+            if (clock.Delays.Count == 8)
+            {
+                stop.Cancel();
+            }
+        };
+
+        await stage.RunAsync(stop.Token);
+
+        Assert.Equal([1, 2, 4, 8, 16, 30, 30, 30], clock.Delays.Select(delay => delay.TotalSeconds));
+        Assert.Equal(8, terminal.WriteAttempts);
+    }
+
+    [Fact]
+    public async Task A_console_that_keeps_changing_its_mind_does_not_start_again_at_the_shortest_wait()
+    {
+        // Every second write fails. Forgetting the refusals at the first frame that was taken would
+        // put two lines in the journal every second for as long as this lasted.
+        var terminal = new FlickeringTerminal();
+        var clock = new ManualClock();
+        using var stop = new CancellationTokenSource();
+        using var stage = new ConsoleStage(
+            terminal,
+            new AgentStatusHub(AgentStatusFactory.Starting()),
+            clock,
+            StaticDisplayProbe.Visible,
+            new RecordingLog());
+
+        clock.OnDelay = _ =>
+        {
+            if (clock.Delays.Count(delay => delay > stage.TickInterval) == 7)
+            {
+                stop.Cancel();
+            }
+        };
+
+        await stage.RunAsync(stop.Token);
+
+        // How many frames fall between two waits depends on how the news of each change comes round,
+        // so what is asserted is that the waits only ever grow and the shortest is taken once.
+        var waits = clock.Delays.Where(delay => delay > stage.TickInterval).ToList();
+
+        Assert.Equal(waits.Order(), waits);
+        Assert.Single(waits, wait => wait == TimeSpan.FromSeconds(1));
+        Assert.Equal(TimeSpan.FromSeconds(30), waits[^1]);
+    }
+
+    [Fact]
+    public async Task A_fault_that_is_not_the_consoles_ends_the_loop_and_not_the_process()
+    {
+        // On a thread of its own an exception has nothing above it but the runtime. It has to come
+        // out of the loop, because that is where the host looks and where the frame's own report of
+        // a loop that ended begins.
+        var terminal = new BrokenTerminal();
+        using var stage = new ConsoleStage(
+            terminal,
+            new AgentStatusHub(AgentStatusFactory.Starting()),
+            new ManualClock(),
+            StaticDisplayProbe.Visible,
+            new RecordingLog());
+
+        var fault = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => stage.RunAsync(TestContext.Current.CancellationToken));
+
+        Assert.Equal(BrokenTerminal.Message, fault.Message);
+    }
+
+    [Fact]
+    public void A_tty_that_failed_is_opened_again_for_the_next_frame()
+    {
+        // A terminal that was hung up answers an error on that descriptor for ever, so the second
+        // attempt has to be made on a new one, and the old one has to be let go.
+        var gone = new ThrowingStream { FailWrites = true };
+        using var back = new MemoryStream();
+        var opened = 0;
+        using var terminal = TtyTerminal.Over(
+            gone,
+            80,
+            25,
+            reopen: () => ++opened == 1 ? throw new IOException(Eio) : back);
+
+        Assert.Throws<IOException>(() => terminal.Write("lost"));
+        Assert.True(gone.DisposeAttempted);
+        Assert.Equal(0, opened);
+
+        // The device is still not there, and that is an answer like any other.
+        Assert.Throws<IOException>(() => terminal.Write("lost as well"));
+
+        terminal.Write("seen");
+        terminal.Write(" twice");
+
+        Assert.Equal(2, opened);
+        Assert.Equal("seen twice", System.Text.Encoding.UTF8.GetString(back.ToArray()));
+    }
+
+    [Fact]
+    public void A_tty_that_was_closed_is_not_opened_again()
+    {
+        var terminal = TtyTerminal.Over(
+            new MemoryStream(),
+            80,
+            25,
+            reopen: () => throw new InvalidOperationException("a closed terminal was opened again"));
+
+        terminal.Dispose();
+
+        Assert.Throws<ObjectDisposedException>(() => terminal.Write("late"));
     }
 
     /// <summary>
@@ -641,17 +811,24 @@ public sealed class AgentConsoleFailureTests
 
         public bool FailDispose { get; init; }
 
+        /// <summary>How many writes fail before the console takes them, when not all of them do.</summary>
+        public int FailFirst { get; init; }
+
         public int WriteAttempts { get; private set; }
 
         public int DisposeCount { get; private set; }
 
+        public string? LastWritten { get; private set; }
+
         public void Write(string text)
         {
             WriteAttempts++;
-            if (FailWrites)
+            if (FailWrites || WriteAttempts <= FailFirst)
             {
                 throw new IOException(Eio);
             }
+
+            LastWritten = text;
         }
 
         public void Dispose()
@@ -661,6 +838,52 @@ public sealed class AgentConsoleFailureTests
             {
                 throw new IOException(Eio);
             }
+        }
+    }
+
+    /// <summary>A console that refuses every other write, starting with the first.</summary>
+    private sealed class FlickeringTerminal : ITerminal
+    {
+        private int _attempts;
+
+        public int Columns => 80;
+
+        public int Rows => 25;
+
+        public bool SizeIsKnown => true;
+
+        public bool SupportsColour => false;
+
+        public void Write(string text)
+        {
+            if (++_attempts % 2 == 1)
+            {
+                throw new IOException(Eio);
+            }
+        }
+
+        public void Dispose()
+        {
+        }
+    }
+
+    /// <summary>A terminal with a bug in it, which is not a console that failed.</summary>
+    private sealed class BrokenTerminal : ITerminal
+    {
+        public const string Message = "a bug, not a device";
+
+        public int Columns => 80;
+
+        public int Rows => 25;
+
+        public bool SizeIsKnown => true;
+
+        public bool SupportsColour => false;
+
+        public void Write(string text) => throw new InvalidOperationException(Message);
+
+        public void Dispose()
+        {
         }
     }
 

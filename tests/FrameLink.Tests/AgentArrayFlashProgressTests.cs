@@ -638,11 +638,11 @@ public sealed class AgentArrayFlashProgressTests
         fixture.Processes.Output.Clear();
         fixture.Processes.Output.AddRange(Transcript(fixture.Pin.Target.SizeBytes));
 
-        var thrown = 0;
+        using var thrown = new ManualResetEventSlim(false);
 
         using var subscription = fixture.Hub.Subscribe(_ =>
         {
-            Interlocked.Increment(ref thrown);
+            thrown.Set();
             throw new IOException("/dev/tty8: input/output error");
         });
 
@@ -653,7 +653,9 @@ public sealed class AgentArrayFlashProgressTests
         // not a flash failure and must never be recorded as one.
         Assert.True(outcome.Flashed);
         Assert.True(outcome.Succeeded);
-        Assert.True(Volatile.Read(ref thrown) > 0, "the reporting path should have been exercised");
+        Assert.True(
+            thrown.Wait(Patience, TestContext.Current.CancellationToken),
+            "the reporting path should have been exercised");
         Assert.Equal(fixture.Authorisation, fixture.Consumed);
         Assert.Contains(fixture.Telemetry.Events, moment => moment.Summary.StartsWith("Wrote ", StringComparison.Ordinal));
     }

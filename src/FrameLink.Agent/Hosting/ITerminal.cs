@@ -36,9 +36,10 @@ public interface ITerminal : IDisposable
     /// <remarks>
     /// May throw: a console device is allowed to stop taking bytes at any moment, and an
     /// implementation that swallowed that would be reporting a picture it did not draw. The
-    /// caller decides what to do about it — see <see cref="Stage.ConsoleStage"/>, which demotes
-    /// the terminal and keeps the agent running. What must never happen is the failure reaching
-    /// the process (§1.2.2).
+    /// caller decides what to do about it: see <see cref="Stage.ConsoleStage"/>, which reports the
+    /// refusal, keeps the agent running and tries again later. What must never happen is the
+    /// failure reaching the process (§1.2.2). A write after a failed one is a real attempt, so an
+    /// implementation whose handle does not survive a failure has to take a new one.
     /// </remarks>
     void Write(string text);
 }
@@ -127,25 +128,29 @@ public sealed partial class TtyTerminal : ITerminal
     private const int FallbackRows = 24;
     private const ulong RequestGetWindowSize = 0x5413;
 
-    private readonly Stream _stream;
+    private readonly Func<OpenedConsole>? _reopen;
+
+    // Null between a write that failed and the next one, which opens the device again.
+    private Stream? _stream;
     private bool _disposed;
 
-    private TtyTerminal(Stream stream, int columns, int rows, bool measured)
+    private TtyTerminal(OpenedConsole opened, Func<OpenedConsole>? reopen)
     {
-        _stream = stream;
-        Columns = columns;
-        Rows = rows;
-        SizeIsKnown = measured;
+        _reopen = reopen;
+        _stream = opened.Stream;
+        Columns = opened.Columns;
+        Rows = opened.Rows;
+        SizeIsKnown = opened.Measured;
     }
 
     /// <inheritdoc/>
-    public int Columns { get; }
+    public int Columns { get; private set; }
 
     /// <inheritdoc/>
-    public int Rows { get; }
+    public int Rows { get; private set; }
 
     /// <inheritdoc/>
-    public bool SizeIsKnown { get; }
+    public bool SizeIsKnown { get; private set; }
 
     /// <inheritdoc/>
     public bool SupportsColour => true;
@@ -165,9 +170,8 @@ public sealed partial class TtyTerminal : ITerminal
 
         try
         {
-            var stream = OpenDevice(path);
-
-            var (columns, rows, measured) = MeasureWindow(stream);
+            var opened = OpenConsole(path);
+            var (_, columns, rows, measured) = opened;
 
             if (measured)
             {
@@ -187,7 +191,7 @@ public sealed partial class TtyTerminal : ITerminal
                     + $"Falling back to {columns}x{rows}, so the layout may be the wrong shape."));
             }
 
-            return new TtyTerminal(stream, columns, rows, measured);
+            return new TtyTerminal(opened, () => OpenConsole(path));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or NotSupportedException)
         {
@@ -204,10 +208,26 @@ public sealed partial class TtyTerminal : ITerminal
     /// answers <c>EIO</c> on write and again on the flush inside dispose — can be exercised
     /// without a tty, which is what nothing did before the mule aborted on it.
     /// </remarks>
-    public static ITerminal Over(Stream stream, int columns, int rows, bool sizeIsKnown = true)
+    /// <param name="stream">The stream the first frames go to.</param>
+    /// <param name="columns">Its width.</param>
+    /// <param name="rows">Its height.</param>
+    /// <param name="sizeIsKnown">Whether that size was measured.</param>
+    /// <param name="reopen">
+    /// What takes the device again after a failed write, or null for a stream that is kept whatever
+    /// it answers.
+    /// </param>
+    public static ITerminal Over(
+        Stream stream,
+        int columns,
+        int rows,
+        bool sizeIsKnown = true,
+        Func<Stream>? reopen = null)
     {
         ArgumentNullException.ThrowIfNull(stream);
-        return new TtyTerminal(stream, columns, rows, sizeIsKnown);
+
+        return new TtyTerminal(
+            new OpenedConsole(stream, columns, rows, sizeIsKnown),
+            reopen is null ? null : () => new OpenedConsole(reopen(), columns, rows, sizeIsKnown));
     }
 
     /// <summary>
@@ -233,13 +253,32 @@ public sealed partial class TtyTerminal : ITerminal
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// <b>A write that fails gives the device up, and the next one opens it again.</b> A terminal
+    /// that was hung up underneath the agent answers an error on that descriptor for as long as the
+    /// descriptor lives, whatever happens to the device afterwards, so trying again on the old one
+    /// would be asking a question whose answer cannot change. The size is measured again with it,
+    /// because a console that comes back with a panel attached is not the console that went away.
+    /// </remarks>
     public void Write(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
+        ObjectDisposedException.ThrowIf(_disposed, this);
 
+        var stream = _stream ??= TakeAgain();
         var bytes = Encoding.UTF8.GetBytes(text);
-        _stream.Write(bytes, 0, bytes.Length);
-        _stream.Flush();
+
+        try
+        {
+            stream.Write(bytes, 0, bytes.Length);
+            stream.Flush();
+        }
+        catch (Exception exception) when (_reopen is not null && TerminalFailure.IsDeviceFailure(exception))
+        {
+            _stream = null;
+            Release(stream);
+            throw;
+        }
     }
 
     /// <inheritdoc/>
@@ -257,15 +296,50 @@ public sealed partial class TtyTerminal : ITerminal
 
         _disposed = true;
 
+        if (_stream is { } stream)
+        {
+            _stream = null;
+            Release(stream);
+        }
+    }
+
+    /// <summary>Opens the device again after a write that failed, and takes its size over.</summary>
+    private Stream TakeAgain()
+    {
+        // Only a terminal that has something to open again ever drops its stream.
+        var opened = _reopen!();
+
+        // A size that was measured once is worth more than the fallback a second opening came back
+        // with, so a guess never replaces a measurement.
+        if (opened.Measured || !SizeIsKnown)
+        {
+            Columns = opened.Columns;
+            Rows = opened.Rows;
+            SizeIsKnown = opened.Measured;
+        }
+
+        return opened.Stream;
+    }
+
+    private static void Release(Stream stream)
+    {
         try
         {
-            _stream.Dispose();
+            stream.Dispose();
         }
         catch (Exception exception) when (TerminalFailure.IsDeviceFailure(exception))
         {
             // The descriptor is closed regardless: FileStream closes its handle in a finally,
             // so the only thing lost here is bytes that were never going to reach a screen.
         }
+    }
+
+    private static OpenedConsole OpenConsole(string path)
+    {
+        var stream = OpenDevice(path);
+        var (columns, rows, measured) = MeasureWindow(stream);
+
+        return new OpenedConsole(stream, columns, rows, measured);
     }
 
     /// <summary>
@@ -366,6 +440,8 @@ public sealed partial class TtyTerminal : ITerminal
 
     [LibraryImport("libc", EntryPoint = "ioctl", SetLastError = true)]
     private static partial int IoControl(nint descriptor, ulong request, ref WindowSize size);
+
+    private readonly record struct OpenedConsole(Stream Stream, int Columns, int Rows, bool Measured);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct WindowSize

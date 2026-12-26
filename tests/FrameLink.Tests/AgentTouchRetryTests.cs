@@ -715,7 +715,6 @@ public sealed class AgentTouchRetryTests
             Offered = offered;
 
             Hub = new AgentStatusHub(AgentStatusFactory.Starting());
-            Hub.Subscribe(_ => Publishes++);
 
             Watch = new TouchRetry(new TouchRetryServices
             {
@@ -762,7 +761,7 @@ public sealed class AgentTouchRetryTests
         public TouchAsk FirmwareAsk() =>
             new("agreeing to the microphone update", TimeSpan.FromSeconds(5), () => Answers++);
 
-        public int Publishes { get; private set; }
+        public long Publishes => Hub.Published;
 
         public void Down() => Change(true);
 
