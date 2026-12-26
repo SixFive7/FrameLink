@@ -122,6 +122,25 @@ public sealed class AgentGoingDownTests
         Assert.Null(fixture.Window().GoDown("This frame is about to restart"));
     }
 
+    [Fact]
+    public async Task A_card_that_refuses_the_mark_of_a_write_leaves_the_frame_free_to_restart()
+    {
+        using var fixture = new FlashFixture();
+        await fixture.ReadyToFlashAsync();
+        fixture.Authorise();
+        var flash = fixture.Flash();
+
+        // The card takes the spent authorisation and then not this one file: something has its name.
+        Directory.CreateDirectory(fixture.Files.Store.PathOf(ArrayFlashWindow.MarkerFileName));
+
+        Assert.NotNull(await Record.ExceptionAsync(() => flash.TickAsync(Token)));
+
+        Assert.Equal(0, Writes(fixture));
+        Assert.False(fixture.Window().IsOpen);
+        Assert.Null(fixture.Window().Reason);
+        Assert.Null(fixture.Window().GoDown("This frame is about to restart"));
+    }
+
     [Theory]
     [InlineData(PowerVerbs.Restart, true)]
     [InlineData(PowerVerbs.Restart, false)]

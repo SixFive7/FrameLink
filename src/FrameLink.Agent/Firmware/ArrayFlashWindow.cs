@@ -239,7 +239,21 @@ public sealed class ArrayFlashWindow
 
         // Atomic and fsynced, because the reader that matters is the next process on a machine that
         // lost power in the middle of this.
-        _store.WriteSecretAtomic(MarkerFileName, Encoding.UTF8.GetBytes(text));
+        try
+        {
+            _store.WriteSecretAtomic(MarkerFileName, Encoding.UTF8.GetBytes(text));
+        }
+        catch
+        {
+            // Without the mark no write begins, so nothing is being written. A window left open here
+            // would refuse every restart until somebody pulled the plug (decision 106).
+            lock (_gate)
+            {
+                _detail = null;
+            }
+
+            throw;
+        }
 
         return new Scope(Close);
     }
