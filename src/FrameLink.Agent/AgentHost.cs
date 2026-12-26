@@ -235,8 +235,9 @@ public sealed class AgentHost
         // for the length of a firmware question and for the length of a write, so it is created
         // beside the window rather than beside the flash: both the console stage and the browser
         // stage read what it publishes, and the interrupted screen below has to be reachable on a
-        // frame where nothing else about the flash ever runs.
-        var flashApproval = new ArrayFlashApproval(hub, _clock, _log)
+        // frame where nothing else about the flash ever runs. The store is where an outcome waits
+        // for somebody to read it, because the frame restarts seconds after every write.
+        var flashApproval = new ArrayFlashApproval(hub, _log, store)
         {
             // §2.5 rung 5, on the one screen that offers something other than "try again".
             // `firmware.xvf3800.consent` is a gate, so a frame nobody has agreed to a write on has
@@ -247,10 +248,14 @@ public sealed class AgentHost
             Agreed = _ =>
             {
                 _log.Info(
-                    "Somebody at this frame agreed to the authorised firmware write, so the consent step's attempt "
-                    + "budget is being reset and the frame will carry the write out on its next pass.");
+                    "The authorised firmware write was agreed to, so the consent step's attempt budget is being "
+                    + "reset and the frame starts its next pass now to carry the write out.");
                 reconciler?.ResetBudget(ArrayFlashConsentResource.ResourceName);
+                reconciler?.Nudge();
             },
+
+            // A frame authorised in the middle of a call asks once the call is over.
+            Waiting = () => arrayFlash?.Deferral()?.Why,
         };
 
         if (flashWindow.Interrupted)
@@ -393,11 +398,12 @@ public sealed class AgentHost
         channel.ShutdownRequested += () =>
             _ = recovery?.ShutdownAsync("Somebody at the frame", CancellationToken.None);
 
-        // Decision 91's browser half. The same method the console's hold calls, so "yes, go ahead"
-        // and "OK, put this away" mean what the screen says they mean whichever surface the panel
-        // happens to be showing — and a press can never approve a write the page was no longer
-        // displaying, because what it does is decided from the agent's own current screen.
-        channel.ArrayFlashAnswered += () => flashApproval.Answer("the browser stage");
+        // Decision 91's browser half. The same method the console's hold calls, so "Yes" and "OK, put
+        // this away" mean what the screen says they mean whichever surface the panel happens to be
+        // showing — and a press can never approve a write from another screen, because it names the
+        // one it was made on and the agent compares that with its own. The question's "Shut down" is
+        // the ShutdownRequested above: the same button as on a stopped frame, with the same effect.
+        channel.ArrayFlashAnswered += seen => flashApproval.Answer("the browser stage", seen);
 
         // Guide 11's daemon, inside the agent (§2.1). It holds the GPIO line for as long as the
         // agent runs and turns a press into the toggle that used to arrive over a WebSocket server
@@ -598,22 +604,18 @@ public sealed class AgentHost
             rebootFloor.Forget();
             allowance.PersonArrived();
 
-            // A retry is a person arriving, which is what the firmware question's rest window is
-            // waiting for. Without this a frame that had stopped on `firmware.xvf3800.consent` would
-            // answer every press with the same screen for six hours, because the budget reset and
-            // the question are two different clocks and only one of them was being touched.
-            flashApproval.Wake();
-
             return loop.ResetExhaustedBudgets();
         }
 
         // The other end of the local channel's retry, now that there is a loop to reset. Nothing
         // is forced: the budget is cleared and the walk picks it up on its next pass, which is
         // exactly what the Fleet Manager's retry does, for the reason RetryRequest records — a
-        // transient needing two attempts would defeat a single forced one.
+        // transient needing two attempts would defeat a single forced one. The pass itself starts
+        // now, because whoever pressed is watching.
         retryFromFrame = () =>
         {
             var reset = ResetEveryBudget();
+            loop.Nudge();
             _log.Info(reset.Count > 0
                 ? $"Somebody at the frame asked it to try again: {string.Join(", ", reset)}."
                 : "Somebody at the frame asked it to try again; nothing had given up.");
@@ -680,15 +682,11 @@ public sealed class AgentHost
             Shutdown = () => _ = recovery.ShutdownAsync("Somebody holding the panel for ten seconds", CancellationToken.None),
 
             // Decision 91, through the reader that already exists rather than through a second one.
-            // A firmware screen outranks the retry whenever one is up, brings its own five-second
-            // hold, and answers whatever it is currently saying — so the bar being counted, the
-            // label above it and the thing that happens at the end are one decision.
-            Ask = () => flashApproval.Prompt is { Affordance: { Length: > 0 } affordance } prompt
-                ? new TouchAsk(
-                    $"answering the microphone screen ({affordance})",
-                    prompt.Hold,
-                    () => flashApproval.Answer("a hold on the panel"))
-                : null,
+            // A firmware screen outranks the retry whenever one is up, brings its own lengths, and
+            // answers whatever it is currently saying — so the bar being counted, the words beside it
+            // and the thing that happens at the end are one decision. The question has two lengths,
+            // five seconds for yes and the ten above for off; a finished screen has one.
+            Ask = flashApproval.OnPanel,
         });
 
         // §2.3's vocabulary, composed from the loop's own state rather than from anything this
@@ -721,8 +719,29 @@ public sealed class AgentHost
             Uplink = uplink,
             OnSettings = push =>
             {
+                var before = values.Find(ArrayFirmwareFlash.AuthorisationKey);
+
                 Volatile.Write(ref _settings, push.Values);
                 memory.RememberSettings(push);
+
+                var after = values.Find(ArrayFirmwareFlash.AuthorisationKey);
+
+                if (string.Equals(before, after, StringComparison.Ordinal))
+                {
+                    return;
+                }
+
+                // A firmware write was authorised, answered from the Fleet Manager, or taken back.
+                // The steps it is about are gates, and a gate that has given up is not looked at
+                // again until it is reset. The Fleet Manager sends a retry for the same steps; this
+                // covers the frame that was offline when it did, because settings are replayed on
+                // the next connect and a retry is not.
+                foreach (var step in ArrayFlashChain.StepsToRetry(granted: after is not null))
+                {
+                    loop.ResetBudget(step);
+                }
+
+                loop.Nudge();
             },
 
             // §2.7 item 8. Persisted first and published second, in that order deliberately: the
@@ -751,6 +770,9 @@ public sealed class AgentHost
                     return;
                 }
 
+                // The one press that can put a firmware outcome away on a frame nobody can touch.
+                flashApproval.AcknowledgeFromAfar();
+
                 if (request.Reboot)
                 {
                     // The operator's "the reboot can also be triggered from the fleet manager given
@@ -770,10 +792,13 @@ public sealed class AgentHost
                 if (!string.IsNullOrWhiteSpace(request.Resource))
                 {
                     loop.ResetBudget(request.Resource);
+                    loop.Nudge();
                     return;
                 }
 
                 var reset = ResetEveryBudget();
+                loop.Nudge();
+
                 if (reset.Count > 0)
                 {
                     _log.Info($"The Fleet Manager asked this frame to try again: {string.Join(", ", reset)}.");
@@ -881,6 +906,9 @@ public sealed class AgentHost
             DeviceId = identity.DeviceId,
             CallActive = () => supervisor.CallActive,
             RestartPending = () => hub.Current.RestartPending,
+
+            // Read from the rows the last pass published, which are the ones on every screen.
+            Turn = () => ArrayFlashChain.Turn(hub.Current.Resources),
         });
 
         _log.Info($"FrameLink Agent {AgentBuild.Version} ({AgentBuild.RuntimeIdentifier}) starting as {identity.DeviceId}.");

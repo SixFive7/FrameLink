@@ -38,11 +38,84 @@ public readonly record struct ArrayFlashStanding(
     };
 }
 
+/// <summary>How far the reconcile pass has got towards the firmware question.</summary>
+/// <param name="Reached">Whether the pass has stopped on the question, and on nothing else.</param>
+/// <param name="StoppedOn">The other step this frame has stopped on, or null.</param>
+/// <remarks>
+/// Neither is the ordinary state between an authorisation arriving and the pass getting to it: the
+/// frame is still working, and the question waits for it.
+/// </remarks>
+public readonly record struct ArrayFlashTurn(bool Reached, string? StoppedOn);
+
 /// <summary>
 /// The reading every step of the firmware chain turns on, taken the two independent ways.
 /// </summary>
 public static class ArrayFlashChain
 {
+    /// <summary>Works out from a finished pass whether it is the question's turn.</summary>
+    /// <param name="rows">Every step of the last pass, as the hub carries them.</param>
+    /// <remarks>
+    /// One step that has given up stops the whole pass (decision 68), so a frame that has stopped on
+    /// anything besides the question could not act on a yes. The question therefore stands only on a
+    /// frame that has stopped for it alone.
+    /// </remarks>
+    public static ArrayFlashTurn Turn(IReadOnlyList<ResourceStatus> rows)
+    {
+        ArgumentNullException.ThrowIfNull(rows);
+
+        var asking = false;
+
+        foreach (var row in rows)
+        {
+            if (!row.Kind.HasGivenUp())
+            {
+                continue;
+            }
+
+            if (!string.Equals(row.Name, ArrayFlashConsentResource.ResourceName, StringComparison.Ordinal))
+            {
+                return new ArrayFlashTurn(false, row.Name);
+            }
+
+            asking = true;
+        }
+
+        return new ArrayFlashTurn(asking, null);
+    }
+
+    /// <summary>
+    /// The steps that have to be looked at afresh when the authorisation on this frame changed.
+    /// </summary>
+    /// <param name="granted">Whether a new one arrived, as opposed to one being taken back.</param>
+    /// <remarks>
+    /// <para>
+    /// <b>A gate that has given up is not looked at again until somebody resets it</b> (§2.5 rung 2).
+    /// So a frame that had stopped for its question would stay stopped after the Fleet Manager took
+    /// the question back, and a frame that had stopped over a write that went wrong would never get
+    /// as far as asking about the next one. The Fleet Manager sends a retry for the same steps, and a
+    /// retry is not replayed to a frame that was offline; the settings are, so the frame works it
+    /// out from those as well.
+    /// </para>
+    /// <para>
+    /// Taking an authorisation back leaves <c>firmware.xvf3800.verified</c> alone. It is about a
+    /// write that has already happened, and withdrawing the next one says nothing about that unit.
+    /// </para>
+    /// </remarks>
+    public static IReadOnlyList<string> StepsToRetry(bool granted) => granted
+        ?
+        [
+            ArrayFlashAuthorisationResource.ResourceName,
+            ArrayFlashConsentResource.ResourceName,
+            ArrayFlashWriteResource.ResourceName,
+            ArrayFlashVerifiedResource.ResourceName,
+        ]
+        :
+        [
+            ArrayFlashAuthorisationResource.ResourceName,
+            ArrayFlashConsentResource.ResourceName,
+            ArrayFlashWriteResource.ResourceName,
+        ];
+
     /// <summary>Reads the attached unit and compares it against <paramref name="pin"/>'s target.</summary>
     /// <remarks>
     /// <para>
@@ -394,6 +467,14 @@ public sealed class ArrayFlashConsentResource : IResource
         if (string.Equals(_approval?.ApprovedFor, authorisation, StringComparison.Ordinal))
         {
             return new ResourceObservation(true, Expected, "somebody at this frame agreed to this write on the screen");
+        }
+
+        // Waiting is not drift, here as in the rung below. A gate that drifted during a call would
+        // stop the product around the people who were talking, for a question the panel would not
+        // show them until they had hung up.
+        if (_approval?.Waiting?.Invoke() is { Length: > 0 } waiting)
+        {
+            return new ResourceObservation(true, Expected, waiting);
         }
 
         var standing = await ArrayFlashChain

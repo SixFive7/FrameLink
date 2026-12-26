@@ -800,7 +800,7 @@ public static class ReconcileVoice
     /// at 1.4 s to go lets go at 1 s and gets the band they were trying to leave. Never zero, for
     /// the same reason — "keep it there for 0 more seconds" is not something to ask of anybody.
     /// </remarks>
-    private static string Seconds(TimeSpan left)
+    internal static string Seconds(TimeSpan left)
     {
         var whole = Math.Max(1, (int)Math.Ceiling(left.TotalSeconds));
 

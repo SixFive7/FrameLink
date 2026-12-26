@@ -221,6 +221,7 @@ public sealed class ReconcileLoop
 
     private readonly ReconcileServices _services;
     private readonly Link.Backoff _retry;
+    private readonly PassSignal _signal = new();
     private string _deviceId = "unknown";
 
     /// <summary>Creates the loop over <paramref name="services"/>.</summary>
@@ -264,6 +265,10 @@ public sealed class ReconcileLoop
     /// </remarks>
     public bool HasStopped =>
         _services.Journal.Read().Ledger.Any(entry => HasGivenUp(entry, _services.Options.AttemptBudget));
+
+    /// <summary>Starts the next pass now instead of when the wait between passes runs out.</summary>
+    /// <remarks>For a person who has just answered or asked for something (<see cref="PassSignal"/>).</remarks>
+    public void Nudge() => _signal.Raise();
 
     /// <summary>
     /// Resets one resource's attempt budget — §2.5 rung 3's <b>retry</b> action.
@@ -541,7 +546,7 @@ public sealed class ReconcileLoop
 
             try
             {
-                await _services.Clock.DelayAsync(wait, cancellationToken).ConfigureAwait(false);
+                await _signal.WaitAsync(_services.Clock, wait, cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {

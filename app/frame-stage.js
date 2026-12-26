@@ -256,12 +256,39 @@ function progressBar(fraction, accent) {
 // two minutes, because mains loss during a firmware write is the one hazard no software interlock
 // on the frame can reach. A screen that only appeared on a broken frame would never appear at all.
 //
-// Not one word here is composed. The headline, every line and the button's label arrive already
-// written from the agent's ArrayFlashVoice — the same record the console stage paints on
-// /dev/tty8 — so the two surfaces cannot come to say different things about the same write. The
-// press carries nothing for the same reason: what it means is whatever the agent currently has on
-// the panel, and the agent is the only party that cannot be out of date about that.
+// Not one word here is composed. The headline, the facts, every line and the buttons' labels arrive
+// already written from the agent's ArrayFlashVoice — the same record the console stage paints on
+// /dev/tty8 — so the two surfaces cannot come to say different things about the same write. What a
+// press means is whatever the agent currently has on the panel, and the press names the screen it
+// was made on, so the agent can drop one that was meant for a screen that has gone.
+//
+// Three things here keep a press honest, because one of these buttons starts something nothing can
+// undo:
+//
+//   - a screen that has not changed is not drawn again. The agent sends a stage frame for every
+//     change on the frame, and replacing a button while a finger is on it loses the press;
+//   - the buttons of a new screen do nothing for the first second. A finger that was already on its
+//     way to a button of the previous screen lands on nothing instead of on "Yes";
+//   - one press disables both buttons, so "Yes" and "Shut down" cannot both be sent. They come back
+//     after a while if the screen is still there, because then the press did not arrive.
+const FLASH_SETTLE_MS = 1000;
+const FLASH_AGAIN_MS = 10000;
+
+let flashShown = null;
+let flashScreen = null;
+
 function renderFlash(element, stage) {
+  const showing = JSON.stringify([
+    stage.flashPhase, stage.flashHeadline, stage.flashFacts, stage.flashLines, stage.flashAffordance,
+    stage.flashShutdown, stage.flashProgress, stage.flashStage, stage.accent,
+  ]);
+
+  if (showing === flashShown) return;
+
+  const arrived = stage.flashPhase !== flashScreen;
+  flashShown = showing;
+  flashScreen = stage.flashPhase;
+
   element.replaceChildren();
   element.style.display = 'flex';
 
@@ -280,28 +307,79 @@ function renderFlash(element, stage) {
     element.appendChild(progressBar(stage.flashProgress, stage.accent));
   }
 
+  if (stage.flashFacts && stage.flashFacts.length > 0) {
+    element.appendChild(facts(stage.flashFacts));
+  }
+
   for (const text of stage.flashLines || []) {
     element.appendChild(line(text, 'font-size:19px;color:#e8e8e8;max-width:44em;line-height:1.5'));
   }
 
-  // No button while the write is running, and that is the only screen without one. It is the one
-  // moment in this product when there is nothing a person may usefully do, and an affordance there
-  // would be inviting exactly the interruption the screen is asking them to avoid.
+  // No button from the yes until the write is over. Those are the moments in this product when there
+  // is nothing a person may usefully do, and an affordance there would be inviting exactly the
+  // interruption the screen is asking them to avoid.
   if (!stage.flashAffordance) return;
 
+  const row = document.createElement('div');
+  row.style.cssText = 'display:flex;gap:28px;align-items:center;justify-content:center;margin-top:22px;flex-wrap:wrap';
+
+  row.appendChild(flashButton(stage.flashAffordance, { kind: 'array-flash', screen: stage.flashPhase }));
+
+  // The question's other answer. The same message as "Shut down" on the stopped screen, because it
+  // is the same thing: the frame goes off and stays off until somebody comes to it.
+  if (stage.flashShutdown) {
+    row.appendChild(flashButton(stage.flashShutdown, { kind: 'shutdown' }));
+  }
+
+  const enable = (on) => row.querySelectorAll('button').forEach((button) => {
+    button.disabled = !on;
+    button.style.opacity = on ? '1' : '.45';
+  });
+
+  row.addEventListener('click', (event) => {
+    if (!event.target.closest('button')) return;
+    enable(false);
+    setTimeout(() => enable(true), FLASH_AGAIN_MS);
+  });
+
+  if (arrived) {
+    enable(false);
+    setTimeout(() => enable(true), FLASH_SETTLE_MS);
+  }
+
+  element.appendChild(row);
+}
+
+// One of the two answers. Both are the same size and the same colour: the screen has said what each
+// of them does, and it is not for this page to push somebody towards one.
+function flashButton(label, message) {
   const button = document.createElement('button');
-  button.textContent = stage.flashAffordance;
+  button.textContent = label;
   button.style.cssText = [
-    'margin-top:22px', 'padding:20px 44px', 'font-size:23px', 'border-radius:12px',
+    'min-width:9em', 'padding:20px 44px', 'font-size:23px', 'border-radius:12px',
     'border:1px solid #3a3a3a', 'background:#1b1b1b', 'color:#e8e8e8', 'cursor:pointer',
     // The same exemption §2.7 item 4 gives "Reboot now": v1's touch shield must not block this.
     'touch-action:manipulation', 'pointer-events:auto',
   ].join(';');
-  button.addEventListener('click', () => {
-    button.disabled = true;
-    send({ kind: 'array-flash' });
-  });
-  element.appendChild(button);
+  button.addEventListener('click', () => send(message));
+  return button;
+}
+
+// What was found and what would be written, as the agent labelled it.
+function facts(list) {
+  const table = document.createElement('div');
+  table.style.cssText = [
+    'display:grid', 'grid-template-columns:auto 1fr', 'gap:6px 22px', 'text-align:left',
+    'max-width:44em', 'margin:6px 0 8px', 'padding:14px 22px', 'border:1px solid #2a2a2a',
+    'border-radius:10px', 'background:#141414', 'font-size:18px', 'line-height:1.4',
+  ].join(';');
+
+  for (const fact of list) {
+    table.appendChild(line(fact.label, 'color:#9a9a9a;white-space:nowrap'));
+    table.appendChild(line(fact.value, 'color:#e8e8e8;overflow-wrap:anywhere'));
+  }
+
+  return table;
 }
 
 function render(stage) {
@@ -316,6 +394,9 @@ function render(stage) {
     renderFlash(element, stage);
     return;
   }
+
+  flashShown = null;
+  flashScreen = null;
 
   if (stage.productRuns) {
     element.style.display = 'none';

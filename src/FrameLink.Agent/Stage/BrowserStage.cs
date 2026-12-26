@@ -346,8 +346,10 @@ public sealed class BrowserStage
             // that has to be seen.
             FlashPhase = status.ArrayFlash is { } flash ? PhaseNameOf(flash.Phase) : null,
             FlashHeadline = status.ArrayFlash?.Headline,
+            FlashFacts = status.ArrayFlash?.Facts,
             FlashLines = status.ArrayFlash?.Lines,
             FlashAffordance = status.ArrayFlash?.Affordance,
+            FlashShutdown = status.ArrayFlash?.ShutdownLabel,
 
             // The bar, as a number rather than as a drawing. The console paints it in block
             // characters on a framebuffer and the page paints it in CSS, and neither may decide what

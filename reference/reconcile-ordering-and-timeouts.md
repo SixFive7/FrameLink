@@ -265,6 +265,16 @@ The app is inside the binary (§2.1), so these ship and update with the agent.
 
 ## 3. The three consent-screen durations, traced
 
+> **2026-12-26: all three are gone, and this section is kept as the record of what they did.**
+> `AskWindow`, `RestWindow` and `CompletionLinger` (rows 58, 59 and 60) no longer exist. The question
+> stands until somebody answers it with Yes or Shut down at the frame, or from the Fleet Manager. The
+> outcome of a write stands until somebody puts it away, also across the restart that follows the
+> write. `ArrayFlashApproval` holds no clock any more. The write itself has been a resource since
+> 2026-08-24 (`firmware.xvf3800.written`), and `firmware.xvf3800.consent` is the gate that stops the
+> whole pass while the question stands. Rows 56 and 57 are unchanged. One bound was added:
+> `ArrayFirmwareFlash.ReportPatience`, 30 s, after which the frame goes on without waiting for a
+> report to the Fleet Manager. The line numbers below are those of the day this was written.
+
 These belong to `ArrayFlashApproval`, which drives the **microphone-array firmware write**. It is
 **not a resource and not in the DAG** — the flash runs in its own loop
 (`ArrayFirmwareFlash.RunAsync`, `Firmware/ArrayFirmwareFlash.cs:583-625`), started beside the

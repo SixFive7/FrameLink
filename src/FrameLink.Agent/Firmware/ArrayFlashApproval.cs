@@ -1,5 +1,7 @@
 using System.Globalization;
 using FrameLink.Agent.Hosting;
+using FrameLink.Agent.Local;
+using FrameLink.Agent.Reconcile;
 using FrameLink.Agent.State;
 using FrameLink.Protocol;
 
@@ -13,6 +15,9 @@ public enum ArrayFlashPhase
 
     /// <summary>Somebody at the frame is being asked whether the write may start.</summary>
     Asking,
+
+    /// <summary>Somebody said yes, and the write starts with this frame's next pass.</summary>
+    Agreed,
 
     /// <summary><c>dfu-util</c> is running right now.</summary>
     Writing,
@@ -34,6 +39,17 @@ public enum ArrayFlashPhase
     /// <summary>A write began and did not finish.</summary>
     Unfinished,
 }
+
+/// <summary>One thing the question states as a fact, such as what was found.</summary>
+/// <param name="Label">What it is about, in two words at most: the console has eleven columns for it.</param>
+/// <param name="Value">What was read, or what would be written.</param>
+/// <remarks>
+/// <b>Kept apart from the sentences because it is the half that is measured.</b> The operator asked
+/// for the screen to say <i>what hardware is detected, what firmware is detected, and what it wants
+/// to do</i>. Those are the only names and numbers on any of these screens, and a surface draws them
+/// as a small table so that somebody can check them over the telephone.
+/// </remarks>
+public sealed record ArrayFlashFact(string Label, string Value);
 
 /// <summary>
 /// What the frame's screen shows about a firmware write — the whole of it, composed once.
@@ -64,15 +80,21 @@ public sealed record ArrayFlashPrompt
     /// <summary>The body, one sentence or one numbered step per entry.</summary>
     public required IReadOnlyList<string> Lines { get; init; }
 
+    /// <summary>What was detected and what would be written, on the question and nowhere else.</summary>
+    public IReadOnlyList<ArrayFlashFact> Facts { get; init; } = [];
+
     /// <summary>
     /// The label on the affordance this screen offers, or null when it offers none.
     /// </summary>
     /// <remarks>
-    /// Null on <see cref="ArrayFlashPhase.Writing"/> and only there: a write in progress is the one
-    /// screen in this product with nothing a person may usefully do, and drawing a button on it
-    /// would invite exactly the interruption the whole feature exists to prevent.
+    /// Null from the yes until the write is over: those are the screens in this product with nothing
+    /// a person may usefully do, and drawing a button on them would invite exactly the interruption
+    /// the whole feature exists to prevent. Null as well on a frame whose panel cannot be touched.
     /// </remarks>
     public string? Affordance { get; init; }
+
+    /// <summary>The label on the question's second answer, which switches the frame off, or null.</summary>
+    public string? ShutdownLabel { get; init; }
 
     /// <summary>How long a finger has to stay on the panel to take that affordance.</summary>
     public TimeSpan Hold { get; init; } = ArrayFlashApproval.ApprovalHold;
@@ -118,8 +140,10 @@ public sealed record ArrayFlashPrompt
             Phase.ToString(),
             Headline,
             Affordance ?? string.Empty,
+            ShutdownLabel ?? string.Empty,
             Alarming.ToString(),
             Progress?.Signature ?? string.Empty,
+            .. Facts.Select(fact => fact.Label + "=" + fact.Value),
             .. Lines,
         ]);
 }
@@ -134,10 +158,11 @@ public sealed record ArrayFlashPrompt
 /// the plain-language blocks of a build guide — write for somebody with practically no computer
 /// experience — is the register here, and it is load-bearing rather than stylistic. The only
 /// mitigation that exists for mains loss during a DFU write is a human being who knows not to unplug
-/// the frame, and a person who does not understand the sentence cannot act on it. So there are no
-/// version numbers in a headline, no <c>dfu-util</c>, no digests, and no "firmware" in the first
-/// line of anything: there is a microphone, it is being updated, it must not lose power, and it
-/// takes about two minutes.
+/// the frame, and a person who does not understand the sentence cannot act on it. So no sentence
+/// carries a version number, a <c>dfu-util</c> or a digest: there is a microphone, it is being
+/// updated, it must not lose power, and it takes about two minutes. The question also states what
+/// was found and what would be written, as the operator asked, and it does so in a table of its own
+/// (<see cref="ArrayFlashFact"/>) that nobody has to understand in order to answer.
 /// </para>
 /// <para>
 /// <b>What each screen must contain is fixed by what it is for.</b> The asking screen names the
@@ -180,62 +205,192 @@ public static class ArrayFlashVoice
     /// </remarks>
     public const string Duration = "about two minutes";
 
+    /// <summary>The label on the question's yes.</summary>
+    public const string YesButton = "Yes";
+
     /// <summary>The asking screen — the one decision only a human can make.</summary>
-    public static ArrayFlashPrompt Asking(bool answerable, OperatorContact? contact) => new()
+    /// <remarks>
+    /// <b>Two answers and no way to put it off, which is the operator's shape.</b> There is no
+    /// "later": the frame does nothing else until somebody chooses, so the screen says that instead
+    /// of leaving a person to wonder why the photographs are gone. It also says what each answer
+    /// does, because the second one leaves the frame off until somebody comes to it.
+    /// </remarks>
+    /// <param name="answerable">Whether somebody can answer on this frame's own screen.</param>
+    /// <param name="contact">Who looks after the frame, for the screen that cannot be answered.</param>
+    /// <param name="facts">What was detected and what would be written.</param>
+    public static ArrayFlashPrompt Asking(
+        bool answerable,
+        OperatorContact? contact,
+        IReadOnlyList<ArrayFlashFact>? facts = null) => new()
     {
         Phase = ArrayFlashPhase.Asking,
-        Headline = "This frame needs to update its microphone",
-        Lines = answerable
-            ?
-            [
-                "Somebody who looks after your frames has asked this frame to update the microphone bar it listens through.",
-                "It takes " + Duration + ".",
-                "While it is happening the frame has to stay switched on. If the power goes off part-way — unplugged, "
-                    + "switched off at the wall, or a power cut — the microphone can be broken for good, and somebody "
-                    + "will have to come and repair it.",
-                "Your photos and everything else on the frame are safe either way.",
-                "If now is not a good time, leave this alone. Nothing will happen, and it will ask again later.",
-            ]
-            :
-            [
-                "Somebody who looks after your frames has asked this frame to update the microphone bar it listens through.",
-                "This frame's screen cannot be touched, so the update cannot be agreed to here — and nothing will be "
-                    + "written until somebody agrees to it.",
-                ReconcileVoice.ContactLine(contact),
-            ],
-        Affordance = answerable ? "Yes — go ahead" : null,
+        Headline = "May this frame update its microphone now?",
+        Facts = facts ?? [],
+        Lines =
+        [
+            "Somebody who looks after your frames has asked for this update. It takes " + Duration + ".",
+            "Do not unplug the frame and do not switch it off while the update runs. If the power goes off "
+                + "part-way, the microphone can be broken for good, and somebody will have to come and repair it.",
+            "Your photos and everything else on the frame are safe either way.",
+            .. answerable
+                ? (string[])
+                [
+                    "This question stays here until somebody chooses, and the frame does nothing else until then.",
+                    YesButton + " starts the update. " + ReconcileVoice.ShutdownButton + " switches the frame off. It "
+                        + "stays off until somebody unplugs it and plugs it in again, and then it asks this again.",
+                ]
+                :
+                [
+                    "This frame's screen cannot be touched, so nobody can answer here. The person who looks after "
+                        + "your frames can answer from the Fleet Manager. Nothing is written before that, and the frame "
+                        + "does nothing else until then.",
+                    ReconcileVoice.ContactLine(contact),
+                ],
+        ],
+        Affordance = answerable ? YesButton : null,
+        ShutdownLabel = answerable ? ReconcileVoice.ShutdownButton : null,
         Hold = ArrayFlashApproval.ApprovalHold,
         Answerable = answerable,
     };
 
-    /// <summary>The console's own sentence for taking the screen's affordance.</summary>
+    /// <summary>The console's own sentences for taking the screen's affordance.</summary>
     /// <remarks>
-    /// The browser draws a button and the console cannot: it paints a character grid on a
+    /// <para>
+    /// The browser draws buttons and the console cannot: it paints a character grid on a
     /// framebuffer the kernel has turned 90° while the digitiser reports unrotated panel pixels, so
     /// a drawn button would answer somewhere other than where it appears (decision 77). A hold needs
-    /// no coordinates. <b>It is five seconds rather than the retry's three</b>, because this is the
-    /// one gesture on this frame that starts something nothing can undo, and a brush past a screen
-    /// at eye level in a living room must not be able to reach it.
+    /// no coordinates, so the question's two answers are two lengths of one hold (decision 94).
+    /// </para>
+    /// <para>
+    /// <b>The lengths are chosen for what a slip costs.</b> The yes is five seconds rather than the
+    /// retry's three, because it starts something nothing can undo and a brush past a screen at eye
+    /// level in a living room must not be able to reach it. Switching off is ten seconds, which is
+    /// what it is on every other screen of this frame. And both are decided when the finger comes
+    /// off, so the line under the bar can always say what letting go would do.
+    /// </para>
     /// </remarks>
-    public static string HoldLine(ArrayFlashPrompt prompt)
+    public static IReadOnlyList<string> HoldLines(ArrayFlashPrompt prompt)
     {
         ArgumentNullException.ThrowIfNull(prompt);
 
         if (prompt.Affordance is null || !prompt.Answerable)
         {
-            return string.Empty;
+            return [];
         }
 
         var seconds = (int)prompt.Hold.TotalSeconds;
 
-        return prompt.Phase is ArrayFlashPhase.Asking
+        if (prompt.ShutdownLabel is not { Length: > 0 } shutdown)
+        {
+            return
+            [
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"Hold your finger anywhere on this screen for {seconds} seconds to put this away."),
+            ];
+        }
+
+        var longer = (int)TouchRetry.ShutdownHold.TotalSeconds;
+
+        return
+        [
+            "To answer, put one finger anywhere on this screen and keep it still. A bar fills up below, and the "
+                + "line under it says what happens if you take your finger off at that moment.",
+            string.Create(
+                CultureInfo.InvariantCulture,
+                $"{prompt.Affordance}: keep your finger there for {seconds} seconds, then take it off."),
+            string.Create(
+                CultureInfo.InvariantCulture,
+                $"{shutdown}: keep your finger there for {longer} seconds, then take it off."),
+            string.Create(
+                CultureInfo.InvariantCulture,
+                $"Take your finger off within {seconds} seconds and nothing happens."),
+        ];
+    }
+
+    /// <summary>The last line of the console's box while a screen waits for somebody.</summary>
+    /// <remarks>
+    /// <b>Both answers in one line, because this is the line a short console never loses.</b> The box
+    /// drops its sentences from the bottom when there are more of them than rows, and the first to go
+    /// would be the ones above that say how to answer.
+    /// </remarks>
+    public static string WaitingFor(ArrayFlashPrompt prompt)
+    {
+        ArgumentNullException.ThrowIfNull(prompt);
+
+        if (!prompt.Answerable || prompt.Affordance is not { } answer)
+        {
+            return prompt.Phase is ArrayFlashPhase.Asking
+                ? "for an answer from the Fleet Manager"
+                : "for a retry from the Fleet Manager";
+        }
+
+        var seconds = (int)prompt.Hold.TotalSeconds;
+
+        return prompt.ShutdownLabel is { } shutdown
             ? string.Create(
                 CultureInfo.InvariantCulture,
-                $"When you are ready, and you are sure nobody will unplug the frame or switch it off, hold your finger anywhere on this screen for {seconds} seconds.")
+                $"hold this screen {seconds} seconds for {answer}, "
+                + $"{(int)TouchRetry.ShutdownHold.TotalSeconds} seconds for {shutdown}")
             : string.Create(
                 CultureInfo.InvariantCulture,
-                $"Hold your finger anywhere on this screen for {seconds} seconds to put this away.");
+                $"hold this screen {seconds} seconds to put this away");
     }
+
+    /// <summary>The word beside the bar while a finger is answering the question.</summary>
+    public static string HoldBand(TouchCommit commit) => commit switch
+    {
+        TouchCommit.Restart => "yes",
+        TouchCommit.Shutdown => "switch off",
+        _ => "nothing yet",
+    };
+
+    /// <summary>
+    /// The sentence under that bar: what letting go now would do, and what holding on would do.
+    /// </summary>
+    /// <remarks>
+    /// The same shape as <see cref="ReconcileVoice.HoldPromise"/>, from the same
+    /// <see cref="TouchRetryState.Commit"/> the release consults, with this screen's two answers in
+    /// it. The shorter mark is called <see cref="TouchCommit.Restart"/> there and means yes here.
+    /// </remarks>
+    public static string HoldPromise(TouchRetryState touch, DateTimeOffset now)
+    {
+        if (!touch.TwoWay || touch.HoldingSince is null)
+        {
+            return string.Empty;
+        }
+
+        var elapsed = touch.Elapsed(now);
+
+        return touch.Commit(now) switch
+        {
+            TouchCommit.Shutdown =>
+                "Take your finger off now and this frame switches off. It stays off until somebody comes to "
+                + "it, unplugs it and plugs it in again.",
+
+            TouchCommit.Restart =>
+                "Take your finger off now and the update starts. Keep it there for "
+                + ReconcileVoice.Seconds(touch.Hold - elapsed) + " instead and this frame switches off.",
+
+            _ =>
+                "Take your finger off now and nothing happens. Keep it there for "
+                + ReconcileVoice.Seconds(touch.RestartAt!.Value - elapsed) + " to say yes.",
+        };
+    }
+
+    /// <summary>The seconds between the yes and the first byte.</summary>
+    /// <param name="fromAfar">Whether the yes came from the Fleet Manager instead of from the room.</param>
+    public static ArrayFlashPrompt Agreed(bool fromAfar) => new()
+    {
+        Phase = ArrayFlashPhase.Agreed,
+        Headline = fromAfar ? "The microphone update starts in a moment" : "Thank you. The update starts in a moment",
+        Lines =
+        [
+            .. fromAfar ? (string[])["Somebody who looks after your frames has said yes from the Fleet Manager."] : [],
+            "The frame checks everything once more first. That can take a minute.",
+            "Please leave the frame plugged in and switched on until this screen says that it has finished.",
+        ],
+    };
 
     /// <summary>The writing screen. Shown however the write came to be agreed to.</summary>
     /// <param name="progress">How far the write has got, or null before anything is known.</param>
@@ -268,14 +423,14 @@ public static class ArrayFlashVoice
     public static ArrayFlashPrompt Writing(ArrayFlashProgress? progress = null, int attempt = 1) => new()
     {
         Phase = ArrayFlashPhase.Writing,
-        Headline = "Updating the microphone — please do not unplug this frame",
+        Headline = "Updating the microphone. Please do not unplug this frame",
         Lines = attempt > 1
             ?
             [
                 StageLine(progress),
                 string.Create(
                     CultureInfo.InvariantCulture,
-                    $"The first try did not take, so the frame is sending it again — this is try {attempt} of "
+                    $"The first try did not take, so the frame is sending it again. This is try {attempt} of "
                     + $"{ArrayFirmwareFlash.MaxAttempts}. Nothing is broken and there is nothing for you to do."),
                 "This takes " + Duration + ".",
                 "Please leave the frame switched on until this screen says it has finished.",
@@ -327,7 +482,7 @@ public static class ArrayFlashVoice
         {
             ArrayFlashStages.Downloading when progress.Percent is { } percent => string.Create(
                 CultureInfo.InvariantCulture,
-                $"Sending the update to the microphone — {percent}% done.{elapsed}"),
+                $"Sending the update to the microphone: {percent}% done.{elapsed}"),
             ArrayFlashStages.Downloading => "Sending the update to the microphone." + elapsed,
             ArrayFlashStages.Manifesting =>
                 "The microphone is saving the update. This is the slowest part, and nothing will seem to happen for a "
@@ -351,6 +506,7 @@ public static class ArrayFlashVoice
     public static string NameOf(ArrayFlashPhase phase) => phase switch
     {
         ArrayFlashPhase.Asking => "asking",
+        ArrayFlashPhase.Agreed => "agreed",
         ArrayFlashPhase.Writing => "writing",
         ArrayFlashPhase.Succeeded => "succeeded",
         ArrayFlashPhase.Failed => "failed",
@@ -376,33 +532,62 @@ public static class ArrayFlashVoice
     /// described the policy rather than what is about to happen, is not a sentence anybody standing
     /// in a living room can act on.
     /// </para>
+    /// <para>
+    /// <b>The same screen comes back after that restart, without the line about it.</b> It stays
+    /// until somebody acknowledges it, on both outcomes, and the restart arrives seconds after the
+    /// write — so the first showing is one almost nobody reads and the second is the one that waits.
+    /// </para>
     /// </remarks>
-    public static ArrayFlashPrompt Finished(bool succeeded, bool answerable, OperatorContact? contact) => new()
+    /// <param name="succeeded">Whether the microphone came back on what it was given.</param>
+    /// <param name="answerable">Whether somebody can put the screen away on the frame itself.</param>
+    /// <param name="contact">Who looks after the frame, for the outcome that needs somebody.</param>
+    /// <param name="beforeRestart">Whether the restart that follows every write is still to come.</param>
+    public static ArrayFlashPrompt Finished(
+        bool succeeded,
+        bool answerable,
+        OperatorContact? contact,
+        bool beforeRestart = true) => new()
     {
         Phase = succeeded ? ArrayFlashPhase.Succeeded : ArrayFlashPhase.Failed,
-        Headline = succeeded ? "The microphone is up to date" : "The update did not finish",
-        Lines = succeeded
-            ?
-            [
-                "It worked, and it is finished.",
-                "This frame will restart itself in a moment, to watch the microphone come back on its own.",
-                "It is now safe to unplug this frame or switch it off, if you need to.",
-                "Nothing else is needed from you.",
-            ]
-            :
-            [
-                "It is now safe to unplug this frame or switch it off.",
-                "This frame will restart itself in a moment. That is part of checking what happened and is not "
-                    + "another attempt at the update.",
-                "The microphone may not work until somebody has looked at it. Nothing you did caused this, and the "
-                    + "rest of the frame is unaffected.",
-                ReconcileVoice.ContactLine(contact),
-            ],
+        Headline = succeeded ? "The microphone update is complete" : "The microphone update did not work",
+        Lines =
+        [
+            .. succeeded
+                ? (string[])["It worked. The microphone is ready to use, and nothing else is needed from you."]
+                :
+                [
+                    "The microphone may not work until somebody has looked at it. Nothing you did caused this, and "
+                        + "your photos are safe.",
+                    ReconcileVoice.ContactLine(contact),
+                ],
+            "It is now safe to unplug this frame or switch it off, if you need to.",
+            .. beforeRestart
+                ? (string[])
+                [
+                    succeeded
+                        ? "This frame restarts by itself in a moment, to check that the microphone comes back on its "
+                            + "own. This message comes back after that."
+                        : "This frame restarts by itself in a moment. That is part of checking what happened, and it "
+                            + "is not another try. This message comes back after that.",
+                ]
+                : [],
+            PutAwayLine(answerable),
+        ],
         Affordance = answerable ? "OK" : null,
         Hold = ArrayFlashApproval.DismissHold,
         Answerable = answerable,
         Alarming = !succeeded,
     };
+
+    /// <summary>How long an outcome stays, and what ends it.</summary>
+    /// <remarks>
+    /// A frame nobody can touch keeps its outcome until the Fleet Manager's retry, so it says that
+    /// instead of leaving a person to look for a button that is not there.
+    /// </remarks>
+    private static string PutAwayLine(bool answerable) => answerable
+        ? "This message stays here until somebody puts it away."
+        : "This frame's screen cannot be touched. This message stays here until the person who looks after your "
+            + "frames tells this frame to try again from the Fleet Manager.";
 
     /// <summary>A write began and did not finish.</summary>
     /// <remarks>
@@ -428,6 +613,7 @@ public static class ArrayFlashVoice
             "This frame started updating its microphone and did not reach the end.",
             "The frame cannot tell whether the microphone is well, and it will not try again on its own.",
             ReconcileVoice.ContactLine(contact),
+            PutAwayLine(answerable),
         ],
         Affordance = answerable ? "OK" : null,
         Hold = ArrayFlashApproval.DismissHold,
@@ -480,28 +666,40 @@ public static class ArrayFlashVoice
 /// not.
 /// </para>
 /// <para>
-/// <b>So the acknowledgement is the interlock, and it is taken at the frame.</b> Not in the Fleet
-/// Manager, where the person pressing the button is hundreds of kilometres from the plug; on the
-/// panel, by the person who is actually in the room. It reuses the panel's evdev reader rather than
-/// opening a second input path — one reader, one poll loop, one published state — and it is a hold
-/// rather than a tap for decision 77's reason, at five seconds rather than three because of what it
-/// starts.
+/// <b>The question stands until somebody answers it, and no clock is involved.</b> It has three
+/// answers: <i>Yes</i> at the frame, <i>Shut down</i> at the frame, and the Fleet Manager's own yes,
+/// which accepts that nobody is standing there. Until 2026-12-26 the question hid itself after
+/// thirty minutes and rested for six hours, so that a household which was out got its photographs
+/// back. The operator ruled the other way on 2026-08-24 — <i>everything stops until the user grants
+/// to flash the device or presses the shutdown button</i> — and both windows went, together with the
+/// wake-up that existed only to end the second one. This class holds no clock at all now, which is
+/// what makes "it stands" a property of the code instead of a promise about a number.
+/// </para>
+/// <para>
+/// <b>What is on the panel is derived from this class's own state, never the other way round.</b>
+/// Three threads reach it: the loop beside the reconciler, the write's progress pump, and whichever
+/// surface a press arrived on. Each of them moves the state under one lock and then repaints, and a
+/// repaint composes whatever the state says at that instant — so a repaint that started before a
+/// press cannot put the question back up after it.
+/// </para>
+/// <para>
+/// <b>A press answers the screen it was made on.</b> Every press names the screen it saw, and one
+/// that names another is ignored. Without that, a finger reaching for <i>OK</i> on a finished screen
+/// as a new question replaced it would have agreed to a write nobody had read about.
 /// </para>
 /// <para>
 /// <b>The approval is bound to one authorisation string and lives in memory.</b> Approving flash A
 /// does not approve flash B, because <see cref="ApprovedFor"/> is compared against the exact
-/// authorisation the flash is about to spend; and an agent restart between the hold and the write
-/// loses the approval and asks again, which is the safe direction to fail in. There is deliberately
-/// nothing durable here: a durable "somebody said yes" would outlive the person who said it, and
-/// what the write actually needs is somebody in the room <i>now</i>.
+/// authorisation the flash is about to spend; and an agent restart between the yes and the write
+/// loses the approval and asks again, which is the safe direction to fail in. A durable "somebody
+/// said yes" would outlive the person who said it, and what the write actually needs is somebody in
+/// the room <i>now</i>.
 /// </para>
 /// <para>
-/// <b>The ask is bounded, and that is a product decision rather than a safety one.</b> The prompt
-/// covers the household's photos while it is up, so it asks for <see cref="AskWindow"/> and then
-/// stands down for <see cref="RestWindow"/> before asking again. An operator's intent is never lost
-/// — the authorisation stays armed, the refusal reaches the Fleet Manager, and the frame asks again
-/// later — but no frame is left showing a question nobody is going to answer for the rest of the
-/// week.
+/// <b>The outcome is the opposite case, and it is durable.</b> §2.4 restarts the frame seconds after
+/// a write, so a completion screen kept in memory was gone before anybody had read it. It is written
+/// to <see cref="ResultFileName"/> before it is shown, put back up when the agent starts, and
+/// forgotten when somebody acknowledges it.
 /// </para>
 /// </remarks>
 public sealed class ArrayFlashApproval
@@ -512,47 +710,56 @@ public sealed class ArrayFlashApproval
     /// <summary>How long a finger stays down to put a finished screen away.</summary>
     public static TimeSpan DismissHold { get; } = TimeSpan.FromSeconds(3);
 
-    /// <summary>How long the frame asks before standing down.</summary>
-    public static TimeSpan AskWindow { get; } = TimeSpan.FromMinutes(30);
+    /// <summary>Where an outcome nobody has acknowledged yet is kept across the restart.</summary>
+    public const string ResultFileName = "array-flash.result";
 
-    /// <summary>How long it leaves the screen alone before asking again.</summary>
-    public static TimeSpan RestWindow { get; } = TimeSpan.FromHours(6);
-
-    // <b>A CompletionLinger stood here and is named rather than left as a gap.</b> It was fifteen
-    // minutes, after which a finished screen took itself away, and its stated reason was that a
-    // frame flashed under the operator bypass has nobody to press anything — so the screen "cannot
-    // wait for ever without holding a household's photos hostage over a write that has already
-    // finished". The operator has decided the other way, on both outcomes: a completed write leaves
-    // a screen that stays until somebody acknowledges it. The trade is deliberate and it is worth
-    // stating, because the old reasoning was not wrong about the mechanism, only about which side of
-    // it matters. What is bought is that nobody can miss the result of the one operation on this
-    // frame that cannot be undone; what is paid is that a frame whose panel cannot be touched
-    // (Answerable is false, so Finished offers no affordance) now shows that screen until the agent
-    // restarts. The outcome itself is in the event trail, the journal and the Fleet Manager
-    // regardless of who read the screen, which is what makes the cost bearable rather than absent.
+    // <b>An AskWindow, a RestWindow and a CompletionLinger stood here and are named rather than left
+    // as a gap.</b> Thirty minutes of asking, six hours of rest, and fifteen minutes after which a
+    // finished screen took itself away. Their shared reason was that a frame nobody is standing at
+    // should not hold a household's photographs hostage. The operator decided the other way on all
+    // three: the question stands until it is answered and an outcome stands until it is
+    // acknowledged. The trade is deliberate. What is bought is that nobody can miss the one
+    // operation on this frame that cannot be undone; what is paid is that an unanswered question
+    // keeps the photographs away for as long as it goes unanswered, and that is what the Fleet
+    // Manager's remote answer is for.
 
     private readonly AgentStatusHub _hub;
-    private readonly IAgentClock _clock;
     private readonly IAgentLog _log;
+    private readonly IStateStore? _store;
     private readonly Lock _gate = new();
 
+    private ArrayFlashPhase _screen;
+    private bool _aside;
     private long _writing;
     private int _attempt = 1;
     private string? _approvedFor;
     private string? _asked;
-    private DateTimeOffset? _askingSince;
-    private DateTimeOffset? _restingUntil;
+    private bool _fromAfar;
+    private bool _beforeRestart;
+    private bool _interruptionSeen;
+    private IReadOnlyList<ArrayFlashFact> _facts = [];
+    private ArrayFlashProgress? _progress;
 
     /// <summary>Creates the approval over one frame's screen.</summary>
-    public ArrayFlashApproval(AgentStatusHub hub, IAgentClock clock, IAgentLog log)
+    /// <param name="hub">Where the screen is published.</param>
+    /// <param name="log">The journal.</param>
+    /// <param name="store">
+    /// Where an unacknowledged outcome survives the restart that follows every write, or null where
+    /// there is nothing durable to keep one in.
+    /// </param>
+    /// <remarks>
+    /// An outcome left by an earlier process is read here and shown by the first
+    /// <see cref="Refresh"/>, so that construction publishes nothing.
+    /// </remarks>
+    public ArrayFlashApproval(AgentStatusHub hub, IAgentLog log, IStateStore? store = null)
     {
         ArgumentNullException.ThrowIfNull(hub);
-        ArgumentNullException.ThrowIfNull(clock);
         ArgumentNullException.ThrowIfNull(log);
 
         _hub = hub;
-        _clock = clock;
         _log = log;
+        _store = store;
+        _screen = Remembered();
     }
 
     /// <summary>
@@ -575,6 +782,17 @@ public sealed class ArrayFlashApproval
     /// </remarks>
     public Action<string>? Agreed { get; init; }
 
+    /// <summary>
+    /// Why an authorised write is waiting for something other than a person, or null.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="ArrayFlashConsentResource"/> reads it. A frame authorised in the middle of a call
+    /// must not stop and ask until the call is over, and the one definition of what counts as waiting
+    /// is <see cref="ArrayFirmwareFlash.Deferral"/>, which is built after the catalog this approval
+    /// is part of.
+    /// </remarks>
+    public Func<string?>? Waiting { get; init; }
+
     /// <summary>The authorisation somebody agreed to, or null.</summary>
     public string? ApprovedFor
     {
@@ -590,114 +808,119 @@ public sealed class ArrayFlashApproval
     /// <summary>What is on the frame's screen right now, or null.</summary>
     public ArrayFlashPrompt? Prompt => _hub.Current.ArrayFlash;
 
-    /// <summary>Whether a hold on the panel would answer a firmware screen right now.</summary>
-    /// <remarks>
-    /// The predicate <c>TouchRetry</c> asks before it decides what a completed hold means. It is a
-    /// question about the screen rather than about the flash, so a screen with no affordance — a
-    /// write in progress — answers false and a hold there does nothing at all.
-    /// </remarks>
-    public bool Awaiting => Prompt is { Affordance: not null };
-
-    /// <summary>How long the hold on offer is, or null when nothing is on offer.</summary>
-    public TimeSpan? Hold => Prompt is { Affordance: not null } prompt ? prompt.Hold : null;
+    /// <summary>Whether this class has a screen, on the panel or put aside for a moment.</summary>
+    public bool Engaged
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _screen is not ArrayFlashPhase.Idle;
+            }
+        }
+    }
 
     /// <summary>Whether this frame's panel can answer at all.</summary>
     public bool Answerable => _hub.Current.Touch.Available;
 
     /// <summary>
-    /// Asks the person at the frame, or reports that the asking window has closed for now.
+    /// What a finger resting on the panel means while one of these screens is up, or null.
     /// </summary>
-    /// <param name="authorisation">The exact authorisation an approval would be bound to.</param>
-    /// <returns>Whether the screen is asking right now.</returns>
-    public bool Ask(string authorisation)
+    /// <remarks>
+    /// The console draws no buttons, so its two answers are two lengths of one hold (decision 94).
+    /// It is composed from the prompt that is on the panel, so the seconds counted, the words beside
+    /// the bar and what the release does are one decision.
+    /// </remarks>
+    public TouchAsk? OnPanel()
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(authorisation);
-
-        var now = _clock.UtcNow;
-
-        lock (_gate)
+        if (Prompt is not { Affordance: { Length: > 0 } affordance } prompt)
         {
-            // A different authorisation is a different question, so it gets a fresh window rather
-            // than inheriting the rest the previous one earned by going unanswered.
-            if (!string.Equals(_asked, authorisation, StringComparison.Ordinal))
-            {
-                _asked = authorisation;
-                _askingSince = null;
-                _restingUntil = null;
-            }
-
-            if (_restingUntil is { } until && now < until)
-            {
-                return false;
-            }
-
-            if (_askingSince is not { } since)
-            {
-                _askingSince = now;
-                _log.Info(
-                    "A firmware write is authorised on this frame, and the screen is asking whoever is standing in "
-                    + "front of it to agree to it. Nothing will be written until somebody does.");
-            }
-            else if (now - since >= AskWindow)
-            {
-                _askingSince = null;
-                _restingUntil = now + RestWindow;
-                _log.Warn(
-                    "Nobody at the frame agreed to the authorised firmware write within "
-                    + string.Create(CultureInfo.InvariantCulture, $"{AskWindow.TotalMinutes:F0} minutes")
-                    + ", so the screen has gone back to the product. The authorisation is still armed and the frame "
-                    + "will ask again later.");
-                Publish(null);
-                return false;
-            }
+            return null;
         }
 
-        Publish(ArrayFlashVoice.Asking(Answerable, _hub.Current.Contact));
-        return true;
+        var seen = ArrayFlashVoice.NameOf(prompt.Phase);
+
+        return new TouchAsk(
+            $"answering the microphone screen ({affordance})",
+            prompt.Hold,
+            () => Answer("a hold on the panel", seen))
+        {
+            ShutdownAt = prompt.ShutdownLabel is null ? null : TouchRetry.ShutdownHold,
+        };
     }
 
     /// <summary>
-    /// Ends the rest window, so the next look asks again — <b>a person has arrived</b>.
+    /// Puts the question on the screen, where it stays until somebody answers it.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>The trap this closes only appeared once consent became a rung of the graph.</b> The screen
-    /// asks for <see cref="AskWindow"/> and then rests for <see cref="RestWindow"/>, which used to
-    /// be invisible: a resting frame went back to showing photographs and the authorisation simply
-    /// waited. Now <c>firmware.xvf3800.consent</c> has escalated, so a resting frame shows the
-    /// stopped-frame screen naming the consent it is waiting for — and offers <i>try again</i>,
-    /// which resets the attempt budget and produces the identical screen, because nothing woke the
-    /// question. Somebody standing in front of it would have had no way to say yes for six hours.
-    /// </para>
-    /// <para>
-    /// A retry is somebody arriving at the frame, which is the exact condition the rest window
-    /// exists to wait for, so it is reached from the one reset every surface already shares
-    /// (decision 72). It does not clear which authorisation was asked about: that is the question's
-    /// identity, and a different one gets a fresh window of its own in <see cref="Ask"/>.
-    /// </para>
-    /// </remarks>
-    public void Wake()
+    /// <param name="authorisation">The exact authorisation an approval would be bound to.</param>
+    /// <param name="facts">What was detected on this frame, and what would be written to it.</param>
+    public void Ask(string authorisation, IReadOnlyList<ArrayFlashFact>? facts = null)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(authorisation);
+
+        bool replaced;
+
         lock (_gate)
         {
-            _askingSince = null;
-            _restingUntil = null;
+            // A write that is running owns the panel, whatever a look that began before it says; and
+            // a yes that arrived while that look was under way has already answered it.
+            if (_screen is ArrayFlashPhase.Writing
+                || string.Equals(_approvedFor, authorisation, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            if (_screen is not ArrayFlashPhase.Asking || !string.Equals(_asked, authorisation, StringComparison.Ordinal))
+            {
+                _log.Info(
+                    "A firmware write is authorised on this frame, and the screen is asking whoever is standing in "
+                    + "front of it to agree to it. The question stays until it is answered, and nothing is written "
+                    + "before that.");
+            }
+
+            // A new question takes over from an outcome nobody acknowledged. Somebody has decided
+            // what happens next, and the outcome itself is in the event trail and the journal.
+            replaced = _screen is ArrayFlashPhase.Succeeded or ArrayFlashPhase.Failed;
+
+            _screen = ArrayFlashPhase.Asking;
+            _asked = authorisation;
+            _facts = facts ?? [];
         }
+
+        if (replaced)
+        {
+            Remember(ArrayFlashPhase.Idle);
+        }
+
+        Paint();
     }
 
     /// <summary>Records that this exact write was agreed to, and by what.</summary>
-    public void Approve(string authorisation, string how)
+    /// <param name="authorisation">The authorisation the agreement is bound to.</param>
+    /// <param name="how">Who agreed, for the journal.</param>
+    /// <param name="fromAfar">Whether the yes came from the Fleet Manager instead of from the room.</param>
+    /// <remarks>
+    /// A question that is on the panel gives way to a screen that says the update is about to start.
+    /// The write begins with the frame's next pass, which reads the whole frame first, and those
+    /// seconds used to show a stopped frame saying that nobody had agreed yet.
+    /// </remarks>
+    public void Approve(string authorisation, string how, bool fromAfar = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(authorisation);
 
         lock (_gate)
         {
             _approvedFor = authorisation;
-            _askingSince = null;
-            _restingUntil = null;
+
+            if (_screen is ArrayFlashPhase.Asking)
+            {
+                _screen = ArrayFlashPhase.Agreed;
+                _fromAfar = fromAfar;
+            }
         }
 
         _log.Info($"The firmware write on this frame was agreed to: {how}.");
+        Paint();
 
         // After the record and outside the lock. The reset walks the journal and logs, and holding
         // this class's gate across it would put the frame's screen and the reconcile ledger behind
@@ -707,43 +930,73 @@ public sealed class ArrayFlashApproval
 
     /// <summary>Takes the affordance currently on screen, whatever it is.</summary>
     /// <param name="source">Which surface the press came from, for the journal.</param>
+    /// <param name="seen">
+    /// Which screen the person was looking at, by <see cref="ArrayFlashVoice.NameOf"/>'s name, or
+    /// null from a page too old to say.
+    /// </param>
     /// <returns>Whether anything was taken.</returns>
     /// <remarks>
     /// One entry point for both surfaces and both meanings. The console reaches it by a hold and the
-    /// browser by a button, and which of <i>yes, go ahead</i> and <i>OK, put this away</i> it means
-    /// is decided by what is on the screen rather than by which caller arrived — so the two surfaces
-    /// cannot come to offer different things, and a press can never mean something other than what
-    /// the sentence above it said.
+    /// browser by a button, and which of <i>Yes</i> and <i>OK</i> it means is decided by what is on
+    /// the screen. A press that names a different screen does nothing, and a press that names none
+    /// can put an outcome away and can never agree to a write.
     /// </remarks>
-    public bool Answer(string source)
+    public bool Answer(string source, string? seen)
     {
-        if (Prompt is not { Affordance: not null } prompt)
+        if (Prompt is not { Affordance: not null })
         {
             return false;
         }
 
-        if (prompt.Phase is ArrayFlashPhase.Asking)
-        {
-            string? asked;
-            lock (_gate)
-            {
-                asked = _asked;
-            }
+        string? asked = null;
+        bool stale;
 
-            if (asked is not { Length: > 0 })
+        lock (_gate)
+        {
+            if (_aside || _screen is ArrayFlashPhase.Idle or ArrayFlashPhase.Agreed or ArrayFlashPhase.Writing)
             {
                 return false;
             }
 
+            stale = seen is null
+                ? _screen is ArrayFlashPhase.Asking
+                : !string.Equals(seen, ArrayFlashVoice.NameOf(_screen), StringComparison.Ordinal);
+
+            if (!stale && _screen is ArrayFlashPhase.Asking)
+            {
+                asked = _asked;
+            }
+        }
+
+        if (stale)
+        {
+            _log.Info(
+                $"A press on the firmware screen was ignored ({source}): it was made on the "
+                + $"'{seen ?? "unnamed"}' screen, and that is not the one this frame is showing.");
+            return false;
+        }
+
+        if (asked is { Length: > 0 })
+        {
             Approve(asked, $"somebody at the frame agreed to it on the panel ({source})");
-            Publish(null);
             return true;
         }
 
-        _log.Info($"The firmware screen was put away at the frame ({source}).");
-        Dismiss();
-        return true;
+        return Acknowledge($"at the frame ({source})");
     }
+
+    /// <summary>
+    /// Puts an outcome away because the Fleet Manager asked this frame to try again, on a frame
+    /// nobody can touch.
+    /// </summary>
+    /// <remarks>
+    /// An outcome stays until it is acknowledged, and a frame without a touchscreen offers no way to
+    /// do that. The retry is the one press that reaches such a frame. A frame whose panel works keeps
+    /// its outcome, because the person it is addressed to can still read it and press.
+    /// </remarks>
+    /// <returns>Whether anything was put away.</returns>
+    public bool AcknowledgeFromAfar() =>
+        !Answerable && Acknowledge("by a retry from the Fleet Manager, because this frame has no touchscreen");
 
     /// <summary>
     /// Claims the screen for a write that is about to start, and publishes nothing.
@@ -755,11 +1008,11 @@ public sealed class ArrayFlashApproval
     /// <remarks>
     /// <para>
     /// <b>Claiming and painting are separated because only one of them is safe on the writing
-    /// thread.</b> This is an interlocked increment and returns immediately;
-    /// <see cref="Publish"/> calls every hub subscriber synchronously, and on a frame those
-    /// subscribers write a frame to <c>/dev/tty8</c> and send one to the browser. So the write's own
-    /// task takes the epoch here and never publishes again until the write is over — every frame in
-    /// between is drawn by <see cref="ArrayFlashProgressPump"/>, on a task of its own.
+    /// thread.</b> This moves a number under a lock that is never held across a publish, and
+    /// returns. A repaint reaches every hub subscriber, and on a frame those write a frame to
+    /// <c>/dev/tty8</c> and send one to the browser. So the write's own task takes the epoch here
+    /// and never publishes again until the write is over — every frame in between is drawn by
+    /// <see cref="ArrayFlashProgressPump"/>, on a task of its own.
     /// </para>
     /// <para>
     /// <b>The epoch is what stops a late frame resurrecting a finished write.</b> The pump is
@@ -771,12 +1024,25 @@ public sealed class ArrayFlashApproval
     /// </remarks>
     public long BeginWriting(int attempt = 1)
     {
+        long epoch;
+        bool stale;
+
         lock (_gate)
         {
             _attempt = attempt;
+            _progress = null;
+            stale = _screen is ArrayFlashPhase.Succeeded or ArrayFlashPhase.Failed;
+            epoch = ++_writing;
         }
 
-        return Interlocked.Increment(ref _writing);
+        if (stale)
+        {
+            // The outcome of an earlier write, on a frame where nobody was asked about this one. It
+            // must not come back up if the power goes during the write that is about to start.
+            Remember(ArrayFlashPhase.Idle);
+        }
+
+        return epoch;
     }
 
     /// <summary>Shows the write-in-progress screen, with whatever is known about it so far.</summary>
@@ -784,21 +1050,21 @@ public sealed class ArrayFlashApproval
     /// <param name="progress">How far it has got, or null before anything is known.</param>
     public void Writing(long epoch, ArrayFlashProgress? progress = null)
     {
-        if (Interlocked.Read(ref _writing) != epoch)
+        lock (_gate)
         {
-            return;
+            if (_writing != epoch)
+            {
+                return;
+            }
+
+            _screen = ArrayFlashPhase.Writing;
+            _progress = progress;
         }
 
-        Publish(ArrayFlashVoice.Writing(progress, Attempt));
+        Paint();
     }
 
     /// <summary>Which write of the operation is on the screen, counting from one.</summary>
-    /// <remarks>
-    /// Held here rather than passed through every publish because <see cref="Refresh"/> recomposes a
-    /// screen from what is true now, and a refresh that had forgotten the attempt would take the
-    /// "trying again" sentence off the panel and the next beat would put it back — a screen that
-    /// blinks between two truths being worse than either.
-    /// </remarks>
     public int Attempt
     {
         get
@@ -812,129 +1078,293 @@ public sealed class ArrayFlashApproval
 
     /// <summary>Recomposes the current screen from what is true now.</summary>
     /// <remarks>
+    /// <para>
     /// <b>Both facts a screen is composed from can arrive after it goes up.</b> The touchscreen is
-    /// found by a watch of its own — two file reads, on its own cadence, and there is no ordering
-    /// between that and the first look at the authorisation — so a screen composed a moment too
-    /// early tells a household its panel cannot be touched while they are touching it. And the
-    /// operator's name and telephone number arrive over the link (decision 71), so a recovery screen
-    /// that went up before the first settings push would name nobody, which is the one screen where
-    /// naming somebody is the last step of the instructions. Recomposing costs one string
-    /// comparison, and <see cref="Publish"/> drops it when nothing has changed.
+    /// found by a watch of its own, with no ordering between that and the first look at the
+    /// authorisation, so a screen composed a moment too early tells a household its panel cannot be
+    /// touched while they are touching it. And the operator's name and telephone number arrive over
+    /// the link (decision 71). Recomposing costs one string comparison, and nothing is published
+    /// when nothing has changed.
+    /// </para>
+    /// <para>
+    /// It is also what puts an outcome from before the restart back on the panel, and what corrects
+    /// one: <c>firmware.xvf3800.verified</c> looks at the unit again after the restart, and the
+    /// screen must not say <i>it worked</i> over a frame that has just found out that it did not.
+    /// </para>
     /// </remarks>
     public void Refresh()
     {
-        if (Prompt is not { } prompt)
+        Correct();
+        Paint();
+    }
+
+    /// <summary>Lets the panel show something more urgent, and keeps this class's screen for later.</summary>
+    /// <remarks>
+    /// Somebody's conversation, or the restart into a new agent. A write in progress is never put
+    /// aside: it is the one screen somebody has to be able to read at any moment.
+    /// </remarks>
+    public void StepAside()
+    {
+        lock (_gate)
         {
-            return;
+            _aside = true;
         }
 
-        var contact = _hub.Current.Contact;
+        Paint();
+    }
 
-        Publish(prompt.Phase switch
+    /// <summary>Puts back whatever <see cref="StepAside"/> hid.</summary>
+    /// <remarks>
+    /// A yes given just before the interruption is acted on now, so the reset that starts the pass
+    /// is asked for again: the pass that ran during the call saw a write that was waiting, and left
+    /// it alone.
+    /// </remarks>
+    public void Return()
+    {
+        string? resumed = null;
+
+        lock (_gate)
         {
-            ArrayFlashPhase.Asking => ArrayFlashVoice.Asking(Answerable, contact),
+            if (_aside && _screen is ArrayFlashPhase.Agreed)
+            {
+                resumed = _approvedFor;
+            }
 
-            // Recomposed from the progress the screen already carries, never from nothing. A
-            // refresh that dropped it would take the bar off the panel every time the touchscreen
-            // watch or a settings push happened to land mid-write, and put it back on the next
-            // reading — a screen that blinks between "41% done" and "getting ready" is worse than
-            // one that never moved.
-            ArrayFlashPhase.Writing => ArrayFlashVoice.Writing(prompt.Progress, Attempt),
-            ArrayFlashPhase.Succeeded => ArrayFlashVoice.Finished(true, Answerable, contact),
-            ArrayFlashPhase.Failed => ArrayFlashVoice.Finished(false, Answerable, contact),
-            ArrayFlashPhase.Unfinished => ArrayFlashVoice.Unfinished(Answerable, contact),
-            _ => prompt,
-        });
+            _aside = false;
+        }
+
+        Refresh();
+
+        if (resumed is { Length: > 0 })
+        {
+            Agreed?.Invoke(resumed);
+        }
     }
 
     /// <summary>Shows the outcome, and leaves it there until somebody acknowledges it.</summary>
     public void Finished(bool succeeded)
     {
-        // Before the screen is taken, not after. The progress pump is never waited for — waiting on
-        // it is exactly the coupling this feature exists to avoid — so a frame it had already
-        // composed can arrive after this line. Moving the epoch on here is what makes that frame a
-        // no-op instead of a write-in-progress screen drawn over a finished one.
-        Interlocked.Increment(ref _writing);
+        var outcome = succeeded ? ArrayFlashPhase.Succeeded : ArrayFlashPhase.Failed;
 
         lock (_gate)
         {
+            // The epoch moves with the screen. The progress pump is never waited for — waiting on it
+            // is exactly the coupling this feature exists to avoid — so a frame it had already
+            // composed can arrive after this line, and this is what makes it a no-op instead of a
+            // write-in-progress screen drawn over a finished one.
+            _writing++;
             _approvedFor = null;
             _asked = null;
-            _askingSince = null;
-            _restingUntil = null;
+            _beforeRestart = true;
+            _screen = outcome;
         }
 
-        Publish(ArrayFlashVoice.Finished(succeeded, Answerable, _hub.Current.Contact));
+        // Kept before it is shown. The frame restarts seconds from now, and an outcome that was only
+        // ever painted is one nobody has read.
+        Remember(outcome);
+        Paint();
     }
 
     /// <summary>Shows the screen for a frame whose previous write did not finish.</summary>
     /// <remarks>
-    /// It took a <c>bool arrayAttached</c> until 2026-08-24 and chose between two screens with it:
-    /// a unit still on the bus got "the frame cannot tell", and a unit that had not come back got
-    /// the Safe Mode gesture. The second screen went with this project's Safe Mode support, so the
-    /// distinction has nothing left to decide and the argument went with it.
+    /// Once somebody has acknowledged it, it stays away until the agent starts again. The marker
+    /// behind it is on the card and only a person removes it, so every start says it once more.
     /// </remarks>
     public void Interrupted()
     {
-        var now = _clock.UtcNow;
-
         lock (_gate)
         {
-            if (_restingUntil is { } until && now < until)
+            if (_interruptionSeen)
             {
                 return;
             }
+
+            // Whatever this class was showing is over: a frame that starts with the marker on its
+            // card writes nothing until somebody has removed it.
+            _writing++;
+            _screen = ArrayFlashPhase.Unfinished;
         }
 
-        Publish(ArrayFlashVoice.Unfinished(Answerable, _hub.Current.Contact));
+        Paint();
     }
 
-    /// <summary>Clears any screen this owns. The ordinary end of every tick that writes nothing.</summary>
+    /// <summary>Takes the question away. The ordinary end of every look that has nothing to ask.</summary>
     /// <remarks>
+    /// <para>
     /// <b>It clears the question and nothing else.</b> A completed or interrupted write's screen is
-    /// not a question and is never taken away by a tick: it stays until somebody takes its
-    /// affordance, on both outcomes, which is the operator's decision and the reason there is no
-    /// linger left in this class. So every caller can go on ending its tick with this call and none
-    /// of them can silently retire a result.
+    /// not a question and is never taken away by a tick: it stays until somebody acknowledges it, on
+    /// both outcomes. So every caller can go on ending its tick with this call and none of them can
+    /// silently retire a result.
+    /// </para>
+    /// <para>
+    /// A yes goes with the question it answered. The next write of the same authorisation asks
+    /// again, because whoever agreed to this one may have left the room by then.
+    /// </para>
     /// </remarks>
     public void Withdraw()
     {
-        if (Prompt is not { Phase: ArrayFlashPhase.Asking })
+        lock (_gate)
+        {
+            _approvedFor = null;
+
+            if (_screen is not (ArrayFlashPhase.Asking or ArrayFlashPhase.Agreed))
+            {
+                return;
+            }
+
+            _screen = ArrayFlashPhase.Idle;
+        }
+
+        Paint();
+    }
+
+    /// <summary>Puts an outcome away because somebody has read it.</summary>
+    private bool Acknowledge(string how)
+    {
+        lock (_gate)
+        {
+            if (_screen is not (ArrayFlashPhase.Succeeded or ArrayFlashPhase.Failed or ArrayFlashPhase.Unfinished))
+            {
+                return false;
+            }
+
+            _interruptionSeen |= _screen is ArrayFlashPhase.Unfinished;
+            _screen = ArrayFlashPhase.Idle;
+
+            // For the same reason Finished does it: whatever takes the screen away wins over a
+            // progress frame that was already in flight when it did.
+            _writing++;
+        }
+
+        _log.Info($"The firmware screen was put away {how}.");
+        Remember(ArrayFlashPhase.Idle);
+        Paint();
+        return true;
+    }
+
+    /// <summary>Brings an outcome from before the restart in line with what the unit says after it.</summary>
+    private void Correct()
+    {
+        var verdict = _hub.Current.Resources
+            .FirstOrDefault(row => string.Equals(row.Name, ArrayFlashVerifiedResource.ResourceName, StringComparison.Ordinal))
+            ?.Kind;
+
+        var measured = verdict switch
+        {
+            ResourceStatusKind.InSync => ArrayFlashPhase.Succeeded,
+            { } kind when kind.HasGivenUp() => ArrayFlashPhase.Failed,
+            _ => ArrayFlashPhase.Idle,
+        };
+
+        lock (_gate)
+        {
+            // Never before the restart: until then the rows on the hub are the ones from the pass
+            // that did the writing, and they say what was true before it.
+            if (_beforeRestart
+                || measured is ArrayFlashPhase.Idle
+                || measured == _screen
+                || _screen is not (ArrayFlashPhase.Succeeded or ArrayFlashPhase.Failed))
+            {
+                return;
+            }
+
+            _screen = measured;
+        }
+
+        _log.Info(
+            "The microphone unit was looked at again after the restart, and the outcome on this frame's screen now "
+            + $"says '{ArrayFlashVoice.NameOf(measured)}'.");
+        Remember(measured);
+    }
+
+    /// <summary>The outcome an earlier process left for somebody to read, or nothing.</summary>
+    private ArrayFlashPhase Remembered()
+    {
+        var kept = Guarded(() => _store?.ReadText(ResultFileName)?.Trim());
+
+        return string.Equals(kept, ArrayFlashVoice.NameOf(ArrayFlashPhase.Succeeded), StringComparison.Ordinal)
+            ? ArrayFlashPhase.Succeeded
+            : string.Equals(kept, ArrayFlashVoice.NameOf(ArrayFlashPhase.Failed), StringComparison.Ordinal)
+                ? ArrayFlashPhase.Failed
+                : ArrayFlashPhase.Idle;
+    }
+
+    /// <summary>Keeps an outcome for after the restart, or forgets it.</summary>
+    private void Remember(ArrayFlashPhase outcome) => Guarded(() =>
+    {
+        if (outcome is ArrayFlashPhase.Idle)
+        {
+            _store?.Delete(ResultFileName);
+        }
+        else
+        {
+            _store?.WriteText(ResultFileName, ArrayFlashVoice.NameOf(outcome) + "\n");
+        }
+
+        return null;
+    });
+
+    /// <summary>A card that cannot be read or written costs a screen, and never a write.</summary>
+    private string? Guarded(Func<string?> work)
+    {
+        try
+        {
+            return work();
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            _log.Warn($"The outcome of a firmware write could not be kept or read back: {exception.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>What this class's state looks like on the panel, given everything else on the frame.</summary>
+    private ArrayFlashPrompt? Compose(AgentStatus status)
+    {
+        var answerable = status.Touch.Available;
+
+        lock (_gate)
+        {
+            if (_screen is ArrayFlashPhase.Writing)
+            {
+                return ArrayFlashVoice.Writing(_progress, _attempt);
+            }
+
+            if (_aside)
+            {
+                return null;
+            }
+
+            return _screen switch
+            {
+                ArrayFlashPhase.Asking => ArrayFlashVoice.Asking(answerable, status.Contact, _facts),
+                ArrayFlashPhase.Agreed => ArrayFlashVoice.Agreed(_fromAfar),
+                ArrayFlashPhase.Succeeded or ArrayFlashPhase.Failed => ArrayFlashVoice.Finished(
+                    _screen is ArrayFlashPhase.Succeeded,
+                    answerable,
+                    status.Contact,
+                    _beforeRestart),
+                ArrayFlashPhase.Unfinished => ArrayFlashVoice.Unfinished(answerable, status.Contact),
+                _ => null,
+            };
+        }
+    }
+
+    /// <summary>Publishes this class's state, when it differs from what is on the panel.</summary>
+    /// <remarks>
+    /// <b>Composed inside the hub's own update, so the last repaint to land is also the newest.</b>
+    /// The hub's lock is taken first and this class's second, here and everywhere: nothing in this
+    /// file touches the hub while holding <see cref="_gate"/>.
+    /// </remarks>
+    private void Paint()
+    {
+        var current = _hub.Current;
+
+        if (string.Equals(current.ArrayFlash?.Signature, Compose(current)?.Signature, StringComparison.Ordinal))
         {
             return;
         }
 
-        lock (_gate)
-        {
-            _askingSince = null;
-        }
-
-        Publish(null);
-    }
-
-    /// <summary>Puts the current screen away and rests before showing another.</summary>
-    private void Dismiss()
-    {
-        // For the same reason Finished does it: whatever takes the screen away wins over a progress
-        // frame that was already in flight when it did.
-        Interlocked.Increment(ref _writing);
-
-        lock (_gate)
-        {
-            _askingSince = null;
-            _restingUntil = _clock.UtcNow + RestWindow;
-        }
-
-        Publish(null);
-    }
-
-    private void Publish(ArrayFlashPrompt? prompt)
-    {
-        if (string.Equals(_hub.Current.ArrayFlash?.Signature, prompt?.Signature, StringComparison.Ordinal))
-        {
-            return;
-        }
-
-        _hub.Publish(status => status with { ArrayFlash = prompt });
+        _hub.Publish(status => status with { ArrayFlash = Compose(status) });
     }
 }

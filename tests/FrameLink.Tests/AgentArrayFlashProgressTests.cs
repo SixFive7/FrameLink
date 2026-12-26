@@ -717,7 +717,7 @@ public sealed class AgentArrayFlashProgressTests
         // abandoned task for the life of the process, which is the right way round: a partial write
         // can destroy hardware somebody has to travel to, and a leaked task cannot.
         var hub = new AgentStatusHub(AgentStatusFactory.Green());
-        var approval = new ArrayFlashApproval(hub, new ManualClock(), new RecordingLog());
+        var approval = new ArrayFlashApproval(hub, new RecordingLog());
         var box = new ArrayFlashProgressBox(933_888);
 
         using var gate = new ManualResetEventSlim(false);
@@ -768,7 +768,7 @@ public sealed class AgentArrayFlashProgressTests
         // elapsed reading is one this test holds, so both assertions below are now about the rule
         // rather than about the scheduler.
         var hub = new AgentStatusHub(AgentStatusFactory.Green());
-        var approval = new ArrayFlashApproval(hub, new ManualClock(), new RecordingLog());
+        var approval = new ArrayFlashApproval(hub, new RecordingLog());
         var box = new ArrayFlashProgressBox(933_888);
         var elapsed = TimeSpan.FromSeconds(7);
         var pump = ArrayFlashProgressPump.Manual(approval, box, new RecordingLog(), elapsed: () => elapsed);

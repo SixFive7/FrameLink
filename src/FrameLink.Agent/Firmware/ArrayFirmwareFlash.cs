@@ -72,6 +72,16 @@ public enum ArrayFlashRefusal
     /// The unit on the bus is not one this build has been told about (<see cref="ArrayHardwareGate"/>).
     /// </summary>
     ArrayNotRecognised,
+
+    /// <summary>
+    /// The frame has stopped on something else, or has not got as far as the question. Deferred.
+    /// </summary>
+    /// <remarks>
+    /// A yes on a frame that has given up on another step would start nothing, because the pass stays
+    /// stopped. So the frame names that step instead of asking a question whose answer it could not
+    /// act on.
+    /// </remarks>
+    AnotherStepFirst,
 }
 
 /// <summary>
@@ -205,6 +215,17 @@ public sealed record ArrayFlashServices
 
     /// <summary>Whether a new agent binary is staged and this process is about to restart.</summary>
     public Func<bool>? RestartPending { get; init; }
+
+    /// <summary>
+    /// How far the reconcile pass has got towards the question, or null where there is no pass.
+    /// </summary>
+    /// <remarks>
+    /// The question may only stand on a frame that is standing still for it: everything stops until
+    /// somebody answers, and it is the consent step in the graph that does the stopping. Raised any
+    /// earlier, the question would sit on top of a frame that was still changing and restarting
+    /// itself underneath it.
+    /// </remarks>
+    public Func<ArrayFlashTurn>? Turn { get; init; }
 }
 
 /// <summary>
@@ -375,6 +396,14 @@ public sealed class ArrayFirmwareFlash
     /// </remarks>
     public static readonly TimeSpan PromptInterval = TimeSpan.FromSeconds(5);
 
+    /// <summary>How long a report to the Fleet Manager may take before this class goes on without it.</summary>
+    /// <remarks>
+    /// A send on a dead connection has no deadline of its own. Nothing here may wait for one: not the
+    /// write's outcome, and not the loop that takes the question off the panel when a call starts.
+    /// The report itself carries on, and is kept on the card when it does not get through.
+    /// </remarks>
+    public static readonly TimeSpan ReportPatience = TimeSpan.FromSeconds(30);
+
     /// <summary>How long the array is given to come back after the write.</summary>
     /// <remarks>
     /// The write itself is reported upstream at about thirty seconds and has never been measured in
@@ -508,14 +537,11 @@ public sealed class ArrayFirmwareFlash
             var attached = XvfArrayUsb.Attached(_services.Files);
             _services.Approval.Interrupted();
 
-            // Not withdrawn, and that is the operator's decision rather than an omission. This
-            // screen used to be bounded by the same fifteen-minute linger every completed screen
-            // had, because a frame whose marker only a person can remove would otherwise cover a
-            // household's photos indefinitely. The linger is gone: an unfinished write is the one
-            // state on this frame that nothing can measure and nothing will retry, so it stays on
-            // the panel until somebody acknowledges it. Once acknowledged it rests and then comes
-            // back, so the condition is still named repeatedly rather than once, which is what
-            // §1.2 principle 3 asks for.
+            // Not withdrawn, and that is the operator's decision rather than an omission. An
+            // unfinished write is the one state on this frame that nothing can measure and nothing
+            // will retry, so it stays on the panel until somebody acknowledges it. The marker stays
+            // behind it, so every later start of the agent says it once more, which is what §1.2
+            // principle 3 asks for.
             return await RefuseAsync(
                 ArrayFlashRefusal.PreviousFlashUnfinished,
                 "A previous firmware write on this frame never finished — "
@@ -555,12 +581,15 @@ public sealed class ArrayFirmwareFlash
 
         // Deferrals, before anything is spent. Both of these are ordinary and both come back on the
         // next tick with the authorisation still armed. Both also take the screen back: a firmware
-        // question must never be sitting on top of a call somebody has just started.
+        // question must never be sitting on top of a call somebody has just started. It is put aside
+        // rather than withdrawn, so it is back as soon as the call is over.
         if (Deferral() is { } deferred)
         {
-            _services.Approval.Withdraw();
+            _services.Approval.StepAside();
             return Quiet(deferred.Kind, deferred.Why);
         }
+
+        _services.Approval.Return();
 
         if (await PreflightAsync(cancellationToken).ConfigureAwait(false) is { } refusal)
         {
@@ -578,8 +607,7 @@ public sealed class ArrayFirmwareFlash
             // puts one up. An unrecognised unit is narrated by `firmware.xvf3800.recognised`, which
             // is a rung of the graph and escalates — so the full-screen message is the reconciler's
             // stopped-frame narration, composed from the same ruling this refusal carries. A second
-            // screen of this class's own would be decision 83's two surfaces disagreeing, and it
-            // would be built on an ask window that is being removed.
+            // screen of this class's own would be decision 83's two surfaces disagreeing.
             _services.Approval.Withdraw();
 
             return await RefuseAsync(refusal.Kind, refusal.Why, cancellationToken).ConfigureAwait(false);
@@ -620,12 +648,18 @@ public sealed class ArrayFirmwareFlash
         ArrayFlashAuthorisation parsed,
         CancellationToken cancellationToken)
     {
+        if (string.Equals(_services.Approval.ApprovedFor, authorisation, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
         if (parsed.BypassesLocalApproval(_services.DeviceId))
         {
             _services.Approval.Approve(
                 authorisation,
                 "the fleet operator authorised it unattended for this device, accepting that "
-                + string.Join(" ", UnattendedWarning));
+                + string.Join(" ", UnattendedWarning),
+                fromAfar: true);
             return null;
         }
 
@@ -637,29 +671,62 @@ public sealed class ArrayFirmwareFlash
                 + "will be asked, exactly as they would have been without it.");
         }
 
-        if (string.Equals(_services.Approval.ApprovedFor, authorisation, StringComparison.Ordinal))
+        if (_services.Turn?.Invoke() is { Reached: false } turn)
         {
-            return null;
+            _services.Approval.Withdraw();
+
+            return turn.StoppedOn is { Length: > 0 } other
+                ? await RefuseAsync(
+                    ArrayFlashRefusal.AnotherStepFirst,
+                    $"A firmware write is authorised on this frame, and the frame has stopped on '{other}'. A yes "
+                    + "could not start anything while it is stopped there, so the question comes up once that step "
+                    + "is in order. The authorisation is still armed.",
+                    cancellationToken).ConfigureAwait(false)
+                : Quiet(
+                    ArrayFlashRefusal.AnotherStepFirst,
+                    "A firmware write is authorised on this frame, and the frame has not got as far as asking for it "
+                    + "yet.");
         }
 
-        var asking = _services.Approval.Ask(authorisation);
+        _services.Approval.Ask(authorisation, Facts());
 
         return await RefuseAsync(
             ArrayFlashRefusal.AwaitingLocalApproval,
-            asking
-                ? _services.Approval.Answerable
-                    ? "A firmware write is authorised on this frame and is waiting for somebody standing at it to "
-                        + "agree to it on the screen. Mains loss during the write is the one hazard nothing in this "
-                        + "product can guard against, so the write does not start until a person has said they will "
-                        + "not take the power away."
-                    : "A firmware write is authorised on this frame, and this frame has no touchscreen — so nobody "
-                        + "can agree to it here and nothing will be written. Either give the frame a working panel, "
-                        + "or authorise the write unattended for this device by adding '"
-                        + UnattendedPrefix + _services.DeviceId + "' to the authorisation's ticket, which accepts "
-                        + "that " + string.Join(" ", UnattendedWarning)
-                : "A firmware write is authorised on this frame and nobody at the frame has agreed to it. The screen "
-                    + "has gone back to the product for now and will ask again later; the authorisation is still armed.",
+            _services.Approval.Answerable
+                ? "A firmware write is authorised on this frame and is waiting for somebody standing at it to "
+                    + "agree to it on the screen. Mains loss during the write is the one hazard nothing in this "
+                    + "product can guard against, so the write does not start until a person has said they will "
+                    + "not take the power away. The frame does nothing else until then."
+                : "A firmware write is authorised on this frame, and this frame has no touchscreen — so nobody "
+                    + "can agree to it here and nothing will be written. Either give the frame a working panel, "
+                    + "or authorise the write unattended for this device by adding '"
+                    + UnattendedPrefix + _services.DeviceId + "' to the authorisation's ticket, which accepts "
+                    + "that " + string.Join(" ", UnattendedWarning),
             cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>What was found on this frame and what would be written, for the question.</summary>
+    /// <remarks>
+    /// The operator asked for exactly these three: what hardware is detected, what firmware is
+    /// detected, and what the frame wants to do. The unit's name comes from the one entry of the
+    /// allowlist it matched, so the screen can only name a unit the hardware gate has recognised, and
+    /// the serial number is there because two of these units look the same.
+    /// </remarks>
+    private ArrayFlashFact[] Facts()
+    {
+        var unit = Identity ?? default;
+        var known = ArrayHardwareGate.Allowlist.FirstOrDefault(profile => profile.Covers(unit));
+
+        return
+        [
+            new ArrayFlashFact(
+                "Found",
+                (known?.Name ?? "a microphone unit") + ", serial number " + (unit.Serial ?? "unreadable")),
+            new ArrayFlashFact("Runs now", "firmware " + Dotted(unit.DescriptorVersion ?? unit.ControlVersion)),
+            new ArrayFlashFact("Will write", "firmware " + Dotted(_services.Installer.Pin.Target.Version)),
+        ];
+
+        static string Dotted(string? version) => version?.Replace(' ', '.') ?? "that cannot be read";
     }
 
     /// <summary>
@@ -668,31 +735,36 @@ public sealed class ArrayFirmwareFlash
     /// <remarks>
     /// <b>The cheap half of a tick, and the only half worth running quickly.</b> A firmware question
     /// covers whatever the panel was showing, and the one thing it may never cover is somebody's
-    /// conversation — so between full ticks this runs on a short cadence and does exactly one thing.
-    /// A full tick would re-hash six megabytes of pinned images and start three control-tool
-    /// processes against the device the reconciler is also reading, every few seconds, for as long
-    /// as a household took to answer a question.
+    /// conversation — so between full ticks this runs on a short cadence and only looks at what other
+    /// parts of the agent already know. A full tick would re-hash six megabytes of pinned images and
+    /// start three control-tool processes against the device the reconciler is also reading, every
+    /// few seconds, for as long as a household took to answer a question.
     /// </remarks>
     /// <returns>Whether a screen was taken away.</returns>
     public bool StandDown()
     {
-        if (_services.Approval.Prompt is null)
+        var showing = _services.Approval.Prompt is not null;
+
+        if (Deferral() is not null)
         {
-            return false;
+            _services.Approval.StepAside();
+            return showing && _services.Approval.Prompt is null;
         }
 
-        if (_services.CallActive?.Invoke() == true || _services.RestartPending?.Invoke() == true)
+        // Nothing needs the panel, so whatever was put aside comes back, and the screen is made to
+        // describe the frame it is on: the touchscreen is found by a watch of its own and the
+        // operator's contact details arrive over the link, so either can land after a screen has
+        // gone up.
+        _services.Approval.Return();
+
+        if (_services.Turn?.Invoke() is { StoppedOn: { Length: > 0 } })
         {
+            // The pass gave up on another step after the question went up, or after its yes. Neither
+            // "choose" nor "it starts in a moment" is true any more.
             _services.Approval.Withdraw();
-            return true;
         }
 
-        // Nothing needs the panel back, so the other cheap thing worth doing is making sure the
-        // screen still describes the frame it is on: the touchscreen is found by a watch of its own
-        // and the operator's contact details arrive over the link, so either can land after a
-        // screen has gone up.
-        _services.Approval.Refresh();
-        return false;
+        return showing && _services.Approval.Prompt is null;
     }
 
     /// <summary>
@@ -735,14 +807,29 @@ public sealed class ArrayFirmwareFlash
     {
         while (!cancellationToken.IsCancellationRequested)
         {
+            var looked = Outstanding(_services.Values, _services.Store);
+            var reached = Reached();
+
             try
             {
+                // Puts an outcome from before the restart back on the panel, ahead of a full look
+                // that has the images to hash first.
+                StandDown();
+
                 // <b>Prepare, never write.</b> The write is `firmware.xvf3800.written`'s Act now, so
                 // this loop exists for the screen: it raises the firmware question, refreshes it, and
                 // takes it away. A tick here that also wrote would be a second writer racing the
                 // graph's one, and the authorisation is single-use — the loser of that race would be
                 // reporting a refusal for a write that had just happened.
-                await PrepareAsync(cancellationToken).ConfigureAwait(false);
+                //
+                // Not once the yes is in, either. There is nothing left to ask, the write's own Act
+                // makes every one of these checks again, and a look that failed because the pass was
+                // reading the same unit at that moment would throw the yes away.
+                if (looked is null
+                    || !string.Equals(_services.Approval.ApprovedFor, looked, StringComparison.Ordinal))
+                {
+                    await PrepareAsync(cancellationToken).ConfigureAwait(false);
+                }
             }
             catch (OperationCanceledException)
             {
@@ -756,14 +843,17 @@ public sealed class ArrayFirmwareFlash
             }
 
             // One long sleep on a frame with nothing to say — which is every frame, nearly always —
-            // and a series of short ones while a screen of this class's own is up. What the short
-            // ones buy is not a faster flash: it is a question that comes off the panel in seconds
-            // when a call starts, rather than in up to a minute.
+            // and a series of short ones while a write is waiting or a screen of this class's own is
+            // up. What the short ones buy is not a faster flash: it is a question that comes off the
+            // panel in seconds when a call starts or the Fleet Manager answers it, and that comes up
+            // in seconds once the pass has stopped for it.
             var waited = TimeSpan.Zero;
 
             while (waited < DefaultInterval)
             {
-                var slice = _services.Approval.Prompt is null ? DefaultInterval - waited : PromptInterval;
+                var slice = _services.Approval.Engaged || looked is not null
+                    ? PromptInterval
+                    : DefaultInterval - waited;
 
                 try
                 {
@@ -776,8 +866,16 @@ public sealed class ArrayFirmwareFlash
 
                 waited += slice;
                 StandDown();
+
+                if (!string.Equals(looked, Outstanding(_services.Values, _services.Store), StringComparison.Ordinal)
+                    || (looked is not null && !reached && Reached()))
+                {
+                    break;
+                }
             }
         }
+
+        bool Reached() => _services.Turn?.Invoke().Reached ?? true;
     }
 
     /// <summary>Everything the last pre-flight could read about the attached unit, or null.</summary>
@@ -1152,7 +1250,38 @@ public sealed class ArrayFirmwareFlash
             _services.Log.Info(summary);
         }
 
-        await _services.Telemetry.EventAsync(
+        // The last attempt's pump was stopped by its own `using` as the loop's iteration ended, so
+        // nothing is still drawing by the time the outcome goes up. The disposal is what guarantees
+        // it happens at all; the placement inside the loop is what guarantees the last thing the
+        // panel is asked to draw is the outcome rather than one more frame of a write that has
+        // finished.
+
+        // The screen the person who stood guard is owed: whether it worked, that they may unplug
+        // the frame again, and something to press. It stays until somebody presses it, on both
+        // outcomes and across the restart that follows — there is no timer behind it any more, which
+        // is the operator's decision and is recorded where the linger used to be declared.
+        //
+        // <b>It goes up before the Fleet Manager is told.</b> The person who is standing guard is
+        // waiting for this screen, and a report on a dead connection can take as long as it likes.
+        //
+        // <b>Guarded, because this is the one publish left on the writing thread.</b> The write is
+        // over and its outcome is already in the journal by the time this runs, so a screen that
+        // cannot be painted has nothing left to spoil — but an exception out of a hub subscriber here
+        // would leave the tick reporting a failure for a write that worked, which is the same lie in
+        // the other direction. Reporting never decides an outcome, at either end of the operation.
+        try
+        {
+            _services.Approval.Finished(succeeded);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
+        {
+            _services.Log.Warn(
+                "The firmware write finished and its outcome could not be put on the frame's screen: "
+                + exception.Message
+                + ". The outcome above is what happened; only the screen failed.");
+        }
+
+        await ReportAsync(
             new DeviceEvent
             {
                 DeviceId = _services.DeviceId,
@@ -1169,38 +1298,67 @@ public sealed class ArrayFirmwareFlash
             },
             cancellationToken).ConfigureAwait(false);
 
-        // The last attempt's pump was stopped by its own `using` as the loop's iteration ended, so
-        // nothing is still drawing by the time the outcome goes up. The disposal is what guarantees
-        // it happens at all; the placement inside the loop is what guarantees the last thing the
-        // panel is asked to draw is the outcome rather than one more frame of a write that has
-        // finished.
-
-        // The screen the person who stood guard is owed: whether it worked, that they may unplug
-        // the frame again, and something to press. It stays until somebody presses it, on both
-        // outcomes — there is no timer behind it any more, which is the operator's decision and is
-        // recorded where the linger used to be declared.
-        //
-        // <b>Guarded, because this is the one publish left on the writing thread.</b> The write is
-        // over and its outcome is already in the journal and on its way to the Fleet Manager by the
-        // time this runs, so a screen that cannot be painted has nothing left to spoil — but an
-        // exception out of a hub subscriber here would leave the tick reporting a failure for a
-        // write that worked, which is the same lie in the other direction. Reporting never decides
-        // an outcome, at either end of the operation.
-        try
-        {
-            _services.Approval.Finished(succeeded);
-        }
-        catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
-        {
-            _services.Log.Warn(
-                "The firmware write finished and its outcome could not be put on the frame's screen: "
-                + exception.Message
-                + ". The outcome above is what happened; only the screen failed.");
-        }
-
         _reported = null;
         _reportedWhy = null;
         return new ArrayFlashOutcome(null, Flashed: true, succeeded, summary);
+    }
+
+    /// <summary>
+    /// Tells the Fleet Manager, and lets nothing about the telling reach the caller.
+    /// </summary>
+    /// <remarks>
+    /// <b>A report never decides what happened on this frame.</b> One that throws is journalled and
+    /// dropped, and one that does not come back is left behind after <see cref="ReportPatience"/> to
+    /// finish or fail by itself. Either of them used to end the Act that had just written the unit,
+    /// and the pass would then have counted a write that worked as a step that failed. A shutdown
+    /// that arrives meanwhile is the caller's to notice, from its own token.
+    /// </remarks>
+    private async Task ReportAsync(DeviceEvent moment, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var telling = TellAsync();
+
+            if (telling.IsCompleted)
+            {
+                return;
+            }
+
+            using var answered = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            var patience = _services.Clock.DelayAsync(ReportPatience, answered.Token);
+            var first = await Task.WhenAny(telling, patience).ConfigureAwait(false);
+
+            await answered.CancelAsync().ConfigureAwait(false);
+
+            if (first != telling)
+            {
+                _services.Log.Warn(
+                    "The Fleet Manager has not taken the report about the microphone yet, so this frame goes on "
+                    + "without waiting for it. What happened is in this journal.");
+            }
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
+        {
+            _services.Log.Warn($"Waiting for a report about the microphone failed: {exception.Message}");
+        }
+
+        async Task TellAsync()
+        {
+            try
+            {
+                await _services.Telemetry.EventAsync(moment, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                // The agent is stopping, and the report went the way of everything else in it.
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
+            {
+                _services.Log.Warn(
+                    $"The Fleet Manager could not be told about the microphone: {exception.Message}. What happened "
+                    + "is in this journal.");
+            }
+        }
     }
 
     /// <summary>Waits for the array to come back reporting <paramref name="version"/>.</summary>
@@ -1366,7 +1524,7 @@ public sealed class ArrayFirmwareFlash
         _reportedWhy = why;
         _services.Log.Warn(why);
 
-        await _services.Telemetry.EventAsync(
+        await ReportAsync(
             new DeviceEvent
             {
                 DeviceId = _services.DeviceId,

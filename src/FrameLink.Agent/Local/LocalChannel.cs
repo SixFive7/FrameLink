@@ -1,3 +1,4 @@
+using FrameLink.Agent.Firmware;
 using System.Text.Json.Serialization;
 
 namespace FrameLink.Agent.Local;
@@ -77,11 +78,15 @@ public sealed record PageMessage
     /// <remarks>
     /// <para>
     /// <b>One kind for both meanings, and the meaning is the screen's rather than the message's.</b>
-    /// The same press means <i>yes, go ahead</i> under the asking screen and <i>OK, put this away</i>
-    /// under a finished one, and which it is is decided by what the agent currently has on the
-    /// panel — not by which button the page drew. A second kind would let a page that had fallen
-    /// behind send <i>approve</i> at a screen that had moved on, which is the one message in this
-    /// product that must never arrive out of date.
+    /// The same press means <i>Yes</i> under the asking screen and <i>OK, put this away</i> under a
+    /// finished one, and which it is is decided by what the agent currently has on the panel. The
+    /// press also says which screen it was made on (<see cref="Screen"/>), and the agent drops one
+    /// that was made on another: a finger that was reaching for <i>OK</i> as the question came up
+    /// must not have agreed to a write.
+    /// </para>
+    /// <para>
+    /// The question's other answer, <i>Shut down</i>, is <see cref="KindShutdown"/> and nothing new:
+    /// it switches the frame off exactly as the same button does on the stopped screen.
     /// </para>
     /// <para>
     /// It is the browser's half of a gesture the console takes as a hold, and both land on the same
@@ -92,6 +97,16 @@ public sealed record PageMessage
 
     /// <summary>Which of the kinds above this is.</summary>
     public required string Kind { get; init; }
+
+    /// <summary>
+    /// Which firmware screen a <see cref="KindArrayFlash"/> press was made on, by
+    /// <see cref="StageMessage.FlashPhase"/>'s name.
+    /// </summary>
+    /// <remarks>
+    /// Null from a page that predates the field. Such a press may still put an outcome away, and it
+    /// never agrees to a write.
+    /// </remarks>
+    public string? Screen { get; init; }
 
     /// <summary>The LiveKit identity the app is configured with.</summary>
     public string? Identity { get; init; }
@@ -315,6 +330,13 @@ public sealed record StageMessage
     /// <summary>The firmware screen's headline, already worded for a non-technical reader.</summary>
     public string? FlashHeadline { get; init; }
 
+    /// <summary>What was detected and what would be written, on the question only.</summary>
+    /// <remarks>
+    /// Apart from the sentences, so that the page can draw them as a small table. They arrive
+    /// labelled and worded by the agent, like everything else here.
+    /// </remarks>
+    public IReadOnlyList<ArrayFlashFact>? FlashFacts { get; init; }
+
     /// <summary>Its body, one sentence or one numbered step per entry.</summary>
     /// <remarks>
     /// A list rather than a paragraph because the recovery screen is a numbered gesture somebody
@@ -324,11 +346,14 @@ public sealed record StageMessage
 
     /// <summary>The label on the button this screen offers, or null when it offers none.</summary>
     /// <remarks>
-    /// Null while a write is running, and only then. That is the one screen in this product with
-    /// nothing a person may usefully do, and a button on it would invite exactly the interruption
-    /// the whole feature exists to prevent.
+    /// Null from the yes until the write is over. Those are the screens in this product with nothing
+    /// a person may usefully do, and a button on them would invite exactly the interruption the
+    /// whole feature exists to prevent. Null as well on a frame whose panel cannot be touched.
     /// </remarks>
     public string? FlashAffordance { get; init; }
+
+    /// <summary>The label on the question's second button, which switches the frame off, or null.</summary>
+    public string? FlashShutdown { get; init; }
 
     /// <summary>
     /// How full a progress bar should be drawn, from 0 to 1, or null when nothing is measurable.
@@ -468,11 +493,11 @@ public sealed class LocalChannel
     /// Raised when somebody at the frame answers the firmware screen (decision 91).
     /// </summary>
     /// <remarks>
-    /// Carries nothing, because there is nothing to carry: what the press means is a property of
-    /// what the agent has on the panel at the instant it arrives, and the agent is the only party
-    /// that cannot be out of date about that.
+    /// Carries the screen the press was made on and nothing else. What the press means is a property
+    /// of what the agent has on the panel, and the name is what lets the agent see that the two are
+    /// not the same screen.
     /// </remarks>
-    public event Action? ArrayFlashAnswered;
+    public event Action<string?>? ArrayFlashAnswered;
 
     /// <summary>When the page last said anything at all.</summary>
     /// <remarks>
@@ -627,7 +652,7 @@ public sealed class LocalChannel
                 ShutdownRequested?.Invoke();
                 break;
             case PageMessage.KindArrayFlash:
-                ArrayFlashAnswered?.Invoke();
+                ArrayFlashAnswered?.Invoke(message.Screen);
                 break;
             default:
                 break;

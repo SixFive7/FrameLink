@@ -360,15 +360,31 @@ public static class StageRenderer
             lines.Add(Compose([], inner, colour));
         }
 
+        // What was found and what would be written, labelled like the identity block at the foot. It
+        // stands above the sentences because it is what the question is about.
+        foreach (var fact in prompt.Facts)
+        {
+            AddField(lines, fact.Label, fact.Value, inner, colour);
+        }
+
+        if (prompt.Facts.Count > 0)
+        {
+            lines.Add(Compose([], inner, colour));
+        }
+
         foreach (var line in prompt.Lines)
         {
             AddField(lines, string.Empty, line, inner, colour);
         }
 
-        if (ArrayFlashVoice.HoldLine(prompt) is { Length: > 0 } hold)
+        if (ArrayFlashVoice.HoldLines(prompt) is { Count: > 0 } holds)
         {
             lines.Add(Compose([], inner, colour));
-            AddField(lines, string.Empty, hold, inner, colour);
+
+            foreach (var hold in holds)
+            {
+                AddField(lines, string.Empty, hold, inner, colour);
+            }
         }
 
         return lines;
@@ -571,7 +587,10 @@ public static class StageRenderer
 
         var activity = BuildActivity(status, now, tick, inner, accent, colour);
 
-        lines.AddRange(BuildChecks(status.Resources, inner, colour, room - lines.Count - activity.Count - 1));
+        // No checks at all under a firmware screen, not even their counts. That screen has to be read
+        // before anybody can go on, and on a small console every row of it is needed.
+        var checks = status.ArrayFlash is null ? status.Resources : [];
+        lines.AddRange(BuildChecks(checks, inner, colour, room - lines.Count - activity.Count - 1));
         lines.Add(Compose([], inner, colour));
         lines.AddRange(activity);
 
@@ -713,6 +732,10 @@ public static class StageRenderer
             // took the other would be decision 77's defect in words instead of in coordinates.
             var commit = status.Touch.Commit(now);
 
+            // The firmware question has its own two answers on the same two marks, so the words come
+            // from the voice that asked it.
+            var asking = status.ArrayFlash is { ShutdownLabel: not null };
+
             // The tone carries the same fact across a room, before a word has been read: blue is
             // §2.7's "waiting on a person" and is what this is until the first mark, amber is work
             // about to happen, and red is the one band a person cannot undo from anywhere.
@@ -729,13 +752,18 @@ public static class StageRenderer
                     [
                         new Run(Pad("Holding", LabelWidth), StagePalette.Label),
                         new Run(Bar(status.Touch.Progress(now), barWidth) + "  ", tone),
-                        new Run(ReconcileVoice.HoldBand(commit), tone),
+                        new Run(asking ? ArrayFlashVoice.HoldBand(commit) : ReconcileVoice.HoldBand(commit), tone),
                     ],
                     inner,
                     colour),
             };
 
-            AddField(holding, string.Empty, ReconcileVoice.HoldPromise(status.Touch, now), inner, colour);
+            AddField(
+                holding,
+                string.Empty,
+                asking ? ArrayFlashVoice.HoldPromise(status.Touch, now) : ReconcileVoice.HoldPromise(status.Touch, now),
+                inner,
+                colour);
 
             return holding;
         }
@@ -774,6 +802,29 @@ public static class StageRenderer
                             : string.Create(CultureInfo.InvariantCulture, $"keep holding — {left}s"),
                         StagePalette.Body),
                 ],
+                inner,
+                colour);
+        }
+
+        // A firmware screen has its own last line, because every line below is about something else.
+        // The consent step has escalated for as long as the question stands, so the line under a
+        // friendly question would read "gave up after 3 tries", about a frame that has tried nothing;
+        // and under a write it would say that photos are showing.
+        if (status.ArrayFlash is { } firmware)
+        {
+            return Compose(
+                firmware.Phase is ArrayFlashPhase.Agreed or ArrayFlashPhase.Writing
+                    ?
+                    [
+                        new Run(Pad("Working", LabelWidth), StagePalette.Label),
+                        new Run(Marquee(tick, barWidth) + "  ", accent),
+                        new Run("please do not unplug", StagePalette.Body),
+                    ]
+                    :
+                    [
+                        new Run(Pad("Waiting", LabelWidth), StagePalette.Label),
+                        new Run(ArrayFlashVoice.WaitingFor(firmware), StagePalette.Body),
+                    ],
                 inner,
                 colour);
         }

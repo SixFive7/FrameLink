@@ -897,11 +897,22 @@ public sealed class AgentArrayFlashTests
         Assert.Contains("FlashApproval = flashApproval", host, StringComparison.Ordinal);
         Assert.Contains("FlashWindow = flashWindow", host, StringComparison.Ordinal);
 
-        // And the two directions of §2.5 rung 5 on the consent gate: agreeing resets its budget so a
-        // stopped frame resumes, and a retry wakes the question so the press is not answered by the
-        // same screen for six hours.
+        // And §2.5 rung 5 on the consent gate: agreeing resets its budget so a stopped frame resumes,
+        // and starts the pass at once instead of up to five minutes later. The outcome has a card to
+        // wait on, the question knows how far the pass has got, and a hold and a press both arrive
+        // with the screen they were made on.
         Assert.Contains("reconciler?.ResetBudget(ArrayFlashConsentResource.ResourceName)", host, StringComparison.Ordinal);
-        Assert.Contains("flashApproval.Wake();", host, StringComparison.Ordinal);
+        Assert.Contains("reconciler?.Nudge();", host, StringComparison.Ordinal);
+        Assert.Contains("new ArrayFlashApproval(hub, _log, store)", host, StringComparison.Ordinal);
+        Assert.Contains("Waiting = () => arrayFlash?.Deferral()?.Why", host, StringComparison.Ordinal);
+        Assert.Contains("Turn = () => ArrayFlashChain.Turn(hub.Current.Resources)", host, StringComparison.Ordinal);
+        Assert.Contains("Ask = flashApproval.OnPanel", host, StringComparison.Ordinal);
+        Assert.Contains("flashApproval.Answer(\"the browser stage\", seen)", host, StringComparison.Ordinal);
+
+        // A frame nobody can touch gets rid of an outcome through the Fleet Manager's retry, and an
+        // authorisation that arrived or went while the frame was offline resets the same steps.
+        Assert.Contains("flashApproval.AcknowledgeFromAfar();", host, StringComparison.Ordinal);
+        Assert.Contains("ArrayFlashChain.StepsToRetry(granted: after is not null)", host, StringComparison.Ordinal);
 
         // The window is constructed before the update service, because it latches whether a
         // *previous* process was writing firmware and nothing may have written a marker first.
@@ -1041,14 +1052,23 @@ public sealed class AgentArrayFlashTests
 
         Assert.Contains("microphone", prompt.Headline, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("two minutes", text, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("stay switched on", text, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("do not unplug", text, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("broken for good", text, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("power", text, StringComparison.OrdinalIgnoreCase);
 
-        // And it offers a way to say yes, with the hold the console counts out.
-        Assert.Equal("Yes — go ahead", prompt.Affordance);
+        // It says that it stays, and what each of the two answers does.
+        Assert.Contains("stays here until somebody chooses", text, StringComparison.Ordinal);
+        Assert.Contains("Yes starts the update", text, StringComparison.Ordinal);
+        Assert.Contains("Shut down switches the frame off", text, StringComparison.Ordinal);
+
+        // And it offers both, with the holds the console counts out.
+        Assert.Equal("Yes", prompt.Affordance);
+        Assert.Equal("Shut down", prompt.ShutdownLabel);
         Assert.Equal(ArrayFlashApproval.ApprovalHold, prompt.Hold);
-        Assert.Contains("5 seconds", ArrayFlashVoice.HoldLine(prompt), StringComparison.Ordinal);
+        Assert.Contains(ArrayFlashVoice.HoldLines(prompt), line => line.StartsWith("Yes: ", StringComparison.Ordinal)
+            && line.Contains("5 seconds", StringComparison.Ordinal));
+        Assert.Contains(ArrayFlashVoice.HoldLines(prompt), line => line.StartsWith("Shut down: ", StringComparison.Ordinal)
+            && line.Contains("10 seconds", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -1209,7 +1229,7 @@ public sealed class AgentArrayFlashTests
         Assert.False(flash.StandDown());
 
         Assert.DoesNotContain("cannot be touched", fixture.ScreenText, StringComparison.Ordinal);
-        Assert.Equal("Yes — go ahead", fixture.Screen?.Affordance);
+        Assert.Equal("Yes", fixture.Screen?.Affordance);
         Assert.True(fixture.HoldTheScreen());
     }
 
@@ -1276,33 +1296,6 @@ public sealed class AgentArrayFlashTests
         await flash.TickAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(before + 1, fixture.Hub.Published);
-    }
-
-    [Fact]
-    public async Task The_frame_stops_asking_after_a_while_and_asks_again_later()
-    {
-        // A question nobody answers must not hold a household's photographs for the rest of the
-        // week. It is a product bound rather than a safety one: the authorisation stays armed, the
-        // refusal keeps reaching the Fleet Manager, and the frame asks again after the rest.
-        using var fixture = new FlashFixture();
-        await fixture.ReadyToFlashAsync();
-        fixture.Authorise(approved: false);
-
-        var flash = fixture.Flash(reuseWindow: true);
-        await flash.TickAsync(TestContext.Current.CancellationToken);
-        Assert.NotNull(fixture.Screen);
-
-        fixture.Clock.UtcNow += ArrayFlashApproval.AskWindow + TimeSpan.FromMinutes(1);
-        await flash.TickAsync(TestContext.Current.CancellationToken);
-
-        Assert.Null(fixture.Screen);
-        Assert.Null(fixture.Consumed);
-
-        fixture.Clock.UtcNow += ArrayFlashApproval.RestWindow + TimeSpan.FromMinutes(1);
-        var again = await flash.TickAsync(TestContext.Current.CancellationToken);
-
-        Assert.Equal(ArrayFlashRefusal.AwaitingLocalApproval, again.Refusal);
-        Assert.Equal(ArrayFlashPhase.Asking, fixture.Screen?.Phase);
     }
 
     [Fact]
@@ -1396,7 +1389,7 @@ public sealed class AgentArrayFlashTests
         // §2.4 crosses a reboot after every Act. A screen saying "it is finished" on a frame that is
         // about to reboot without saying so is a surprise this product does not otherwise hand
         // people, and the panel showing this prompt is the one thing that covers the countdown.
-        Assert.Contains("restart itself", string.Join(" ", prompt.Lines), StringComparison.Ordinal);
+        Assert.Contains("restarts by itself", string.Join(" ", prompt.Lines), StringComparison.Ordinal);
         Assert.Equal("OK", prompt.Affordance);
 
         // And it stays there until somebody takes it, rather than vanishing before it is read.
@@ -1420,7 +1413,7 @@ public sealed class AgentArrayFlashTests
         Assert.True(prompt.Alarming);
 
         var body = string.Join(" ", prompt.Lines);
-        Assert.Contains("did not finish", prompt.Headline, StringComparison.Ordinal);
+        Assert.Contains("did not work", prompt.Headline, StringComparison.Ordinal);
         Assert.Contains("safe to unplug", body, StringComparison.Ordinal);
         Assert.Contains("Nothing you did caused this", body, StringComparison.Ordinal);
     }
@@ -1446,7 +1439,7 @@ public sealed class AgentArrayFlashTests
 
         Assert.NotNull(fixture.Screen);
 
-        Assert.True(fixture.Approval.Answer("a hold on the panel"));
+        Assert.True(fixture.HoldTheScreen());
         Assert.Null(fixture.Screen);
     }
 
@@ -2516,7 +2509,8 @@ public sealed class AgentArrayFlashTests
         Assert.Equal("asking", frame.FlashPhase);
         Assert.Equal(status.ArrayFlash.Headline, frame.FlashHeadline);
         Assert.Equal(status.ArrayFlash.Lines, frame.FlashLines);
-        Assert.Equal("Yes — go ahead", frame.FlashAffordance);
+        Assert.Equal("Yes", frame.FlashAffordance);
+        Assert.Equal("Shut down", frame.FlashShutdown);
     }
 
     [Fact]
@@ -2576,15 +2570,23 @@ public sealed class AgentArrayFlashTests
         var status = AgentStatusFactory.Green() with
         {
             ArrayFlash = ArrayFlashVoice.Asking(answerable: true, contact: null),
-            Touch = new TouchRetryState("/dev/input/event4", ArrayFlashApproval.ApprovalHold, began),
+            Touch = new TouchRetryState(
+                "/dev/input/event4", TouchRetry.ShutdownHold, began, ArrayFlashApproval.ApprovalHold),
         };
 
-        var console = StageRenderer.Render(
-            status, began + TimeSpan.FromSeconds(2), 0, 160, 60, colour: false);
+        string At(double seconds) => StageRenderer.Render(
+            status, began + TimeSpan.FromSeconds(seconds), 0, 160, 60, colour: false);
 
-        Assert.Contains("Yes", console, StringComparison.Ordinal);
-        Assert.Contains("keep holding", console, StringComparison.Ordinal);
-        Assert.DoesNotContain("Try again", console, StringComparison.Ordinal);
+        Assert.Contains("nothing yet", At(2), StringComparison.Ordinal);
+        Assert.Contains("Keep it there for 3 more seconds to say yes", At(2), StringComparison.Ordinal);
+        Assert.Contains("Take your finger off now and the update starts", At(6), StringComparison.Ordinal);
+        Assert.Contains("Take your finger off now and this frame switches off", At(11), StringComparison.Ordinal);
+
+        foreach (var console in new[] { At(2), At(6), At(11) })
+        {
+            Assert.DoesNotContain("Try again", console, StringComparison.Ordinal);
+            Assert.DoesNotContain("tries everything again", console, StringComparison.Ordinal);
+        }
     }
 
     [Fact]
@@ -2608,6 +2610,11 @@ public sealed class AgentArrayFlashTests
         Assert.Contains("stage.flashLines", page, StringComparison.Ordinal);
         Assert.Contains("stage.flashAffordance", page, StringComparison.Ordinal);
         Assert.Contains(PageMessage.KindArrayFlash, page, StringComparison.Ordinal);
+
+        // The question's facts and its second button, and the name of the screen a press was made on.
+        Assert.Contains("stage.flashFacts", page, StringComparison.Ordinal);
+        Assert.Contains("stage.flashShutdown", page, StringComparison.Ordinal);
+        Assert.Contains("screen: stage.flashPhase", page, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -2618,16 +2625,16 @@ public sealed class AgentArrayFlashTests
         var status = AgentStatusFactory.Green() with { ArrayFlash = ArrayFlashVoice.Writing() };
 
         Assert.Null(BrowserStage.Compose(status, DateTimeOffset.UnixEpoch).FlashAffordance);
-        Assert.Equal(string.Empty, ArrayFlashVoice.HoldLine(status.ArrayFlash));
+        Assert.Null(BrowserStage.Compose(status, DateTimeOffset.UnixEpoch).FlashShutdown);
+        Assert.Empty(ArrayFlashVoice.HoldLines(status.ArrayFlash));
     }
 
     [Fact]
     public async Task A_hold_and_a_button_press_mean_whatever_the_screen_currently_says()
     {
-        // One entry point for both surfaces and both meanings. Which of "yes, go ahead" and "OK, put
-        // this away" a press means is decided by what is on the panel rather than by which caller
-        // arrived, so a page that had fallen behind cannot approve a write at a screen that had
-        // moved on — and a press can never mean something the sentence above it did not say.
+        // One entry point for both surfaces and both meanings. Which of "Yes" and "OK, put this away" a
+        // press means is decided by what is on the panel rather than by which caller arrived, and a
+        // press can never mean something the sentence above it did not say.
         using var fixture = new FlashFixture();
         await fixture.ReadyToFlashAsync();
         fixture.Authorise(approved: false);
@@ -2635,16 +2642,20 @@ public sealed class AgentArrayFlashTests
         var flash = fixture.Flash(reuseWindow: true);
 
         // Nothing on the screen: a press does nothing at all.
-        Assert.False(fixture.Approval.Answer("the browser stage"));
+        Assert.False(fixture.Approval.Answer("the browser stage", "asking"));
 
         await flash.TickAsync(TestContext.Current.CancellationToken);
-        Assert.True(fixture.Approval.Answer("the browser stage"));
+        Assert.True(fixture.Approval.Answer("the browser stage", "asking"));
 
         await flash.TickAsync(TestContext.Current.CancellationToken);
         Assert.Equal(ArrayFlashPhase.Succeeded, fixture.Screen?.Phase);
 
-        // The same press again, under a different screen, now means "put it away".
-        Assert.True(fixture.Approval.Answer("a hold on the panel"));
+        // The same button on a page that has fallen behind says which screen it was drawn on, so it
+        // does nothing here. A press on the screen that is really up means "put it away".
+        Assert.False(fixture.Approval.Answer("the browser stage", "asking"));
+        Assert.Equal(ArrayFlashPhase.Succeeded, fixture.Screen?.Phase);
+
+        Assert.True(fixture.Approval.Answer("a hold on the panel", "succeeded"));
         Assert.Null(fixture.Screen);
     }
 
@@ -2875,42 +2886,15 @@ public sealed class AgentArrayFlashTests
         fixture.AttachPanel();
 
         var agreed = new List<string>();
-        var approval = new ArrayFlashApproval(fixture.Hub, fixture.Clock, new RecordingLog())
+        var approval = new ArrayFlashApproval(fixture.Hub, new RecordingLog())
         {
             Agreed = agreed.Add,
         };
 
-        Assert.True(approval.Ask("sha:ticket"));
-        Assert.True(approval.Answer("a hold on the panel"));
+        approval.Ask("sha:ticket");
+        Assert.True(approval.Answer("a hold on the panel", "asking"));
 
         Assert.Equal(["sha:ticket"], agreed);
-    }
-
-    [Fact]
-    public void A_retry_at_the_frame_wakes_the_firmware_question_out_of_its_rest_window()
-    {
-        // The trap the decomposition created and this closes. The screen asks for thirty minutes and
-        // then rests for six hours; that used to be invisible, because a resting frame went back to
-        // showing photographs. Now consent is a rung, so a resting frame is a *stopped* frame showing
-        // the consent it is waiting for and offering "try again" — and without this, that press
-        // resets the attempt budget, produces the identical screen, and leaves the person no way to
-        // say yes for six hours.
-        using var fixture = new FlashFixture();
-        fixture.AttachPanel();
-
-        var approval = new ArrayFlashApproval(fixture.Hub, fixture.Clock, new RecordingLog());
-
-        Assert.True(approval.Ask("sha:ticket"));
-
-        // Thirty minutes with nobody answering closes the window and starts the rest.
-        fixture.Clock.UtcNow += ArrayFlashApproval.AskWindow;
-        Assert.False(approval.Ask("sha:ticket"));
-        Assert.False(approval.Ask("sha:ticket"));
-
-        approval.Wake();
-
-        Assert.True(approval.Ask("sha:ticket"));
-        Assert.NotNull(fixture.Screen);
     }
 
     [Fact]
@@ -3151,6 +3135,7 @@ internal sealed class FlashFixture : IDisposable
     private readonly FakeUserSession _session = new();
     private ArrayFlashWindow? _window;
     private ArrayFlashApproval? _approval;
+    private ArrayFirmwareFlash? _flash;
 
     public FlashFixture()
     {
@@ -3221,7 +3206,29 @@ internal sealed class FlashFixture : IDisposable
     public AgentStatusHub Hub { get; } = new(AgentStatusFactory.Green());
 
     /// <summary>The interlock that is a person.</summary>
-    public ArrayFlashApproval Approval => _approval ??= new ArrayFlashApproval(Hub, Clock, new RecordingLog());
+    public ArrayFlashApproval Approval => _approval ??= new ArrayFlashApproval(Hub, new RecordingLog(), Files.Store)
+    {
+        Agreed = authorisation =>
+        {
+            Agreements++;
+            OnAgreed?.Invoke(authorisation);
+        },
+        Waiting = () => _flash?.Deferral()?.Why,
+    };
+
+    /// <summary>What the frame does the moment somebody agrees, for a test that runs a whole pass.</summary>
+    public Action<string>? OnAgreed { get; set; }
+
+    /// <summary>How often the frame was told to start its pass because somebody agreed.</summary>
+    public int Agreements { get; private set; }
+
+    /// <summary>
+    /// How far the pass has got towards the question, or null for a frame where that is not the point.
+    /// </summary>
+    public ArrayFlashTurn? Turn { get; set; }
+
+    /// <summary>Where the event trail goes, when a test wants one that misbehaves.</summary>
+    public IReconcileTelemetry? Reports { get; set; }
 
     /// <summary>Whether the array comes back on the bus reporting the target after a write.</summary>
     public bool ReEnumerate { get; set; } = true;
@@ -3370,7 +3377,9 @@ internal sealed class FlashFixture : IDisposable
     /// browser's button both call, and it answers whatever the agent currently has on the panel
     /// rather than asserting an approval into place.
     /// </remarks>
-    public bool HoldTheScreen() => Approval.Answer("a hold on the panel");
+    public bool HoldTheScreen() => Approval.Answer(
+        "a hold on the panel",
+        Screen is { } prompt ? ArrayFlashVoice.NameOf(prompt.Phase) : null);
 
     public void Seed(string path, string content) => Files.Seed(path, content);
 
@@ -3507,7 +3516,7 @@ internal sealed class FlashFixture : IDisposable
             AfterWrite?.Invoke();
         };
 
-        return new ArrayFirmwareFlash(new ArrayFlashServices
+        return _flash = new ArrayFirmwareFlash(new ArrayFlashServices
         {
             Tool = new XvfHost(Files.Files, Processes, _session),
             Files = Files.Files,
@@ -3515,7 +3524,7 @@ internal sealed class FlashFixture : IDisposable
             Installer = Images,
             Window = _window ??= new ArrayFlashWindow(Files.Store, Clock),
             Approval = Approval,
-            Telemetry = Telemetry,
+            Telemetry = Reports ?? Telemetry,
             Store = Files.Store,
             Clock = Clock,
             Log = new RecordingLog(),
@@ -3523,6 +3532,7 @@ internal sealed class FlashFixture : IDisposable
             DeviceId = "TEST-DEVICE",
             CallActive = () => CallActive,
             RestartPending = () => RestartPending,
+            Turn = () => Turn ?? new ArrayFlashTurn(true, null),
         });
     }
 

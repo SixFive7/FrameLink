@@ -1,3 +1,4 @@
+using FrameLink.Agent.Firmware;
 using FrameLink.Agent.Hosting;
 using FrameLink.Agent.Local;
 using FrameLink.Agent.Reconcile;
@@ -678,6 +679,126 @@ public sealed class AgentTouchRetryTests
         Assert.Equal(1, harness.Answers);
     }
 
+    [Fact]
+    public void The_firmware_question_takes_its_yes_when_the_finger_comes_off()
+    {
+        // Two answers on one finger, so nothing may happen while it is still down: at six seconds
+        // the person may be on the way to ten. The frame's own approval stands behind this one, so
+        // what is asserted is the authorisation it recorded.
+        var harness = new TouchHarness(offered: false);
+        var approval = Question(harness);
+
+        harness.Down();
+        harness.Advance(TimeSpan.FromSeconds(6));
+
+        Assert.Null(approval.ApprovedFor);
+
+        harness.Up();
+
+        Assert.Equal("sha:ticket", approval.ApprovedFor);
+        Assert.Equal(0, harness.Restarts);
+        Assert.Equal(0, harness.Shutdowns);
+    }
+
+    [Fact]
+    public void Holding_the_firmware_question_for_ten_seconds_switches_the_frame_off_and_agrees_to_nothing()
+    {
+        var harness = new TouchHarness(offered: false);
+        var approval = Question(harness);
+
+        harness.Down();
+        harness.Advance(TimeSpan.FromSeconds(11));
+
+        Assert.Equal(0, harness.Shutdowns);
+
+        harness.Up();
+
+        Assert.Equal(1, harness.Shutdowns);
+        Assert.Equal(0, harness.Restarts);
+        Assert.Null(approval.ApprovedFor);
+
+        // And the question is still what the frame shows. It has not been answered with a yes.
+        Assert.Equal(ArrayFlashPhase.Asking, approval.Prompt?.Phase);
+    }
+
+    [Fact]
+    public void Letting_go_of_the_firmware_question_early_does_nothing_at_all()
+    {
+        // Four seconds is past the mark at which a stopped frame restarts, and short of a yes.
+        var harness = new TouchHarness();
+        var approval = Question(harness);
+
+        harness.Down();
+        harness.Advance(TimeSpan.FromSeconds(4));
+        harness.Up();
+
+        Assert.Null(approval.ApprovedFor);
+        Assert.Equal(0, harness.Restarts);
+        Assert.Equal(0, harness.Shutdowns);
+        Assert.Equal(ArrayFlashPhase.Asking, approval.Prompt?.Phase);
+    }
+
+    [Fact]
+    public void A_finger_that_was_already_down_when_the_question_came_up_cannot_agree_to_it()
+    {
+        // Somebody is holding a stopped frame to restart it, and the question comes up under the
+        // finger. Without the check the release would read as eight seconds on a screen that says yes
+        // at five, and a write nobody had read about would start.
+        var harness = new TouchHarness();
+        var approval = new ArrayFlashApproval(harness.Hub, new RecordingLog());
+        harness.Screen = approval.OnPanel;
+
+        harness.Down();
+        harness.Advance(TimeSpan.FromSeconds(2));
+
+        approval.Ask("sha:ticket");
+        harness.Advance(TimeSpan.FromSeconds(6));
+        harness.Up();
+
+        Assert.Null(approval.ApprovedFor);
+        Assert.Equal(0, harness.Restarts);
+        Assert.Equal(0, harness.Shutdowns);
+
+        // The next hold began on the question, so it counts.
+        harness.Down();
+        harness.Advance(TimeSpan.FromSeconds(6));
+        harness.Up();
+
+        Assert.Equal("sha:ticket", approval.ApprovedFor);
+    }
+
+    [Fact]
+    public void A_finger_on_its_way_to_ok_cannot_agree_to_the_question_that_replaced_the_outcome()
+    {
+        var harness = new TouchHarness(offered: false);
+        var approval = new ArrayFlashApproval(harness.Hub, new RecordingLog());
+        harness.Screen = approval.OnPanel;
+        approval.Finished(succeeded: false);
+
+        harness.Down();
+        harness.Advance(TimeSpan.FromSeconds(1));
+
+        approval.Ask("sha:ticket");
+        harness.Advance(TimeSpan.FromSeconds(6));
+        harness.Up();
+
+        Assert.Null(approval.ApprovedFor);
+        Assert.Equal(ArrayFlashPhase.Asking, approval.Prompt?.Phase);
+    }
+
+    /// <summary>The frame's own firmware question, on the panel this harness is touching.</summary>
+    private static ArrayFlashApproval Question(TouchHarness harness)
+    {
+        var approval = new ArrayFlashApproval(harness.Hub, new RecordingLog());
+        harness.Screen = approval.OnPanel;
+        approval.Ask("sha:ticket");
+        harness.Tick();
+
+        Assert.Equal(ArrayFlashApproval.ApprovalHold, harness.Watch.State.RestartAt);
+        Assert.Equal(TouchRetry.ShutdownHold, harness.Watch.State.Hold);
+        return approval;
+    }
+
     private static AgentStatus Stopped => new()
     {
         Condition = DeviceStateLadder.Starting,
@@ -725,7 +846,7 @@ public sealed class AgentTouchRetryTests
                 Offered = () => Offered,
                 Restart = () => Restarts++,
                 Shutdown = () => Shutdowns++,
-                Ask = () => Ask,
+                Ask = () => Screen is { } screen ? screen() : Ask,
             });
 
             Watch.EnsureOpen();
@@ -747,6 +868,9 @@ public sealed class AgentTouchRetryTests
 
         /// <summary>Something on the screen that outranks the retry, or null (decision 91).</summary>
         public TouchAsk? Ask { get; set; }
+
+        /// <summary>The frame's own firmware screen, when a test wants the real one instead.</summary>
+        public Func<TouchAsk?>? Screen { get; set; }
 
         /// <summary>How many times the shorter hold's action has been taken.</summary>
         public int Restarts { get; private set; }

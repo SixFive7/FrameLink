@@ -20,7 +20,19 @@ namespace FrameLink.Agent.Local;
 /// sentence in front of them, and there must be no arrangement of state in which the frame does
 /// something other than what it just said it would do.
 /// </remarks>
-public sealed record TouchAsk(string Purpose, TimeSpan Hold, Action Confirm);
+public sealed record TouchAsk(string Purpose, TimeSpan Hold, Action Confirm)
+{
+    /// <summary>
+    /// How long the finger stays down to switch the frame off instead, or null when this ask has one
+    /// answer only.
+    /// </summary>
+    /// <remarks>
+    /// The firmware question is the ask with two answers. It is then read exactly as the recovery
+    /// pair is: nothing acts while the finger is down, and the release decides which of the two it
+    /// was. An ask with one answer still takes it at the mark.
+    /// </remarks>
+    public TimeSpan? ShutdownAt { get; init; }
+}
 
 /// <summary>Everything the touch watch needs.</summary>
 public sealed record TouchRetryServices
@@ -153,7 +165,11 @@ public sealed class TouchRetry
     private ITouchReader? _reader;
     private TouchDevice? _device;
     private bool _down;
-    private bool _fired;
+
+    // The hold in progress has done all it can: it was answered at its mark, or the screen it began
+    // on has gone. Either way nothing more comes of it until the finger lifts and comes back.
+    private bool _spent;
+    private string? _began;
     private bool _reportedAbsent;
     private DateTimeOffset? _since;
 
@@ -205,7 +221,7 @@ public sealed class TouchRetry
         _reader = reader;
         _reportedAbsent = false;
         _down = false;
-        _fired = false;
+        _spent = false;
         _since = null;
 
         _services.Log.Info(
@@ -262,44 +278,55 @@ public sealed class TouchRetry
         var ask = _services.Ask?.Invoke();
         var offered = ask is not null || _services.Offered();
 
-        // The shape of the hold, and so what a release means. An ask has one mark and fires while
-        // the finger is down; the recovery pair has two and fires when it comes off.
-        var hold = ask?.Hold ?? ShutdownHold;
-        var restartAt = ask is null ? RestartHold : (TimeSpan?)null;
+        // The shape of the hold, and so what a release means. An ask with one answer has one mark and
+        // fires while the finger is down; an ask with two, like the recovery pair, has two marks and
+        // fires when it comes off.
+        var hold = ask is null ? ShutdownHold : ask.ShutdownAt ?? ask.Hold;
+        var restartAt = ask is null ? RestartHold : ask.ShutdownAt is null ? (TimeSpan?)null : ask.Hold;
 
+        // <b>A hold belongs to the screen it began on.</b> A finger that was resting on the panel to
+        // put one screen away, or to restart a stopped frame, must not turn into a yes because a
+        // firmware question came up underneath it — nobody has read that question yet. So the hold is
+        // spent the moment the screen it began on goes, and the person starts again.
         if (_down)
         {
-            _since ??= now;
+            if (_since is null)
+            {
+                _since = now;
+                _began = ask?.Purpose;
+            }
+
+            _spent |= !string.Equals(_began, ask?.Purpose, StringComparison.Ordinal);
         }
         else
         {
             // The release edge, and the only place the two-way gesture ever acts. How long the
             // finger was down is the whole of the decision, so it is read before it is forgotten.
             var began = _since;
-            var already = _fired;
+            var spent = _spent || !string.Equals(_began, ask?.Purpose, StringComparison.Ordinal);
 
             _since = null;
-            _fired = false;
+            _spent = false;
 
-            if (began is { } from && !already && ask is null && offered)
+            if (began is { } from && !spent && offered && restartAt is not null)
             {
-                Commit(new TouchRetryState(_device?.Node, hold, from, restartAt), now);
+                Commit(new TouchRetryState(_device?.Node, hold, from, restartAt), now, ask);
             }
         }
 
-        if (ask is not null && _down && !_fired && _since is { } holding && now - holding >= ask.Hold)
+        if (ask is { ShutdownAt: null } && _down && !_spent && _since is { } holding && now - holding >= ask.Hold)
         {
             // Decision 91's half, unchanged: one mark, one answer, taken while the finger is still
             // there. Waiting for a release would leave somebody holding a full bar in front of a
             // sentence that had stopped asking them for anything.
-            _fired = true;
+            _spent = true;
             Holds++;
 
             _services.Log.Info($"Somebody held this frame's screen: {ask.Purpose}.");
             ask.Confirm();
         }
 
-        Publish(_device, offered && _down && !_fired ? _since : null, hold, restartAt);
+        Publish(_device, offered && _down && !_spent ? _since : null, hold, restartAt);
     }
 
     /// <summary>Watches the touchscreen until cancelled.</summary>
@@ -340,10 +367,18 @@ public sealed class TouchRetry
     /// somebody changing their mind and is deliberately not journalled: it happened, nothing came of
     /// it, and a line for every aborted touch would bury the ones that did something.
     /// </remarks>
-    private void Commit(TouchRetryState hold, DateTimeOffset now)
+    private void Commit(TouchRetryState hold, DateTimeOffset now, TouchAsk? ask)
     {
         switch (hold.Commit(now))
         {
+            // The first mark is the ask's own answer when there is an ask. The second one switches
+            // the frame off whichever screen is up, so a person learns that length once.
+            case TouchCommit.Restart when ask is not null:
+                Holds++;
+                _services.Log.Info($"Somebody held this frame's screen and let go: {ask.Purpose}.");
+                ask.Confirm();
+                break;
+
             case TouchCommit.Restart:
                 Holds++;
                 _services.Log.Info(
@@ -371,7 +406,7 @@ public sealed class TouchRetry
         _reader = null;
         _device = null;
         _down = false;
-        _fired = false;
+        _spent = false;
         _since = null;
         Publish(null, null);
     }
