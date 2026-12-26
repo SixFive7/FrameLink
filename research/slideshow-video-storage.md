@@ -4,7 +4,7 @@
 
 **None yet.** The options are at the end of this document; the operator chooses. Until then nothing in FrameLink turns slideshow videos on.
 
-Everything marked *source* was read in the Immich Kiosk source at tags `v0.42.0` and `v0.48.1` on 2026-12-26. Everything marked *August* is desk research from August 2026 that has not been repeated. Nothing in this document was measured on a frame unless it says so.
+Everything marked *source* was read in the Immich Kiosk source on 2026-12-26: tags `v0.42.0` and `v0.48.1`, and the default branch at commit `777d5377`, which is to become `v0.49.0`. Everything marked *August* is desk research from August 2026 that has not been repeated. Nothing in this document was measured on a frame unless it says so.
 
 ## The Question
 
@@ -20,11 +20,12 @@ Fixed by the operator:
 
 ## How Kiosk Handles Videos
 
-- Kiosk reads the whole video into memory, writes it to a file, serves that file, and deletes it 10 minutes after its last use. The next showing downloads and writes it again (*source*: `internal/video/video.go`, `MaxAge` in `main.go`).
+- Kiosk reads the whole video into memory, writes it to a file, serves that file, and deletes it 10 minutes after the **download**. The next showing after that downloads and writes it again (*source*: `internal/video/video.go`, `MaxAge` in `main.go`). The code means to count from the last use, but `GetVideo` updates a copy of the record.
+- **This changes in `v0.49.0`, which is not published yet.** [Pull request 983](https://github.com/damongolding/immich-kiosk/pull/983), merged on 2026-12-07, adds `KIOSK_VIDEO_CACHE_DURATION` in minutes (default 10) and counts from the last use. See option e.
 - The folder is `os.TempDir()/immich-kiosk/videos`. There is no setting for it. Go's `os.TempDir()` follows `TMPDIR`, so that variable is the only lever.
 - Kiosk removes the whole folder with `os.RemoveAll` when it shuts down. A layer that keeps deleted videos has to survive that too, not only the 10-minute clean-up.
 - Videos are off by default. `KIOSK_SHOW_VIDEOS=true` or `show_videos=true` in the page address turns them on.
-- Offline mode forces videos off (`internal/routes/routes_offline.go`, line 61 in `v0.42.0`). `v0.48.1`, released 2026-11-30, still does so.
+- Offline mode forces videos off (`internal/routes/routes_offline.go`, line 61 in `v0.42.0`). `v0.48.1`, released 2026-11-30, still does so, and so does the default branch.
 - Still images are never written to disk on the online route. They pass through memory.
 - `v0.42.0` requires Immich 3.0.3 or newer and `v0.48.1` requires 3.2.0. An older server makes Kiosk exit at start.
 
@@ -88,12 +89,26 @@ Points that need care: a lock per file, so clean-up cannot take a file that is b
 | **a** | Videos, with the real wear measured in a day | `TMPDIR` for the Kiosk child points at a folder on the card, videos on, online route | At most about 4.5 TB a year by the estimate above |
 | **b** | Each video written once | Option a plus the keep-layer | Custom code to build and maintain, and some memory |
 | **d** | Stored photos keep working when Immich is down | None; check each Kiosk release for offline video | No videos until upstream adds them |
+| **e** | Each video written about once per start of Kiosk | Option a on Kiosk `v0.49.0` with `KIOSK_VIDEO_CACHE_DURATION` set to weeks | Waits for that release, for which upstream gives no date |
 
 There is no option c; it was keeping videos in memory, which the operator had already ruled out.
 
-**Advice:** a first. Option b builds on the same folder, so it can follow if the measurement is too high. Option b is closest to the storage the operator asked for.
+**Advice:** e. It gives nearly what option b gives, without code of our own, so it replaces b. Option a works today on `v0.42.0` as a bridge, with the higher wear.
 
-### What Options a and b Touch
+### Option e in Detail
+
+With the library numbers above, a start of Kiosk costs at most about 10.5 GB of writes once every video has been shown. At one restart a week that is at most about 0.55 TB a year, against 4.5 TB for option a.
+
+What the agent has to do, all from *source*:
+
+- Point `TMPDIR` at a folder on the card and **empty it before each start**. The list of stored videos lives only in Kiosk's memory, so files from an earlier run are neither reused nor removed. There is no limit on the size of the folder.
+- Raise `KIOSK_HTTP_TIMEOUT`. A whole download has to fit in it, and the default is 20 seconds.
+- Replace `show_more_info=false` in `SlideshowBase` with `more_info_display=false`. The old name is ignored since `v0.44.0` and the default is on.
+- Meet the newer server requirement: Immich 3.2.0 or newer since `v0.44.0`. Nothing upstream says that Immich 4 is supported, so that needs a test before a rollout.
+
+Two points to look at when it is built. Kiosk lets the browser cache videos for a day, and the browser's profile is in memory on a frame, so the browser's cache needs a limit; this holds for option a as well. And `v0.42.0` to `v0.48.1` can stop the slideshow for good after one failed request on the online route ([issue 986](https://github.com/damongolding/immich-kiosk/issues/986)); the repair is only on the default branch.
+
+### What Options a, b and e Touch
 
 - `src/FrameLink.Agent/Kiosk/KioskProcess.cs`: `Environment` gains `TMPDIR` and `KIOSK_SHOW_VIDEOS`. The folder has to be on the card and exist before Kiosk starts.
 - `src/FrameLink.Agent/Resources/AppResources.cs`: `SlideshowBase` contains `use_offline_mode=true`, which forces videos off, so it has to go while videos are on.
@@ -105,15 +120,15 @@ There is no option c; it was keeping videos in memory, which the operator had al
 
 1. Read the card's write counter in `/proc/diskstats` before and after 24 hours of slideshow with videos on, and compare it with 24 hours without.
 2. Watch available memory over the same day; it has to stay above 350 MB.
-3. For option b: play the same video twice, more than 10 minutes apart. The second showing has to write almost nothing.
+3. For options b and e: play the same video twice, more than 10 minutes apart. The second showing has to write almost nothing.
 
-## Beside the Question: the Stored Photos Never Change
+## Beside the Question: the Stored Photos Never Changed
 
 With `use_offline_mode=true` and offline mode enabled, the page asks Kiosk for stored items at every slide, also while Immich is reachable (*source*: `internal/templates/views/views_home.templ`). The store is filled only when it is empty or expired, and expiry is off unless `KIOSK_OFFLINE_MODE_EXPIRATION_HOURS` is set.
 
-The agent sets `use_offline_mode=true`, enables offline mode and does not set an expiry. By the source, **such a frame keeps showing the first 200 items it downloaded: new photos never appear, and a change of album has no effect until the store is emptied.** This was read in the code and has not been checked on a frame.
+Until 2026-12-26 the agent set no expiry, so by the source a frame kept showing the first 200 items it had downloaded: new photos never appeared, and a change of album had no effect until the store was emptied. This was read in the code and has not been checked on a frame.
 
-Setting the expiry to 24 hours, for example, makes Kiosk empty the store and download a fresh selection once a day while Immich is reachable. When Immich is down it keeps the old set.
+The agent now sets the expiry to 24 hours (`OfflineRefreshHours` in `KioskProcess.cs`). Kiosk then empties the store and downloads a fresh selection once a day. When Immich is down it keeps the old set. An outage in the middle of a refresh can leave the store partly filled until the server is back.
 
 ## Not Checked
 
