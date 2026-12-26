@@ -1,0 +1,5 @@
+# Context filter for build/Dockerfile, whose context is this directory.
+#
+# out/ is where the build puts its binaries, its intermediates and its symbols: a few hundred
+# megabytes that the toolchain image never opens.
+out
