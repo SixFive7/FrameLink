@@ -72,6 +72,8 @@ wslc container ls >/dev/null 2>&1 \
 # The version. Same derivation as tools/harness/flh/build.py so that an agent and a Fleet Manager
 # built from one commit carry one number: the short SHA, plus `.dirty` when the tree has
 # uncommitted changes. A dirty build is not reproducible and must never be mistaken for one.
+# The harness's own record does not count: `fl.py build` writes it and no program reads it, and
+# counting it made every image that was built straight after the agent a dirty one.
 #
 # The IMAGE TAG is not the same string, and cannot be: an OCI tag may not contain '+'. So the
 # version keeps its '+' for the binary and the label, and the tag substitutes '-'. Both are
@@ -80,7 +82,7 @@ wslc container ls >/dev/null 2>&1 \
 if [ -z "${FL_VERSION:-}" ]; then
     SHA="$(git -C "$(cygpath -m "${REPO}")" rev-parse --short=7 HEAD 2>/dev/null || echo unknown)"
     DIRTY=""
-    if [ -n "$(git -C "$(cygpath -m "${REPO}")" status --porcelain 2>/dev/null)" ]; then
+    if [ -n "$(git -C "$(cygpath -m "${REPO}")" status --porcelain -- . ':(exclude)tools/harness/progress.json' 2>/dev/null)" ]; then
         DIRTY=".dirty"
     fi
     FL_VERSION="0.0.0+${SHA}${DIRTY}"

@@ -39,6 +39,7 @@ from .config import (
     BUILD_SCRIPT_IN_CONTAINER,
     DOCKERFILE,
     NUGET_CACHE_VOLUME,
+    PROGRESS_FILE,
     REPO_ROOT,
     RID,
     STARTER_NAME,
@@ -105,7 +106,8 @@ def version_string(explicit: str | None = None) -> str:
 
     ``AgentRelease.Version`` is what the whole fleet converges on, so it has to change
     whenever the code does. Git's short SHA does that for free; ``.dirty`` marks a build
-    made from uncommitted changes, which must never be mistaken for a reproducible one.
+    made from uncommitted changes, which must never be mistaken for a reproducible one. The
+    progress file does not count: this harness rewrites it at every call and no program reads it.
     """
     if explicit:
         return explicit
@@ -115,7 +117,8 @@ def version_string(explicit: str | None = None) -> str:
             capture_output=True, text=True, timeout=20, check=False,
         )
         dirty = subprocess.run(  # noqa: S603
-            ["git", "-C", str(REPO_ROOT), "status", "--porcelain"],
+            ["git", "-C", str(REPO_ROOT), "status", "--porcelain", "--", ".",
+             f":(exclude){PROGRESS_FILE.relative_to(REPO_ROOT).as_posix()}"],
             capture_output=True, text=True, timeout=20, check=False,
         )
     except (OSError, subprocess.SubprocessError):

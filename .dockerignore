@@ -31,8 +31,10 @@ artifacts
 **/node_modules
 **/.svelte-kit
 
-# Harness run artifacts: screenshots, journal captures, console dumps.
-tools/harness/runs
+# The tests and the workstation's own tools. The publish reads neither, and the harness rewrites
+# tools/harness/progress.json at every call, which would have the server compiled again each time.
+tests
+tools
 **/__pycache__
 
 # Scratch and editor state.
