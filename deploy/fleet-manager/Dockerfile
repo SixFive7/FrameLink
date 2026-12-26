@@ -65,8 +65,7 @@ WORKDIR /src
 COPY . .
 
 # How much of the checkout arrived, in the build's own output. The filter is the .dockerignore at
-# the repository root; when it stops matching, this number is where it shows. Around 20 MB beside
-# the frames' programs is normal.
+# the repository root; when it stops matching, this number is where it shows.
 RUN printf '[image] context: %s files, %s\n' "$(find . -type f | wc -l)" "$(du -sh . | cut -f1)"
 
 ARG FL_RID=linux-x64

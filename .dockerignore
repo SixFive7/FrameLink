@@ -61,10 +61,11 @@ TestResults
 # already covers archive/, but no image builder reads .gitignore.
 archive
 
-# Intermediates of the *agent* build. build/out is deliberately in the context - it is where
-# the agent binaries the Fleet Manager serves are staged - but only build/out/<rid>/ is ever
-# read, by the staging loop in the Dockerfile. artifacts/ is 167 MB of MSBuild output
-# including a 50 MB .o and a 16 MB .dbg, and publish/ is another 27 MB of the same ELF under
-# a different name; both are uploaded on every image build and opened by none of it.
+# Everything the frames' build leaves beside what the image takes. build/out is deliberately in the
+# context, but only build/out/<rid>/ is ever read, by the staging loop in the Dockerfile. The rest
+# is the MSBuild output, a second and third copy of the same program, and its debug symbols: some
+# 240 MB that would be sent with every image build and opened by none.
 build/out/artifacts
 build/out/publish
+build/out/fl-agent
+**/*.dbg
