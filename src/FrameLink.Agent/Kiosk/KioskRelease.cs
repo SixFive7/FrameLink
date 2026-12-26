@@ -158,6 +158,13 @@ public interface IKioskDownload
     Task<Stream?> OpenAsync(Uri url, CancellationToken cancellationToken);
 }
 
+/// <summary>What the agent asks of the Kiosk that runs on this frame.</summary>
+public interface IKioskRequests : IKioskDownload
+{
+    /// <summary>Posts to <paramref name="url"/> with nothing in it, and opens the answer, or null if there is none.</summary>
+    Task<Stream?> PostAsync(Uri url, CancellationToken cancellationToken);
+}
+
 /// <summary>A download that never answers.</summary>
 /// <remarks>
 /// For a catalog built somewhere nothing may reach the network — the graph tests, and anything that
@@ -174,7 +181,7 @@ public sealed class UnreachableKioskDownload : IKioskDownload
 }
 
 /// <summary>Fetches over plain HTTPS.</summary>
-public sealed class HttpKioskDownload : IKioskDownload
+public sealed class HttpKioskDownload : IKioskRequests
 {
     private readonly HttpClient _client;
     private readonly IAgentLog _log;
@@ -190,12 +197,20 @@ public sealed class HttpKioskDownload : IKioskDownload
     }
 
     /// <inheritdoc/>
-    public async Task<Stream?> OpenAsync(Uri url, CancellationToken cancellationToken)
+    public Task<Stream?> OpenAsync(Uri url, CancellationToken cancellationToken) =>
+        SendAsync(HttpMethod.Get, url, cancellationToken);
+
+    /// <inheritdoc/>
+    public Task<Stream?> PostAsync(Uri url, CancellationToken cancellationToken) =>
+        SendAsync(HttpMethod.Post, url, cancellationToken);
+
+    private async Task<Stream?> SendAsync(HttpMethod method, Uri url, CancellationToken cancellationToken)
     {
         try
         {
+            using var request = new HttpRequestMessage(method, url);
             var response = await _client
-                .GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+                .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
                 .ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)

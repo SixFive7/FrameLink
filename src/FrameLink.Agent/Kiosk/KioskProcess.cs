@@ -87,7 +87,7 @@ public sealed record KioskProcessSettings
     /// <remarks>
     /// <para>
     /// <b>The agent does that, with <see cref="KioskPhotoRefresh"/>, because Kiosk does it without
-    /// looking first</b> (decision 104). Read in the v0.42.0 source
+    /// looking first</b> (decisions 104 and 106). Read in the v0.42.0 source
     /// (<c>checkOfflineAssetsExpiration</c>), three things go wrong with any other value. Kiosk empties
     /// an expired store as soon as Immich answers its open <c>ping</c>, so a key that was taken back or
     /// an album that is gone costs the frame every photo it has. The time is kept in a file that a power

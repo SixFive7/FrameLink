@@ -936,7 +936,7 @@ public sealed class AgentHost
         _log.Info($"FrameLink Agent {AgentBuild.Version} ({AgentBuild.RuntimeIdentifier}) starting as {identity.DeviceId}.");
 
         // The slideshow's photos, fetched afresh once a day by the agent and not by Kiosk, which
-        // empties its store without knowing whether it can fill it again (decision 104).
+        // empties its store without knowing whether it can fill it again (decisions 104 and 106).
         var photos = new KioskPhotoRefresh(
             kiosk.OfflineCachePath,
             () => kiosk.Port,
@@ -1008,8 +1008,11 @@ public sealed class AgentHost
             // infer. What it shares with §2.10 is the interlock, because the collision is identical
             // — a reconcile pass landing between an exit and the relaunch would otherwise read a
             // blink as drift and reboot the frame for it.
-            new("immich-kiosk", "keep the slideshow child running", kiosk.RunAsync(shutdown.Token)),
+            //
+            // The photos come first, because the start of that loop shows the ones a power cut left
+            // hidden, and a Kiosk that finds none fetches and has nothing to show meanwhile.
             new("photo-refresh", "fetch the slideshow's photos afresh once a day", photos.RunAsync(shutdown.Token)),
+            new("immich-kiosk", "keep the slideshow child running", kiosk.RunAsync(shutdown.Token)),
 
             // <b>The one that nothing watched at all.</b> Its accept loop is started by
             // origin.Start() above on a fire-and-forget task against the origin's own token, and
@@ -1222,8 +1225,8 @@ public sealed class AgentHost
         "array-firmware-flash",
         "call-button",
         "panel-touch",
-        "immich-kiosk",
         "photo-refresh",
+        "immich-kiosk",
         "local-origin",
     ];
 

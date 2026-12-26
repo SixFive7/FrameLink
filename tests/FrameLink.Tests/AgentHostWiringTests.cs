@@ -49,7 +49,9 @@ public sealed partial class AgentHostWiringTests
     [InlineData(
         "new KioskPhotoRefresh( kiosk.OfflineCachePath, () => kiosk.Port, new HttpKioskDownload(http, _log), _clock, _log);",
         "the slideshow keeps its first photos for ever")]
-    [InlineData("photos.RunAsync(shutdown.Token)", "the same")]
+    [InlineData(
+        "photos.RunAsync(shutdown.Token)), new(\"immich-kiosk\",",
+        "the same, or Kiosk starts before the photos that a power cut left hidden are back")]
     public void The_host_makes_this_connection(string line, string without) =>
         Assert.True(
             Host.Contains(line, StringComparison.Ordinal),
