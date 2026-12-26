@@ -22,6 +22,8 @@
 #   FL_RUNTIME_IMAGE delivered image's base            (default debian:trixie-slim)
 #   FL_LATEST     also tag :latest, 1 or 0             (default 1)
 #   FL_SAVE_TO    write a `wslc save` tarball here     (default unset - no tarball)
+#   FL_PROGRAMS_AS_THEY_ARE  1 takes the frame programs in build/out although they were not built
+#                 from the commit this image is built from  (default 0 - stop with exit code 9)
 #
 # Outputs:
 #   <FL_TAG>:<version-tag>   the immutable tag. THIS is what the launcher and a stack file name.
@@ -35,6 +37,8 @@
 #   7  the built image does not run, does not report the version it was tagged with, does not
 #      serve the web console, or carries or serves other frame programs than build/out holds
 #   8  a frame program in build/out has no version file
+#   9  a frame program in build/out was not built from the commit this image is built from, or was
+#      built with changes that were not committed
 
 set -euo pipefail
 
@@ -51,6 +55,7 @@ FL_RID="${FL_RID:-linux-x64}"
 FL_SDK_IMAGE="${FL_SDK_IMAGE:-mcr.microsoft.com/dotnet/sdk:10.0}"
 FL_RUNTIME_IMAGE="${FL_RUNTIME_IMAGE:-debian:trixie-slim}"
 FL_LATEST="${FL_LATEST:-1}"
+FL_PROGRAMS_AS_THEY_ARE="${FL_PROGRAMS_AS_THEY_ARE:-0}"
 
 say() { printf '[image] %s\n' "$*"; }
 die() { printf '[image] ERROR: %s\n' "$1" >&2; exit "${2:-1}"; }
@@ -80,14 +85,12 @@ wslc container ls >/dev/null 2>&1 \
 # version keeps its '+' for the binary and the label, and the tag substitutes '-'. Both are
 # recorded, and the smoke test below proves they still describe the same artifact.
 # ---------------------------------------------------------------------------
-if [ -z "${FL_VERSION:-}" ]; then
-    SHA="$(git -C "$(cygpath -m "${REPO}")" rev-parse --short=7 HEAD 2>/dev/null || echo unknown)"
-    DIRTY=""
-    if [ -n "$(git -C "$(cygpath -m "${REPO}")" status --porcelain -- . ':(exclude)tools/harness/progress.json' 2>/dev/null)" ]; then
-        DIRTY=".dirty"
-    fi
-    FL_VERSION="0.0.0+${SHA}${DIRTY}"
+SHA="$(git -C "$(cygpath -m "${REPO}")" rev-parse --short=7 HEAD 2>/dev/null || echo unknown)"
+DIRTY=""
+if [ -n "$(git -C "$(cygpath -m "${REPO}")" status --porcelain -- . ':(exclude)tools/harness/progress.json' 2>/dev/null)" ]; then
+    DIRTY=".dirty"
 fi
+FL_VERSION="${FL_VERSION:-0.0.0+${SHA}${DIRTY}}"
 
 VERSION_TAG="${FL_VERSION//+/-}"
 
@@ -98,13 +101,45 @@ say "rid=${FL_RID}"
 # What build.sh left for the frames: the agent this server hands out, and the starter it puts on a
 # new card. An image without either is still a valid Fleet Manager. One that is there without its
 # version file is not a build that finished, and the Dockerfile refuses it too, minutes later.
+#
+# build/out keeps what the last build left, and nothing else ties that to the commit this image is
+# made of: with an old agent in it every frame in the house would go back to that agent. So each
+# program has to come from this very commit. The agent says so in its version. The starter's number
+# is raised by hand and says nothing about a commit, so build.sh writes the run it came from beside
+# it. A checkout with uncommitted changes takes the programs of its commit: the image itself says
+# .dirty then.
+from_this_commit() {
+    local program="$1" run="$2" rid="$3" arguments=""
+    [ "${run}" != "0.0.0+${SHA}" ] || [ "${SHA}" = "unknown" ] || return 0
+    if [ "${FL_PROGRAMS_AS_THEY_ARE}" = "1" ]; then
+        say "taken as it is, because FL_PROGRAMS_AS_THEY_ARE=1: ${program} of build ${run:-unknown}, not of commit ${SHA}"
+        return 0
+    fi
+    [ "${rid}" = "linux-arm64" ] || arguments=" --rid ${rid}"
+    {
+        say "ERROR: build/out/${rid}/${program} is of build ${run:-unknown}, and this image is of commit ${SHA}."
+        [ -z "${DIRTY}" ] || say "This checkout has changes that are not committed. Commit them first."
+        say "Build the frame programs again:  python tools/harness/fl.py build${arguments}"
+        say "To put this one in the image all the same, run this script with FL_PROGRAMS_AS_THEY_ARE=1."
+    } >&2
+    exit 9
+}
+
 PAYLOAD=()
-for program in fl-agent fl-starter; do
-    [ -f "${REPO}/build/out/linux-arm64/${program}" ] || continue
-    [ -s "${REPO}/build/out/linux-arm64/${program}.version" ] \
-        || die "build/out/linux-arm64/${program} has no version file. Build it again with 'fl.py build'." 8
-    PAYLOAD+=("${program}")
-    say "frame program: linux-arm64 ${program} $(cat "${REPO}/build/out/linux-arm64/${program}.version")"
+for rid in linux-arm64 linux-x64; do
+    for program in fl-agent fl-starter; do
+        FILE="${REPO}/build/out/${rid}/${program}"
+        [ -f "${FILE}" ] || continue
+        [ -s "${FILE}.version" ] \
+            || die "build/out/${rid}/${program} has no version file. Build it again with 'fl.py build'." 8
+        say "frame program: ${rid} ${program} $(cat "${FILE}.version")"
+        case "${program}" in
+            fl-agent) from_this_commit "${program}" "$(cat "${FILE}.version")" "${rid}" ;;
+            *) from_this_commit "${program}" "$(cat "${FILE}.built-from" 2>/dev/null || true)" "${rid}" ;;
+        esac
+        # The smoke test below asks the image for the frames' own architecture.
+        [ "${rid}" != "linux-arm64" ] || PAYLOAD+=("${program}")
+    done
 done
 if [ ! -f "${REPO}/build/out/linux-arm64/fl-agent" ]; then
     say "agent payload: NONE. This image will serve no agent binary; run 'fl.py build' first if the"

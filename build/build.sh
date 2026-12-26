@@ -28,6 +28,8 @@
 #   <rid>/fl-agent.version  the version sidecar that catalog serves verbatim
 #   <rid>/fl-starter        the starter, which the card image generator takes from the same place
 #   <rid>/fl-starter.version
+#   <rid>/fl-starter.built-from  FL_VERSION of the run that made it. Its own number says nothing
+#                       about a commit, and build-image.sh has to know whether this one is old.
 #   fl-agent            the agent again, where `fl.py deploy` takes it from
 #   fl-agent.dbg        separated debug symbols, and fl-starter.dbg
 #   agent-release.json  the FrameLink.Protocol AgentRelease shape (camelCase - see
@@ -274,6 +276,7 @@ ARTIFACTS_DIR="${OUT}/artifacts"
 
 build_program "${FL_PROJECT}" fl-agent "${FL_VERSION}"
 build_program src/FrameLink.Starter fl-starter
+printf '%s' "${FL_VERSION}" > "${OUT}/${FL_RID}/fl-starter.built-from"
 
 # ---------------------------------------------------------------------------
 # 8. Emit the update-feed metadata for the agent. Shape is frozen by
