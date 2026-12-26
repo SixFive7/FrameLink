@@ -228,7 +228,7 @@ public sealed class AgentImmichKioskTests
     [Fact]
     public void The_child_runs_on_the_environment_variables_upstream_actually_reads()
     {
-        // Not guessed: all five appear verbatim in the v0.42.0 executable's string table, and the
+        // Not guessed: all of them appear verbatim in the v0.42.0 source or its executable's string table, and the
         // first four are the ones guide 9's Compose file set. KIOSK_PORT replaces the `ports:`
         // line, which is the one setting that did not survive as an environment variable because
         // Docker was performing it rather than Kiosk.
@@ -243,12 +243,25 @@ public sealed class AgentImmichKioskTests
         };
 
         Assert.Equal(
-            ["KIOSK_IMMICH_URL", "KIOSK_IMMICH_API_KEY", "KIOSK_OFFLINE_MODE_ENABLED", "KIOSK_OFFLINE_MODE_NUMBER_OF_ASSETS", "KIOSK_PORT"],
+            ["KIOSK_IMMICH_URL", "KIOSK_IMMICH_API_KEY", "KIOSK_OFFLINE_MODE_ENABLED", "KIOSK_OFFLINE_MODE_NUMBER_OF_ASSETS", "KIOSK_OFFLINE_MODE_EXPIRATION_HOURS", "KIOSK_PORT"],
             settings.Environment.Select(pair => pair.Key));
 
         Assert.Equal("true", settings.Environment.Single(pair => pair.Key == "KIOSK_OFFLINE_MODE_ENABLED").Value);
         Assert.Equal("200", settings.Environment.Single(pair => pair.Key == "KIOSK_OFFLINE_MODE_NUMBER_OF_ASSETS").Value);
         Assert.Equal("3000", settings.Environment.Single(pair => pair.Key == "KIOSK_PORT").Value);
+    }
+
+    [Fact]
+    public void The_stored_photos_are_replaced_once_a_day_instead_of_never()
+    {
+        // Upstream's default is 0, and 0 means never: the page reads only the store, and the store
+        // is refilled only when it is empty or expired. A frame without this shows the first 200
+        // photos it ever downloaded for the rest of its life.
+        var settings = new KioskProcessSettings { WorkingDirectory = "/var/lib/fl-agent/kiosk" };
+
+        Assert.Equal(
+            "24",
+            settings.Environment.Single(pair => pair.Key == "KIOSK_OFFLINE_MODE_EXPIRATION_HOURS").Value);
     }
 
     [Fact]
@@ -280,7 +293,7 @@ public sealed class AgentImmichKioskTests
         var scoped = settings with { Albums = "67c9021a,3f10bb02" };
 
         Assert.Equal(
-            ["KIOSK_IMMICH_URL", "KIOSK_IMMICH_API_KEY", "KIOSK_ALBUMS", "KIOSK_OFFLINE_MODE_ENABLED", "KIOSK_OFFLINE_MODE_NUMBER_OF_ASSETS", "KIOSK_PORT"],
+            ["KIOSK_IMMICH_URL", "KIOSK_IMMICH_API_KEY", "KIOSK_ALBUMS", "KIOSK_OFFLINE_MODE_ENABLED", "KIOSK_OFFLINE_MODE_NUMBER_OF_ASSETS", "KIOSK_OFFLINE_MODE_EXPIRATION_HOURS", "KIOSK_PORT"],
             scoped.Environment.Select(pair => pair.Key));
         Assert.Equal("67c9021a,3f10bb02", scoped.Environment.Single(pair => pair.Key == "KIOSK_ALBUMS").Value);
         Assert.Contains("KIOSK_ALBUMS=67c9021a,3f10bb02", scoped.Describe(), StringComparison.Ordinal);
