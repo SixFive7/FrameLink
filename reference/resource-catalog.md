@@ -288,14 +288,14 @@ attached to them:
 
 **`firmware.xvf3800.consent`**
 
-- **From** — [decisions 91 and 93](../version2.md)
+- **From** — [decisions 91, 93 and 100](../version2.md)
 - **Sets** — nothing: a **gate**. It establishes that a person standing at the frame has agreed to an authorised write, or that the operator took that decision for this one device.
 - **Observe** — the agreement given on the panel for exactly this authorisation, or the per-device bypass in the authorisation itself, or a unit that already runs what would be written.
 - **Verify** — identical.
 - **dependsOn** — `firmware.xvf3800.authorised`
-- **Value source** — a person, on the touchscreen.
+- **Value source** — a person: Yes on the frame's own screen, or the operator's answer from the Fleet Manager.
 - **Risk** — losing power during the write can leave the microphone unusable, and the only protection against that is somebody in the room who was told so.
-- **Notes** — The question is put on the screen by the code beside the loop, because it has to leave the panel within seconds when a call starts; this entry only reads the answer. An answer resets the entry, so *yes* starts the write without a second person having to press *retry*.
+- **Notes** — The question is put on the screen by the code beside the loop, because it has to leave the panel within seconds when a call starts; this entry only reads the answer. It is asked once this entry is what stopped the pass, never while another step still has work, and it stands until it is answered: there is no time limit on it. A write that has to wait for a call counts as in sync here, so a frame does not stop in the middle of one. An answer resets the entry and starts the next pass at once, so *yes* starts the write without a second person having to press *retry*.
 
 **`firmware.xvf3800.written`**
 
@@ -1297,9 +1297,9 @@ flash bricks only the **mic array** while a boot-partition or EEPROM write can p
 nothing remote can reach. Decision 90 removed the resource: the only Act that could converge a
 firmware version is a DFU write, and a resource whose Act cannot succeed does not report — it spends
 three attempts, three reboots and an escalation, and by decision 68 stops the whole pass. **Decision
-91 reversed the product decision and not that reasoning.** The agent now does write firmware, but the
-write is not a resource and is not in this ordering at all: it is a single-use, digest-named,
-interlocked operation beside the loop (`ArrayFirmwareFlash`), so there is nothing to schedule here
+91 reversed the product decision and not that reasoning.** The agent now does write firmware, but at
+first the write was not a resource and not in this ordering at all: it was a single-use, digest-named,
+interlocked operation beside the loop (`ArrayFirmwareFlash`), so there was nothing to schedule here
 and no exception to carve. What decision 91 *did* add to the graph is `firmware.xvf3800.image`, and
 it is a verified download.
 

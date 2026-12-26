@@ -1208,6 +1208,11 @@ and `provisioning.paceSeconds`.
 | **shared** | `HttpClient.Timeout` 5 min for **all four** downloads | `AgentHost.cs:246` |
 | **E1 the app** | eleven constants (8 s iframe, 4 s probe, 3–30 s probe backoff, 60 s recheck, 15 s heartbeat, 0.5–5 s reconnect, 600 s auth sleep, 60 s cap, 2 s post-disconnect) | `app/frame-app.js:24-34`, `frame-stage.js:36-38`, `livekit.js:118,155` |
 
+**Since then (2026-12-26):** `AskWindow`, `RestWindow` and `CompletionLinger` are gone, and the question
+stands until it is answered ([decision 100](../version2.md)). What the consent screen still owns are the
+lengths of its holds: `ApprovalHold` 5 s, `DismissHold` 3 s, and ten seconds for shutting down, which it
+shares with every other screen. `ArrayFirmwareFlash.ReportPatience`, 30 s, is new.
+
 **The pattern, stated plainly.** Of the nine components outside the graph that own a duration
 governing *how long a person is given*, **exactly one is configurable** — the repair countdown. The
 consent screen's five, the touch hold, and the button debounce are all compiled in. §3.4 says every
