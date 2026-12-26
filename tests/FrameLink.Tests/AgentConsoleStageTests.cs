@@ -321,7 +321,7 @@ public sealed class AgentConsoleStageTests
         var terminal = new MemoryTerminal();
         var hub = new AgentStatusHub(AgentStatusFactory.Starting());
         var clock = new ManualClock();
-        using var stop = new CancellationTokenSource();
+        using var stop = new CancellationTokenSource(Patience.Limit);
         var stage = new ConsoleStage(terminal, hub, clock)
         {
             TickInterval = TimeSpan.FromMilliseconds(1),
@@ -598,7 +598,7 @@ public sealed class AgentConsoleFailureTests
         var log = new RecordingLog();
         var hub = new AgentStatusHub(AgentStatusFactory.Starting());
         var clock = new ManualClock();
-        using var stop = new CancellationTokenSource();
+        using var stop = new CancellationTokenSource(Patience.Limit);
         using var stage = new ConsoleStage(terminal, hub, clock, StaticDisplayProbe.Visible, log)
         {
             StuckAfter = Patience.Limit,
@@ -640,7 +640,7 @@ public sealed class AgentConsoleFailureTests
         // console stays away.
         var terminal = new FailingTerminal { FailWrites = true };
         var clock = new ManualClock();
-        using var stop = new CancellationTokenSource();
+        using var stop = new CancellationTokenSource(Patience.Limit);
         using var stage = new ConsoleStage(
             terminal,
             new AgentStatusHub(AgentStatusFactory.Starting()),
@@ -672,7 +672,7 @@ public sealed class AgentConsoleFailureTests
         // put two lines in the journal every second for as long as this lasted.
         var terminal = new FlickeringTerminal();
         var clock = new ManualClock();
-        using var stop = new CancellationTokenSource();
+        using var stop = new CancellationTokenSource(Patience.Limit);
         using var stage = new ConsoleStage(
             terminal,
             new AgentStatusHub(AgentStatusFactory.Starting()),
@@ -781,7 +781,7 @@ public sealed class AgentConsoleFailureTests
     {
         var hub = new AgentStatusHub(AgentStatusFactory.Starting());
         var clock = new ManualClock();
-        using var stop = new CancellationTokenSource();
+        using var stop = new CancellationTokenSource(Patience.Limit);
         clock.OnDelay = ticking =>
         {
             if (ticking.Delays.Count >= frames)

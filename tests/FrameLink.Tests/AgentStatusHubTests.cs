@@ -158,7 +158,8 @@ public sealed class AgentStatusHubTests
             return Task.CompletedTask;
         });
 
-        hub.Publish(status => status with { Attempt = 1 });
+        // Off this thread, so that a hub which waited for the send would fail the test and not hang it.
+        await Task.Run(() => hub.Publish(status => status with { Attempt = 1 }), Token).WaitAsync(Patience.Limit, Token);
         await started.Task.WaitAsync(Patience.Limit, Token);
 
         for (var attempt = 2; attempt <= 100; attempt++)
