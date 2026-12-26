@@ -44,17 +44,48 @@ public sealed class ResourceGraphException : InvalidOperationException
 /// execution because "determinism beats throughput on a 2 GB appliance", and a sort that could
 /// return two different valid orders on two boots would undo half of that.
 /// </para>
+/// <para>
+/// <b>A graph can have a root, and then everything waits for it</b> (decision 95). The root is one
+/// resource that comes first and that every other resource depends on, whether or not it says so.
+/// It is a property of the graph rather than an edge on each resource because the promise is about
+/// all of them: written ninety times it would be kept by whoever remembered to write it, and the
+/// next resource somebody adds would run ahead of the gate without anything noticing.
+/// <see cref="IResource.DependsOn"/> stays what it was, the edges a resource declares for reasons
+/// of its own; <see cref="DependenciesOf"/> is those plus the root, and it is what the loop reads.
+/// </para>
 /// </remarks>
 public sealed class ResourceGraph
 {
+    private static readonly HashSet<string> Nothing = new(StringComparer.Ordinal);
+
     private readonly List<IResource> _ordered;
     private readonly Dictionary<string, IResource> _byName;
+    private readonly HashSet<string> _whileRootIsUnanswered;
 
-    /// <summary>Validates and orders <paramref name="resources"/>.</summary>
+    /// <summary>Validates and orders <paramref name="resources"/>, with no root.</summary>
     /// <exception cref="ResourceGraphException">
     /// A duplicate id, a dependency on something that is not in the catalog, or a cycle.
     /// </exception>
     public ResourceGraph(IEnumerable<IResource> resources)
+        : this(resources, root: null, whileRootIsUnanswered: null)
+    {
+    }
+
+    /// <summary>Validates and orders <paramref name="resources"/> behind <paramref name="root"/>.</summary>
+    /// <param name="resources">The catalog, in declaration order.</param>
+    /// <param name="root">The one resource everything else waits for, or null for none.</param>
+    /// <param name="whileRootIsUnanswered">
+    /// The few resources that may run while the root has no answer. See
+    /// <see cref="MayRunWhileRootIsUnanswered"/>.
+    /// </param>
+    /// <exception cref="ResourceGraphException">
+    /// Everything the other constructor refuses, and a root that is not in the catalog, that
+    /// depends on something itself, or whose exceptions would need a resource that is not one.
+    /// </exception>
+    public ResourceGraph(
+        IEnumerable<IResource> resources,
+        string? root,
+        IReadOnlyCollection<string>? whileRootIsUnanswered)
     {
         ArgumentNullException.ThrowIfNull(resources);
 
@@ -85,11 +116,59 @@ public sealed class ResourceGraph
             }
         }
 
-        _ordered = Sort(declared, _byName);
+        Root = root;
+        _whileRootIsUnanswered = whileRootIsUnanswered is { Count: > 0 }
+            ? whileRootIsUnanswered.ToHashSet(StringComparer.Ordinal)
+            : Nothing;
+
+        ValidateRoot();
+
+        _ordered = Sort(declared, _byName, DependenciesOf);
     }
 
     /// <summary>The resources, dependencies first.</summary>
     public IReadOnlyList<IResource> Ordered => _ordered;
+
+    /// <summary>The one resource everything else waits for, or null when this graph has none.</summary>
+    public string? Root { get; }
+
+    /// <summary>
+    /// Everything <paramref name="resource"/> waits for: the root first, then the edges it declares.
+    /// </summary>
+    /// <remarks>
+    /// The root comes first so that a resource held up by both names the root. That is the honest
+    /// answer to "what is this waiting for", because nothing it declares can move before the root
+    /// does.
+    /// </remarks>
+    public IReadOnlyList<string> DependenciesOf(IResource resource)
+    {
+        ArgumentNullException.ThrowIfNull(resource);
+
+        if (Root is not { } root
+            || string.Equals(resource.Name, root, StringComparison.Ordinal)
+            || resource.DependsOn.Contains(root, StringComparer.Ordinal))
+        {
+            return resource.DependsOn;
+        }
+
+        return [root, .. resource.DependsOn];
+    }
+
+    /// <summary>
+    /// Whether this resource may run while the root is <i>unanswered</i>: asked, and met with
+    /// silence.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Only while it is unanswered. A root that has an answer and does not like it holds back
+    /// everything, these included, because then there is something to put right first.
+    /// </para>
+    /// <para>
+    /// It exists for what a person needs in order to see the frame waiting at all. The catalog
+    /// names the members and gives the reason (<c>DeviceCatalog.WhileVersionIsUnanswered</c>).
+    /// </para>
+    /// </remarks>
+    public bool MayRunWhileRootIsUnanswered(string name) => _whileRootIsUnanswered.Contains(name);
 
     /// <summary>How many resources the catalog holds.</summary>
     public int Count => _ordered.Count;
@@ -101,6 +180,54 @@ public sealed class ResourceGraph
         return _byName.GetValueOrDefault(name);
     }
 
+    private void ValidateRoot()
+    {
+        if (Root is null)
+        {
+            if (_whileRootIsUnanswered.Count > 0)
+            {
+                throw new ResourceGraphException(
+                    "Resources are named as exceptions to a root this graph does not have.");
+            }
+
+            return;
+        }
+
+        if (!_byName.TryGetValue(Root, out var root))
+        {
+            throw new ResourceGraphException(
+                $"The graph is rooted at '{Root}', which is not in the catalog. Everything would wait "
+                + "for something that can never happen.");
+        }
+
+        if (root.DependsOn.Count > 0)
+        {
+            throw new ResourceGraphException(
+                $"'{Root}' is the root and depends on '{string.Join("', '", root.DependsOn)}'. Everything "
+                + "waits for the root, so the root can wait for nothing.");
+        }
+
+        foreach (var name in _whileRootIsUnanswered)
+        {
+            if (!_byName.TryGetValue(name, out var resource))
+            {
+                throw new ResourceGraphException(
+                    $"'{name}' may run while the root is unanswered, and is not in the catalog.");
+            }
+
+            foreach (var dependency in resource.DependsOn)
+            {
+                if (!string.Equals(dependency, Root, StringComparison.Ordinal)
+                    && !_whileRootIsUnanswered.Contains(dependency))
+                {
+                    throw new ResourceGraphException(
+                        $"'{name}' may run while the root is unanswered, and needs '{dependency}', which may "
+                        + "not. It would never run.");
+                }
+            }
+        }
+    }
+
     /// <summary>
     /// Kahn's algorithm, with the ready set kept in declaration order.
     /// </summary>
@@ -109,7 +236,10 @@ public sealed class ResourceGraph
     /// found a back edge" rather than as the set of resources that are stuck — and the set is
     /// what an implementer needs, because a three-resource cycle names itself.
     /// </remarks>
-    private static List<IResource> Sort(List<IResource> declared, Dictionary<string, IResource> byName)
+    private static List<IResource> Sort(
+        List<IResource> declared,
+        Dictionary<string, IResource> byName,
+        Func<IResource, IReadOnlyList<string>> dependenciesOf)
     {
         var remaining = new Dictionary<string, int>(declared.Count, StringComparer.Ordinal);
         var dependents = new Dictionary<string, List<string>>(declared.Count, StringComparer.Ordinal);
@@ -122,8 +252,10 @@ public sealed class ResourceGraph
 
         foreach (var resource in declared)
         {
-            remaining[resource.Name] = resource.DependsOn.Count;
-            foreach (var dependency in resource.DependsOn)
+            var dependencies = dependenciesOf(resource);
+
+            remaining[resource.Name] = dependencies.Count;
+            foreach (var dependency in dependencies)
             {
                 if (!dependents.TryGetValue(dependency, out var list))
                 {

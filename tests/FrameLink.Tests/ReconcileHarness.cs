@@ -48,7 +48,16 @@ internal sealed class ReconcileHarness : IDisposable
     /// loop agree on what a boot is.
     /// </remarks>
     public ReconcileHarness(ReconcileOptions options, MutableBootIdentity? boot, params IResource[] resources)
-        : this(options, boot, owned: new TemporaryStore(), borrowed: null, resources)
+        : this(options, boot, owned: new TemporaryStore(), borrowed: null, new ResourceGraph(resources))
+    {
+    }
+
+    /// <summary>
+    /// Builds a loop over a graph the caller made, for everything that depends on its shape: the
+    /// root everything waits for (decision 95), above all.
+    /// </summary>
+    public ReconcileHarness(ReconcileOptions options, ResourceGraph graph)
+        : this(options, boot: null, owned: new TemporaryStore(), borrowed: null, graph)
     {
     }
 
@@ -77,7 +86,12 @@ internal sealed class ReconcileHarness : IDisposable
     {
         ArgumentNullException.ThrowIfNull(previous);
 
-        var harness = new ReconcileHarness(options, boot: null, owned: null, previous._stateStore, resources)
+        var harness = new ReconcileHarness(
+            options,
+            boot: null,
+            owned: null,
+            previous._stateStore,
+            new ResourceGraph(resources))
         {
             Clock = { UtcNow = previous.Clock.UtcNow },
         };
@@ -90,7 +104,7 @@ internal sealed class ReconcileHarness : IDisposable
         MutableBootIdentity? boot,
         TemporaryStore? owned,
         IStateStore? borrowed,
-        params IResource[] resources)
+        ResourceGraph graph)
     {
         _owned = owned;
         _stateStore = borrowed ?? owned!.Store;
@@ -99,7 +113,7 @@ internal sealed class ReconcileHarness : IDisposable
         Boot = boot ?? new MutableBootIdentity();
         Boundary = new InProcessRebootBoundary(Boot);
         Journal = new ReconcileJournal(_stateStore, Log);
-        Graph = new ResourceGraph(resources);
+        Graph = graph;
         Hub = new AgentStatusHub(AgentStatusFactory.Starting());
         Countdown = new RebootCountdown(Clock);
 

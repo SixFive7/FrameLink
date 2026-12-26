@@ -285,6 +285,7 @@ public sealed class ReconcileLoop
             return ReconcileJournal.WithEntry(state, entry with
             {
                 Attempts = 0,
+                Unproven = false,
                 NextAttemptUtc = null,
 
                 // Decision 78's counter is cleared by a retry for the same reason the attempts
@@ -691,8 +692,10 @@ public sealed class ReconcileLoop
 
         var observation = await ObserveAsync(resource, "verify", cancellationToken).ConfigureAwait(false);
 
-        if (observation.Outcome is ObservationOutcome.Unevaluable)
+        if (!observation.ProvesTheChange)
         {
+            OweTheVerdict(resource.Name);
+
             // The change is neither proven nor failed — it cannot be looked at. §2.4 forbids
             // claiming it stuck; §2.6 forbids calling silence a failure. So the ledger is left
             // exactly as it was, no attempt is spent, and the walk carries on to observe this
@@ -883,6 +886,22 @@ public sealed class ReconcileLoop
                 continue;
             }
 
+            if (observation.Outcome is ObservationOutcome.Standing)
+            {
+                // In sync as far as anybody knows, and nobody was asked. The row says so and the
+                // ledger is left alone, for the reason given on the outcome.
+                Record(new ResourceStatus { Name = resource.Name, Kind = ResourceStatusKind.InSync });
+
+                if (entry.Unproven)
+                {
+                    // A verdict is still owed, so the question is asked again at the pace of
+                    // everything else that waits for an answer and not a whole pass interval later.
+                    earliest = Sooner(earliest, Recheck());
+                }
+
+                continue;
+            }
+
             if (observation.InSync)
             {
                 // Written only when it would change something, so a converged frame does not
@@ -987,6 +1006,37 @@ public sealed class ReconcileLoop
                 });
 
                 result = Worst(result, PassResult.Pending);
+                continue;
+            }
+
+            if (entry.Unproven)
+            {
+                // The attempt before this one was never judged, because after its reboot nobody
+                // could look. This is the first look, so this is its verdict: one failed attempt on
+                // the same ladder as any other, not a fresh fault to act on (decision 95).
+                var late = await RecordFailureAsync(
+                        resource,
+                        Spent(entry),
+                        observation.Delta,
+                        entry.Change ?? observation.Expected,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+
+                Record(late);
+
+                if (late.Kind.HasGivenUp())
+                {
+                    (gaveUp ??= []).Add(resource.Name);
+                    stopped = true;
+                    acted = true;
+                    result = Worst(result, PassResult.Escalated);
+                }
+                else
+                {
+                    result = Worst(result, PassResult.Pending);
+                    earliest = Sooner(earliest, late.NextAttemptUtc ?? Recheck());
+                }
+
                 continue;
             }
 
@@ -1262,8 +1312,10 @@ public sealed class ReconcileLoop
 
                 var after = await ObserveAsync(resource, "verify", cancellationToken).ConfigureAwait(false);
 
-                if (after.Outcome is ObservationOutcome.Unevaluable)
+                if (!after.ProvesTheChange)
                 {
+                    OweTheVerdict(resource.Name);
+
                     // Crossed the boundary and still cannot look. Nothing is claimed and nothing
                     // is charged: the attempt this apply already recorded stands, no failure is
                     // added to it, and the resource waits on the server exactly as it would have
@@ -1383,6 +1435,12 @@ public sealed class ReconcileLoop
             "Every resource is verified. This frame has been green, so repairs from here on pause for the countdown before the verifying reboot (§2.7).");
     }
 
+    /// <summary>Writes down that the attempt just made could not be judged.</summary>
+    private void OweTheVerdict(string resource) =>
+        _services.Journal.Update(state => ReconcileJournal.WithEntry(
+            state,
+            ReconcileJournal.EntryFor(state, resource) with { Unproven = true }));
+
     /// <summary>The escalation ladder of §2.5, one rung at a time.</summary>
     /// <param name="resource">The resource that failed.</param>
     /// <param name="attempt">Which attempt this was.</param>
@@ -1422,6 +1480,7 @@ public sealed class ReconcileLoop
                 ReconcileJournal.EntryFor(state, resource.Name) with
                 {
                     Attempts = attempt,
+                    Unproven = false,
                     Delta = delta,
                     Change = change,
                     Gloss = gloss ?? ReconcileJournal.EntryFor(state, resource.Name).Gloss,
@@ -1471,6 +1530,7 @@ public sealed class ReconcileLoop
             ReconcileJournal.EntryFor(state, resource.Name) with
             {
                 Attempts = attempt,
+                Unproven = false,
                 Escalations = escalations,
                 EscalationNotified = notified,
                 Delta = delta,
@@ -1657,14 +1717,43 @@ public sealed class ReconcileLoop
         Escalations = entry.Escalations,
     };
 
-    private static string? Blocker(IResource resource, Dictionary<string, ResourceStatus> statuses)
+    /// <summary>What this resource is waiting for, or null when it may be looked at.</summary>
+    /// <remarks>
+    /// <para>
+    /// <b>The graph's root is one of the things it can be waiting for, and it is the first one
+    /// asked about</b> (decision 95). That is the whole of the version gate as this loop sees it:
+    /// <see cref="ResourceGraph.DependenciesOf"/> puts the root in front of every resource's own
+    /// edges, and a resource with an unmet dependency has always been <c>Blocked</c>, never
+    /// observed and never acted on.
+    /// </para>
+    /// <para>
+    /// The one way past it is <see cref="ResourceGraph.MayRunWhileRootIsUnanswered"/>. The root
+    /// depends on nothing, so the only thing that can make the root itself <c>Blocked</c> is an
+    /// observation nobody answered; a root that got an answer and disagrees with it is
+    /// <c>Progressing</c>, and that lets nothing through.
+    /// </para>
+    /// </remarks>
+    private string? Blocker(IResource resource, Dictionary<string, ResourceStatus> statuses)
     {
-        foreach (var dependency in resource.DependsOn)
+        var graph = _services.Graph;
+
+        foreach (var dependency in graph.DependenciesOf(resource))
         {
-            if (!statuses.TryGetValue(dependency, out var status) || status.Kind != ResourceStatusKind.InSync)
+            var kind = statuses.GetValueOrDefault(dependency)?.Kind;
+
+            if (kind is ResourceStatusKind.InSync)
             {
-                return dependency;
+                continue;
             }
+
+            if (kind is ResourceStatusKind.Blocked
+                && string.Equals(dependency, graph.Root, StringComparison.Ordinal)
+                && graph.MayRunWhileRootIsUnanswered(resource.Name))
+            {
+                continue;
+            }
+
+            return dependency;
         }
 
         return null;

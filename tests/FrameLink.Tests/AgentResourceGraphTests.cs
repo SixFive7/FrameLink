@@ -124,13 +124,12 @@ public sealed class AgentResourceGraphTests
         var graph = DeviceCatalog.BuildGraph(Context(files));
 
         // Positions 1–3 of the catalog's own ordering table: the agent-version root, then the
-        // display carve-out, ahead of the keypair and adoption. `agent.version` is first in
-        // declaration order and nothing else — it holds no edges, so it cannot block anything.
+        // display carve-out, ahead of the keypair and adoption.
         Assert.Equal(AgentVersionResource.ResourceName, graph.Ordered[0].Name);
         Assert.Equal(DisplayPanelOverlayResource.ResourceName, graph.Ordered[1].Name);
         Assert.Equal(ConsoleRotationResource.ResourceName, graph.Ordered[2].Name);
 
-        // The whole point of moving it: it is gated by nothing. A pending frame has to be able to
+        // The whole point of moving it: it declares nothing. A pending frame has to be able to
         // show its own fingerprint (§3.3), so an adoption dependency here would defeat the change.
         Assert.Empty(graph.Ordered[0].DependsOn);
         Assert.Empty(graph.Ordered[1].DependsOn);
@@ -138,54 +137,57 @@ public sealed class AgentResourceGraphTests
     }
 
     [Fact]
-    public void The_three_agent_roots_hold_no_edges_so_an_unreachable_server_blocks_nothing()
+    public void Everything_in_the_shipped_catalog_waits_for_the_version_whether_or_not_it_says_so()
     {
         using var files = new TemporaryFiles();
         var graph = DeviceCatalog.BuildGraph(Context(files));
 
-        // The catalog writes this chain as agent.version → agent.keypair → agent.adoption, and its
-        // own convention is that `—` *means* "agent.version and nothing else". Materialising those
-        // edges would be the one change that breaks §1.2.2: `agent.version` is unevaluable on a
-        // frame whose Fleet Manager has never answered, so an edge on it would mark every other
-        // resource Blocked and the frame would provision nothing at all.
-        foreach (var root in new[]
+        // Decision 95. Asserted over every resource and through the method the loop reads, so a
+        // resource added next year is covered by this test on the day it is added.
+        Assert.Equal(AgentVersionResource.ResourceName, graph.Root);
+
+        foreach (var resource in graph.Ordered.Skip(1))
         {
-            AgentVersionResource.ResourceName,
-            AgentKeypairResource.ResourceName,
-            AdoptionResource.ResourceName,
-        })
-        {
-            Assert.Empty(graph.Find(root)!.DependsOn);
+            Assert.Equal(AgentVersionResource.ResourceName, graph.DependenciesOf(resource)[0]);
         }
 
-        Assert.DoesNotContain(
-            graph.Ordered,
-            resource => resource.DependsOn.Contains(AgentVersionResource.ResourceName));
+        Assert.Empty(graph.DependenciesOf(graph.Ordered[0]));
+
+        // The two that may run while the Fleet Manager has never answered, because without them
+        // there is no picture to say so with. Named here so that the list cannot grow quietly.
+        Assert.Equal(
+            [DisplayPanelOverlayResource.ResourceName, ConsoleRotationResource.ResourceName],
+            graph.Ordered
+                .Select(resource => resource.Name)
+                .Where(graph.MayRunWhileRootIsUnanswered));
     }
 
     [Fact]
-    public async Task The_version_root_says_it_does_not_know_rather_than_claiming_a_mismatch()
+    public void A_root_that_could_never_open_is_refused_at_construction()
     {
-        string? served = null;
-        var converged = 0;
-        var resource = new AgentVersionResource("0.1.0+abc", () => served, () => converged++);
+        // Three ways to write a graph in which everything waits for ever. Each is a mistake in the
+        // compiled catalog, so each is an error here and not a frame that never starts.
+        IResource[] resources =
+        [
+            new ScriptedResource("root", "x", "x"),
+            new ScriptedResource("late", "x", "x", "root"),
+            new ScriptedResource("panel", "x", "x", "late"),
+        ];
 
-        // Silence is not an answer (§2.6). A frame that cannot ask what version it should be
-        // running must not report "expected x, observed y" of itself.
-        var silent = await resource.ObserveAsync(TestContext.Current.CancellationToken);
-        Assert.Equal(ObservationOutcome.Unevaluable, silent.Outcome);
+        Assert.Contains(
+            "nowhere",
+            Assert.Throws<ResourceGraphException>(() => new ResourceGraph(resources, "nowhere", null)).Message,
+            StringComparison.Ordinal);
 
-        served = "0.1.0+abc";
-        Assert.True((await resource.ObserveAsync(TestContext.Current.CancellationToken)).InSync);
+        Assert.Contains(
+            "can wait for nothing",
+            Assert.Throws<ResourceGraphException>(() => new ResourceGraph(resources, "late", null)).Message,
+            StringComparison.Ordinal);
 
-        // It matches; it never compares. An *older* served version is ordinary drift, because
-        // reverting the container tag has to revert the fleet (§2.8).
-        served = "0.0.9+old";
-        var drifted = await resource.ObserveAsync(TestContext.Current.CancellationToken);
-        Assert.Equal(ObservationOutcome.Drifted, drifted.Outcome);
-
-        await resource.ActAsync(TestContext.Current.CancellationToken);
-        Assert.Equal(1, converged);
+        Assert.Contains(
+            "'late'",
+            Assert.Throws<ResourceGraphException>(() => new ResourceGraph(resources, "root", ["panel"])).Message,
+            StringComparison.Ordinal);
     }
 
     [Fact]

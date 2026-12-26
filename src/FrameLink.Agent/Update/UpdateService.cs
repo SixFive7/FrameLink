@@ -58,11 +58,35 @@ public interface IRestartSignal
 /// this file, and there must never be one: reverting the container tag has to revert the fleet
 /// within the hour, so a downgrade is an ordinary convergence, not an error to be refused.
 /// </para>
+/// <para>
+/// <b>It has two callers, and they take turns</b> (decision 95). The hourly loop is still the
+/// mechanism that repairs a frame whatever else has gone wrong with it. <c>agent.version</c>, the
+/// gate at the top of the graph, is the other: it asks before every pass and updates before
+/// anything else in the graph may run. Both go through one semaphore, because two downloads into
+/// one staging file would each spoil the other, and a version one of them has already put in place
+/// is not fetched a second time.
+/// </para>
 /// </remarks>
-public sealed class UpdateService
+public sealed class UpdateService : IVersionAuthority, IDisposable
 {
     /// <summary>§2.8's tick.</summary>
     public static readonly TimeSpan DefaultInterval = TimeSpan.FromHours(1);
+
+    /// <summary>How long one question to the Fleet Manager may go unanswered: <b>10 seconds</b>.</summary>
+    /// <remarks>
+    /// The answer is a few hundred bytes from a server that has them in memory. Past this the
+    /// question counts as unanswered, which is an ordinary outcome with rules of its own (§2.6)
+    /// and not a failure. It bounds how long an outage can hold up a pass.
+    /// </remarks>
+    public static readonly TimeSpan DefaultAnswerDeadline = TimeSpan.FromSeconds(10);
+
+    /// <summary>How long one whole update may take: <b>15 minutes</b>.</summary>
+    /// <remarks>
+    /// The client's own timeout ends when the headers arrive, so without this a server that stops
+    /// sending half-way would hold the download open for ever, and since decision 95 the reconcile
+    /// loop with it. Fifteen minutes is far beyond a binary of tens of megabytes on a slow line.
+    /// </remarks>
+    public static readonly TimeSpan DefaultUpdateDeadline = TimeSpan.FromMinutes(15);
 
     private readonly IReleaseSource _releases;
     private readonly IBinarySwap _swap;
@@ -73,8 +97,15 @@ public sealed class UpdateService
     private readonly Func<Uri?> _endpoint;
     private readonly string _currentVersion;
     private readonly string _runtimeIdentifier;
+    private readonly SemaphoreSlim _turn = new(1, 1);
 
     private TaskCompletionSource _trigger = NewTrigger();
+
+    /// <summary>The version this process has already put in place of itself, or null.</summary>
+    private string? _inPlace;
+
+    /// <summary>Whether the reconcile loop is about to restart the frame into <see cref="_inPlace"/>.</summary>
+    private bool _restartIsTheLoops;
 
     /// <summary>Creates the service.</summary>
     public UpdateService(
@@ -114,6 +145,23 @@ public sealed class UpdateService
 
     /// <summary>Whether updates are enabled for this device (§2.8, operator-disableable).</summary>
     public bool Enabled { get; init; } = true;
+
+    /// <summary>How long <see cref="AskAsync"/> waits for an answer.</summary>
+    public TimeSpan AnswerDeadline { get; init; } = DefaultAnswerDeadline;
+
+    /// <summary>How long one update may take from the first byte to the last.</summary>
+    public TimeSpan UpdateDeadline { get; init; } = DefaultUpdateDeadline;
+
+    /// <summary>Where the Fleet Manager's answers are kept across a restart, if anywhere.</summary>
+    public AgentMemory? Memory { get; init; }
+
+    /// <summary>
+    /// Told each time the Fleet Manager confirms that the running version is the one it serves.
+    /// </summary>
+    public Action? OnAgreement { get; init; }
+
+    /// <inheritdoc/>
+    public bool AgreementStands => Memory?.AgreementStandsFor(_currentVersion) ?? false;
 
     /// <summary>
     /// Why this frame must not be restarted right now, or null. Deferral, not disablement.
@@ -171,26 +219,154 @@ public sealed class UpdateService
         }
     }
 
-    /// <summary>Runs one convergence check.</summary>
+    /// <summary>Runs one convergence check, and restarts the agent if it put a new binary in place.</summary>
     public async Task<UpdateOutcome> CheckOnceAsync(CancellationToken cancellationToken)
     {
         CompletedChecks++;
 
+        return (await TakeTurnAsync(restartHere: true, cancellationToken).ConfigureAwait(false)).Outcome;
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// <para>
+    /// <b>The feed is asked first, and the live connection second.</b> The feed is the versionless
+    /// route §4.2 promises will never change shape, so it answers an agent too old or too new to
+    /// hold a conversation. Where it does not answer and a connection is up all the same, what the
+    /// Fleet Manager said on that connection is an answer too, and calling it silence would let a
+    /// frame carry on under a version it has just been told is the wrong one.
+    /// </para>
+    /// </remarks>
+    public async Task<ServedVersionAnswer> AskAsync(CancellationToken cancellationToken)
+    {
+        if (_endpoint() is not { } endpoint)
+        {
+            return ServedVersionAnswer.Silence("this frame has no Fleet Manager address yet");
+        }
+
+        using var patience = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        patience.CancelAfter(AnswerDeadline);
+
+        string? served = null;
+        try
+        {
+            var release = await _releases
+                .GetReleaseAsync(endpoint, _runtimeIdentifier, patience.Token)
+                .ConfigureAwait(false);
+
+            served = release?.Version;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            // It took too long, which is one of the ways a server says nothing.
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (served is not { Length: > 0 }
+            && _hub.Current is { Connected: true, ServedAgentVersion: { Length: > 0 } told })
+        {
+            served = told;
+        }
+
+        if (served is not { Length: > 0 })
+        {
+            return ServedVersionAnswer.Silence(
+                $"the Fleet Manager at {endpoint} has not said which version it serves");
+        }
+
+        Heard(served);
+        return ServedVersionAnswer.Named(served);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// It asks for no restart. The caller is the reconcile loop, and every change that loop makes
+    /// is followed by a reboot (§2.4), which starts the new binary and proves it in one go.
+    /// </remarks>
+    public Task<SelfUpdate> UpdateAsync(CancellationToken cancellationToken) =>
+        TakeTurnAsync(restartHere: false, cancellationToken);
+
+    /// <summary>
+    /// Says so, once at start-up, when this process <i>is</i> the version the Fleet Manager last
+    /// named.
+    /// </summary>
+    /// <remarks>
+    /// The update a stopped frame was waiting for arrives as a new process, and that process must
+    /// not have to reach the Fleet Manager before the frame may move again. Asked of what it last
+    /// <i>named</i> and not of <see cref="AgreementStands"/>: an agreement from before a failed
+    /// update is about the version that failed to be replaced, and would set a stopped frame going
+    /// again on every restart of the agent.
+    /// </remarks>
+    public void NoteArrival()
+    {
+        if (string.Equals(Memory?.Read().ServedAgentVersion, _currentVersion, StringComparison.Ordinal))
+        {
+            OnAgreement?.Invoke();
+        }
+    }
+
+    /// <inheritdoc/>
+    public void Dispose() => _turn.Dispose();
+
+    /// <summary>Notes what the Fleet Manager serves, and whether that is what is running.</summary>
+    private void Heard(string served)
+    {
+        _hub.Publish(status => status with { ServedAgentVersion = served });
+        Memory?.RememberServedVersion(served, _currentVersion);
+
+        if (string.Equals(served, _currentVersion, StringComparison.Ordinal))
+        {
+            OnAgreement?.Invoke();
+        }
+    }
+
+    private async Task<SelfUpdate> TakeTurnAsync(bool restartHere, CancellationToken cancellationToken)
+    {
+        await _turn.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+        try
+        {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(UpdateDeadline);
+
+            try
+            {
+                return Record(await ConvergeAsync(restartHere, deadline.Token).ConfigureAwait(false));
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                _hub.Publish(status => status with { UpdateProgress = null });
+                _log.Warn($"The update was abandoned after {UpdateDeadline.TotalMinutes:0} minutes.");
+
+                return Record(new SelfUpdate(
+                    UpdateOutcome.Unreachable,
+                    $"the update did not finish within {UpdateDeadline.TotalMinutes:0} minutes"));
+            }
+        }
+        finally
+        {
+            _turn.Release();
+        }
+    }
+
+    private async Task<SelfUpdate> ConvergeAsync(bool restartHere, CancellationToken cancellationToken)
+    {
         if (!Enabled)
         {
-            return Record(UpdateOutcome.AlreadyMatching);
+            return new SelfUpdate(UpdateOutcome.AlreadyMatching, "updates are switched off on this frame");
         }
 
         if (StandDown?.Invoke() is { Length: > 0 } holding)
         {
             _log.Info($"The update check stood down: {holding}. It will run again on the next tick.");
-            return Record(UpdateOutcome.StoodDown);
+            return new SelfUpdate(UpdateOutcome.StoodDown, holding);
         }
 
         var endpoint = _endpoint();
         if (endpoint is null)
         {
-            return Record(UpdateOutcome.NoEndpoint);
+            return new SelfUpdate(UpdateOutcome.NoEndpoint, "this frame has no Fleet Manager address yet");
         }
 
         var release = await _releases
@@ -199,14 +375,21 @@ public sealed class UpdateService
 
         if (release is null)
         {
-            return Record(UpdateOutcome.Unreachable);
+            return new SelfUpdate(
+                UpdateOutcome.Unreachable,
+                $"the Fleet Manager at {endpoint} did not answer the request for its software");
         }
 
-        _hub.Publish(status => status with { ServedAgentVersion = release.Version });
+        Heard(release.Version);
 
         if (string.Equals(release.Version, _currentVersion, StringComparison.Ordinal))
         {
-            return Record(UpdateOutcome.AlreadyMatching);
+            return new SelfUpdate(UpdateOutcome.AlreadyMatching, $"the Fleet Manager serves {release.Version}, which is running");
+        }
+
+        if (string.Equals(release.Version, _inPlace, StringComparison.Ordinal))
+        {
+            return AlreadyInPlace(release.Version, restartHere);
         }
 
         _log.Info($"Converging from {_currentVersion} to the served version {release.Version}.");
@@ -225,7 +408,8 @@ public sealed class UpdateService
         var payload = await _releases.DownloadAsync(endpoint, release, cancellationToken).ConfigureAwait(false);
         if (payload is null)
         {
-            return Record(UpdateOutcome.Unreachable);
+            _hub.Publish(status => status with { UpdateProgress = null });
+            return new SelfUpdate(UpdateOutcome.Unreachable, $"version {release.Version} could not be downloaded");
         }
 
         // Asked again, on the far side of a download that can take minutes. The swap and the restart
@@ -236,7 +420,7 @@ public sealed class UpdateService
             _log.Info($"The update was downloaded but stood down before applying: {stillHolding}.");
             await payload.DisposeAsync().ConfigureAwait(false);
             _hub.Publish(status => status with { UpdateProgress = null });
-            return Record(UpdateOutcome.StoodDown);
+            return new SelfUpdate(UpdateOutcome.StoodDown, stillHolding);
         }
 
         SwapResult swap;
@@ -248,18 +432,64 @@ public sealed class UpdateService
         if (swap != SwapResult.Applied)
         {
             _hub.Publish(status => status with { UpdateProgress = null });
-            return Record(UpdateOutcome.VerificationFailed);
+            return new SelfUpdate(UpdateOutcome.VerificationFailed, Describe(swap, release.Version));
         }
 
-        _hub.Publish(status => status with { UpdateProgress = 1, RestartPending = true });
-        _restart.Request($"version {release.Version} is in place");
-        return Record(UpdateOutcome.Applied);
+        _inPlace = release.Version;
+        _restartIsTheLoops = !restartHere;
+
+        if (restartHere)
+        {
+            _hub.Publish(status => status with { UpdateProgress = 1, RestartPending = true });
+            _restart.Request($"version {release.Version} is in place");
+        }
+        else
+        {
+            // Not RestartPending. That flag ends the live connection for good, which is right when
+            // this process is about to exit and wrong here: the reboot can still be refused, and
+            // the frame would then sit there disconnected with nobody able to see why.
+            _hub.Publish(status => status with { UpdateProgress = 1 });
+        }
+
+        return new SelfUpdate(UpdateOutcome.Applied, $"version {release.Version} is in place");
     }
 
-    private UpdateOutcome Record(UpdateOutcome outcome)
+    /// <summary>
+    /// The served version is already on the card and this process is still the old one.
+    /// </summary>
+    /// <remarks>
+    /// When the reconcile loop put it there, the reboot that starts it is on its way, so the first
+    /// check that finds this leaves it alone. A second one finds it only when that reboot never
+    /// came, a refused reboot being the case, and then the process restarts itself: the hourly
+    /// tick keeps being what repairs a frame when something else did not.
+    /// </remarks>
+    private SelfUpdate AlreadyInPlace(string version, bool restartHere)
     {
-        LastOutcome = outcome;
-        return outcome;
+        if (restartHere && !_restartIsTheLoops)
+        {
+            _hub.Publish(status => status with { RestartPending = true });
+            _restart.Request($"version {version} is in place");
+        }
+
+        if (restartHere)
+        {
+            _restartIsTheLoops = false;
+        }
+
+        return new SelfUpdate(UpdateOutcome.Applied, $"version {version} is in place");
+    }
+
+    private static string Describe(SwapResult swap, string version) => swap switch
+    {
+        SwapResult.SizeMismatch => $"the download of {version} was not the size the Fleet Manager promised",
+        SwapResult.ChecksumMismatch => $"the download of {version} did not match its published checksum",
+        _ => $"version {version} could not be written to the card",
+    };
+
+    private SelfUpdate Record(SelfUpdate update)
+    {
+        LastOutcome = update.Outcome;
+        return update;
     }
 
     private async Task<bool> WaitForNextTickAsync(CancellationToken cancellationToken)

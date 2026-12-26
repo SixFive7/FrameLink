@@ -263,7 +263,7 @@ public sealed class AgentHost
         }
 
         using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(5) };
-        var updates = new UpdateService(
+        using var updates = new UpdateService(
             new HttpReleaseSource(http, _log),
             new FileBinarySwap(
                 AgentBuild.ExecutablePath ?? "/usr/local/bin/fl-agent",
@@ -283,6 +283,15 @@ public sealed class AgentHost
             // dfu-util part-way through writing an array's flash. An hourly tick is the single most
             // likely thing on this frame to do that, and nothing stopped it before.
             StandDown = () => flashWindow.Reason,
+
+            // Decision 95. The agreement outlives the process, so a frame that comes back from a
+            // power cut during an outage is still cleared on the version it is running.
+            Memory = memory,
+
+            // And it ends a stop. Three failed updates give `agent.version` up and stop the frame,
+            // while the hourly loop goes on trying; when that one lands, the difference the frame
+            // stopped over is gone.
+            OnAgreement = () => journal.Settle(AgentVersionResource.ResourceName),
         };
 
         using var uplink = new AgentUplink();
@@ -509,13 +518,11 @@ public sealed class AgentHost
             XvfHostDownload = new HttpXvfHostDownload(http, _log),
             Permissions = PosixFilePermissions.Instance,
 
-            // §2.8's root. The served version is whatever the out-of-band check last learned,
-            // which the hub already holds, and converging is that same check brought forward —
-            // the resource asks, the hourly loop does, and correctness never depends on the ask
-            // arriving.
+            // §2.8's root, and since decision 95 the gate in front of everything else. It asks the
+            // Fleet Manager itself and carries the update out itself, taking turns with the hourly
+            // loop, so what a pass decides never depends on which of the two spoke first.
             RunningVersion = AgentBuild.Version,
-            ServedVersion = () => hub.Current.ServedAgentVersion,
-            ConvergeVersion = updates.TriggerNow,
+            Version = updates,
 
             // §2.9. Read live rather than captured, so `agent.keypair` compares against what
             // this process is running as at the moment it looks.
@@ -535,6 +542,10 @@ public sealed class AgentHost
         // frame does anything at all (decision 68), and a repair that lands after that question has
         // been asked is a repair that arrives a pass late — every pass.
         journal.DropUnknown(LedgerIdsOf(catalog), _clock.UtcNow);
+
+        // The same moment for the same reason: this process may be the update a stopped frame was
+        // waiting for, and then the row that stopped it is about a binary that is gone.
+        updates.NoteArrival();
 
         var loop = new ReconcileLoop(new ReconcileServices
         {

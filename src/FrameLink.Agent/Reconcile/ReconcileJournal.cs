@@ -62,6 +62,26 @@ public sealed record ResourceLedgerEntry
     public int Escalations { get; init; }
 
     /// <summary>
+    /// The last attempt was made and rebooted for, and afterwards nobody could look at what came
+    /// of it.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>The verdict on that attempt is still owed</b> (decision 95). It used to be forgotten: the
+    /// next pass that could look found drift, treated it as new and acted again, so a repair whose
+    /// check always came too early after a boot went on for ever at <i>attempt 3 of 3</i>, with a
+    /// reboot each time and without ever reaching a person. The failure ladder only counts
+    /// failures somebody wrote down.
+    /// </para>
+    /// <para>
+    /// With this set, the first pass that can look gives the verdict. In sync clears it with the
+    /// rest of the ladder; drift is the failure of the attempt already made, not the start of
+    /// another.
+    /// </para>
+    /// </remarks>
+    public bool Unproven { get; init; }
+
+    /// <summary>
     /// Whether the most recent escalation actually reached the Fleet Manager.
     /// </summary>
     /// <remarks>
@@ -521,6 +541,54 @@ public sealed class ReconcileJournal
 
             return dropped;
         }
+    }
+
+    /// <summary>
+    /// Clears one resource's give-up because what it gave up on is no longer so.
+    /// </summary>
+    /// <returns>True when there was a give-up to clear.</returns>
+    /// <remarks>
+    /// <para>
+    /// <b>Not a retry.</b> A retry is a person deciding to spend three more attempts. This is for
+    /// the one resource that something other than its own Act can put right: <c>agent.version</c>,
+    /// which gives up after three failed updates and stops the frame, while the hourly update loop
+    /// beside the graph goes on trying and may well succeed an hour later (§2.8). A resource that
+    /// has given up is not looked at again, so without this the frame would run the right version
+    /// and stay stopped for ever over having once run the wrong one.
+    /// </para>
+    /// <para>
+    /// The caller has to know that it is no longer so. An answer from the Fleet Manager is that
+    /// knowledge; silence is not.
+    /// </para>
+    /// </remarks>
+    public bool Settle(string resource)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(resource);
+
+        lock (_gate)
+        {
+            var entry = EntryFor(Read(), resource);
+
+            if (entry.Escalations == 0)
+            {
+                return false;
+            }
+
+            Update(state => WithEntry(state, entry with
+            {
+                Attempts = 0,
+                Unproven = false,
+                Escalations = 0,
+                EscalationNotified = false,
+                NextAttemptUtc = null,
+                Delta = null,
+                Change = null,
+                Gloss = null,
+            }));
+        }
+
+        _log.Info($"{resource}: what it had given up on is no longer so, so this frame is not stopped on it any more.");
+        return true;
     }
 
     /// <summary>Reads one resource's ledger entry, or a fresh one.</summary>

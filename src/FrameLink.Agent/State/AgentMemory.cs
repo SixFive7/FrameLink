@@ -68,6 +68,26 @@ public sealed record AgentMemoryState
     /// failed resource just took, which is the only screen anybody reads it on.
     /// </remarks>
     public OperatorContact? Contact { get; init; }
+
+    /// <summary>
+    /// The version the Fleet Manager last said it serves (§2.8), or null if it never has.
+    /// </summary>
+    public string? ServedAgentVersion { get; init; }
+
+    /// <summary>
+    /// The last version this frame was running when the Fleet Manager confirmed it serves exactly
+    /// that one, or null if that has never happened.
+    /// </summary>
+    /// <remarks>
+    /// Kept beside <see cref="ServedAgentVersion"/> rather than derived from it, because the two
+    /// come apart exactly when it matters: the Fleet Manager offers a new version and goes away
+    /// before this frame has it. Then the last served version is not the running one, and the
+    /// running one is still the version this frame was last cleared on.
+    /// </remarks>
+    public string? AgreedAgentVersion { get; init; }
+
+    /// <summary>When that agreement was last new, for a post-mortem. Nothing decides on it.</summary>
+    public DateTimeOffset? AgreedUtc { get; init; }
 }
 
 /// <summary>
@@ -393,6 +413,71 @@ public sealed class AgentMemory
         }
 
         _log.Info($"Remembering {push.Values.Count} setting(s) from the Fleet Manager, revision {push.Revision}.");
+    }
+
+    /// <summary>
+    /// Records which version the Fleet Manager serves, and that it is the running one if it is.
+    /// </summary>
+    /// <remarks>
+    /// Written only on a change, so a frame that asks every five minutes for a year writes this
+    /// once per release.
+    /// </remarks>
+    public void RememberServedVersion(string served, string running)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(served);
+        ArgumentException.ThrowIfNullOrWhiteSpace(running);
+
+        var agreed = string.Equals(served, running, StringComparison.Ordinal);
+
+        lock (_gate)
+        {
+            var current = Current();
+            var known = string.Equals(current.ServedAgentVersion, served, StringComparison.Ordinal);
+
+            if (known && (!agreed || string.Equals(current.AgreedAgentVersion, running, StringComparison.Ordinal)))
+            {
+                return;
+            }
+
+            Save(agreed
+                ? current with
+                {
+                    ServedAgentVersion = served,
+                    AgreedAgentVersion = running,
+                    AgreedUtc = _clock.UtcNow,
+                }
+                : current with { ServedAgentVersion = served });
+        }
+
+        _log.Info(agreed
+            ? $"The Fleet Manager serves {served}, which is what this frame runs. Remembering that."
+            : $"The Fleet Manager serves {served} and this frame runs {running}.");
+    }
+
+    /// <summary>
+    /// Whether the Fleet Manager has ever confirmed <paramref name="running"/> as the version it
+    /// serves (decision 95).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>Two ways to have been confirmed.</b> The frame was running it when the Fleet Manager
+    /// named it; or the Fleet Manager named it, this frame fetched it and restarted into it, and
+    /// the Fleet Manager has been silent since. The second is the same agreement reached in the
+    /// other order, and without it a server that goes away in the minute after an update would
+    /// leave the frame it had just updated waiting.
+    /// </para>
+    /// <para>
+    /// It does not expire, for the reason nothing in this file does.
+    /// </para>
+    /// </remarks>
+    public bool AgreementStandsFor(string running)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(running);
+
+        var state = Read();
+
+        return string.Equals(state.AgreedAgentVersion, running, StringComparison.Ordinal)
+            || string.Equals(state.ServedAgentVersion, running, StringComparison.Ordinal);
     }
 
     /// <summary>Records who to contact about this fleet (§2.7 item 8, decision 71).</summary>

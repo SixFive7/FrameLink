@@ -524,7 +524,7 @@ public sealed class AgentEscalationTests
     {
         // The unambiguous half of decision 76, asserted against the graph itself rather than
         // against a list of names — which is what makes it hold for any catalog. A row may only
-        // say it is blocked by X if X is in its own DependsOn closure, or if X is the one authority
+        // say it is blocked by X if X is in its own dependency closure, or if X is the one authority
         // that is deliberately not a resource at all (§2.6's silent Fleet Manager).
         //
         // "downstream" genuinely depends on the resource that gives up; "unrelated" does not, and
@@ -543,7 +543,7 @@ public sealed class AgentEscalationTests
         var depends = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
         foreach (var resource in harness.Graph.Ordered)
         {
-            depends[resource.Name] = resource.DependsOn;
+            depends[resource.Name] = harness.Graph.DependenciesOf(resource);
         }
 
         foreach (var status in outcome.Statuses)

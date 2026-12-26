@@ -1,6 +1,7 @@
 using System.Globalization;
 using FrameLink.Agent.Hosting;
 using FrameLink.Agent.Reconcile;
+using FrameLink.Agent.Resources;
 using FrameLink.Protocol;
 
 namespace FrameLink.Agent.State;
@@ -33,6 +34,14 @@ public enum StageVoice
 
     /// <summary>Cleared to run, and has given up on something (§2.7 item 7).</summary>
     Stopped,
+
+    /// <summary>
+    /// Doing nothing at all until its Fleet Manager says which version it serves (decision 95).
+    /// </summary>
+    WaitingForVersion,
+
+    /// <summary>Installing the version its Fleet Manager serves, before anything else.</summary>
+    Updating,
 }
 
 /// <summary>
@@ -155,6 +164,86 @@ public static class ReconcileVoice
     public const string RepairingDetail =
         "Something on it is not as it should be. It is fixing that first, and then your photos come back.";
 
+    /// <summary>The top line of a frame that has never been told it runs the right version.</summary>
+    public const string WaitingForVersionHeadline = "Waiting for the Fleet Manager";
+
+    /// <summary>The second line under <see cref="WaitingForVersionHeadline"/>.</summary>
+    /// <remarks>
+    /// Three things, in the order a person standing there needs them: what the frame is doing, why
+    /// it is not doing anything else, and the two things in the house that can be looked at.
+    /// </remarks>
+    public const string WaitingForVersionDetail =
+        "Before it does anything else, this frame checks that it runs the same software version as its "
+        + "Fleet Manager. The Fleet Manager has not said which version it has, so this frame waits and "
+        + "keeps asking. Check that the Fleet Manager is on and that this frame has a network connection.";
+
+    /// <summary>The top line of a frame that is installing the served version.</summary>
+    public const string UpdatingHeadline = "Updating this frame's software";
+
+    /// <summary>The second line under <see cref="UpdatingHeadline"/>.</summary>
+    public const string UpdatingDetail =
+        "Its Fleet Manager has a different version. This frame installs that one first, and everything "
+        + "else waits until the two are the same.";
+
+    /// <summary>
+    /// What the version gate has to say about the whole frame, or null when it is open.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Read from the row the loop published and from what the loop is narrating, because those two
+    /// move at different moments: the rows come at the end of a pass, and the narration changes
+    /// while one is running. A loop that is busy with another resource has settled this one in the
+    /// same pass, so an older row about it is out of date and says nothing.
+    /// </para>
+    /// </remarks>
+    private static StageVoice? Gate(AgentStatus status)
+    {
+        const string Root = AgentVersionResource.ResourceName;
+
+        var narrated = status.Reconcile.Resource;
+
+        if (narrated is { Length: > 0 } && !string.Equals(narrated, Root, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        // A phase means the loop is inside this resource's own Act or on the way through its reboot.
+        if (narrated is { Length: > 0 } && status.Reconcile.Phase is { Length: > 0 })
+        {
+            return StageVoice.Updating;
+        }
+
+        foreach (var resource in status.Resources)
+        {
+            if (string.Equals(resource.Name, Root, StringComparison.Ordinal))
+            {
+                return resource.Kind switch
+                {
+                    ResourceStatusKind.Blocked => StageVoice.WaitingForVersion,
+                    ResourceStatusKind.Progressing or ResourceStatusKind.AwaitingReboot => StageVoice.Updating,
+                    _ => null,
+                };
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Whether this row says no more than that everything waits for the version gate.
+    /// </summary>
+    /// <remarks>
+    /// While the gate is shut that is every row but its own. Ninety times the same sentence is not
+    /// a list anybody reads, so a surface says it once and counts them.
+    /// </remarks>
+    public static bool WaitsForTheGate(ResourceStatus resource)
+    {
+        ArgumentNullException.ThrowIfNull(resource);
+
+        return resource.Kind is ResourceStatusKind.Blocked
+            && string.Equals(resource.BlockedBy, AgentVersionResource.ResourceName, StringComparison.Ordinal);
+    }
+
     /// <summary>
     /// <b>The conjunction §2.6 specifies, made once</b> — what this frame is, from both halves.
     /// </summary>
@@ -175,10 +264,21 @@ public static class ReconcileVoice
     /// exactly the state that produced the contradiction, and is the same conjunction
     /// <see cref="AgentStatus.ProductRuns"/> already makes.
     /// </para>
+    /// <para>
+    /// <b>The version gate speaks before either of them</b> (decision 95). While it is shut nothing
+    /// else on this frame can move, so <i>adopt this frame</i> or <i>it is fixing itself</i> would
+    /// each name something that cannot happen yet. A frame that has given up is the one thing that
+    /// comes first, because it is not waiting and not updating any more.
+    /// </para>
     /// </remarks>
     public static StageVoice Voice(AgentStatus status)
     {
         ArgumentNullException.ThrowIfNull(status);
+
+        if (!HasStopped(status) && Gate(status) is { } gate)
+        {
+            return gate;
+        }
 
         if (!status.Condition.ProductRuns)
         {
@@ -229,6 +329,8 @@ public static class ReconcileVoice
     {
         StageVoice.Stopped => StoppedHeadline,
         StageVoice.Repairing => RepairingHeadline,
+        StageVoice.WaitingForVersion => WaitingForVersionHeadline,
+        StageVoice.Updating => UpdatingHeadline,
         _ => status.Condition.Headline,
     };
 
@@ -237,6 +339,8 @@ public static class ReconcileVoice
     {
         StageVoice.Stopped => StoppedDetail,
         StageVoice.Repairing => RepairingDetail,
+        StageVoice.WaitingForVersion => WaitingForVersionDetail,
+        StageVoice.Updating => UpdatingDetail,
         _ => status.Condition.Detail,
     };
 

@@ -66,7 +66,7 @@ public static class ResourceStatuses
 }
 
 /// <summary>
-/// How an Observe ended. <b>Three outcomes, not two.</b>
+/// How an Observe ended. <b>Four outcomes, not two.</b>
 /// </summary>
 /// <remarks>
 /// <para>
@@ -103,6 +103,26 @@ public enum ObservationOutcome
     /// a real failure goes to be quiet.
     /// </remarks>
     Unevaluable,
+
+    /// <summary>
+    /// The authority did not answer now, and what it confirmed before still holds. In sync, on
+    /// yesterday's evidence.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <see cref="InSync"/> in every respect but one: <b>it proves nothing about a change that was
+    /// just made</b> (decision 95). <c>agent.version</c> is why it exists. Its last agreement
+    /// stands through an outage, and that is what keeps a frame at home working. But a frame that
+    /// restarts after an update that did not take, on a network that is not up yet, would read the
+    /// same standing agreement as proof that the update worked, forget the attempt, and try again
+    /// from one at every boot.
+    /// </para>
+    /// <para>
+    /// So the loop shows it as in sync and lets the ledger be: no attempt is spent, and none is
+    /// forgiven.
+    /// </para>
+    /// </remarks>
+    Standing,
 }
 
 /// <summary>What a single Observe found.</summary>
@@ -111,7 +131,8 @@ public enum ObservationOutcome
 /// <param name="Observed">What is actually there.</param>
 /// <remarks>
 /// The positional constructor covers the two ordinary outcomes; <see cref="Unevaluable"/> is the
-/// third. <see cref="InSync"/> stays <see langword="false"/> for an unevaluable observation on
+/// third and <see cref="Standing"/> the fourth.
+/// <see cref="InSync"/> stays <see langword="false"/> for an unevaluable observation on
 /// purpose: anything that reads the flag and ignores <see cref="Outcome"/> then behaves as it did
 /// before this type grew a third state — it treats the resource as drifted, which is noisy and
 /// wrong but never silent. Failing towards a visible escalation is the safe direction to be wrong
@@ -119,7 +140,20 @@ public enum ObservationOutcome
 /// </remarks>
 public sealed record ResourceObservation(bool InSync, string Expected, string Observed)
 {
-    /// <summary>Which of the three outcomes this is.</summary>
+    /// <summary>
+    /// In sync on what the authority confirmed before, because it is not answering now.
+    /// </summary>
+    /// <param name="expected">The value it confirmed.</param>
+    /// <param name="observed">What is there, and that nobody could be asked.</param>
+    public static ResourceObservation Standing(string expected, string observed) =>
+        new(true, expected, observed) { Outcome = ObservationOutcome.Standing };
+
+    /// <summary>
+    /// Whether this says anything about a change that was made just before it.
+    /// </summary>
+    public bool ProvesTheChange => Outcome is ObservationOutcome.InSync or ObservationOutcome.Drifted;
+
+    /// <summary>Which of the four outcomes this is.</summary>
     public ObservationOutcome Outcome { get; private init; } =
         InSync ? ObservationOutcome.InSync : ObservationOutcome.Drifted;
 

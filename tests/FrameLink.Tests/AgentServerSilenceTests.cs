@@ -275,6 +275,39 @@ public sealed class AgentServerSilenceTests
     }
 
     [Fact]
+    public async Task A_change_that_turns_out_wrong_once_it_can_be_looked_at_is_a_failed_attempt()
+    {
+        // The other end of the test above. A check that comes too early after every boot, which is
+        // what a resource in the login session meets at boot + 10 s, used to leave the attempt
+        // unjudged; the next pass then found "new" drift and acted again, at attempt 3 of 3 for
+        // ever, with a reboot each time and nobody told.
+        var resource = new ScriptedResource("app.config.room", desired: "living-room", observed: string.Empty)
+        {
+            ActHasNoEffect = true,
+        };
+
+        using var harness = new ReconcileHarness(Fast, resource);
+        harness.Boundary.OnBoot = (_, _) =>
+        {
+            resource.Unevaluable = true;
+            return Task.CompletedTask;
+        };
+
+        PassOutcome outcome = null!;
+        for (var pass = 0; pass < 60; pass++)
+        {
+            outcome = await harness.PassAsync();
+            resource.Unevaluable = false;
+            harness.Clock.UtcNow = outcome.NextAttemptUtc ?? harness.Clock.UtcNow + TimeSpan.FromMinutes(5);
+        }
+
+        Assert.Equal(PassResult.Escalated, outcome.Result);
+        Assert.Equal(Fast.AttemptBudget, resource.Acts);
+        Assert.Equal(Fast.AttemptBudget, harness.Boundary.Crossings.Count);
+        Assert.Single(harness.Telemetry.OfKind(DeviceEventKinds.Escalation).Select(item => item.Attempts).Distinct());
+    }
+
+    [Fact]
     public async Task A_further_outage_after_an_unverified_change_still_costs_nothing()
     {
         var resource = new ScriptedResource("app.config.room", desired: "living-room", observed: string.Empty);

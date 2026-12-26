@@ -96,6 +96,11 @@ public static class StagePalette
         {
             StageVoice.Stopped => Red,
             StageVoice.Repairing => Amber,
+
+            // The gate's two (decision 95): work in progress, and silence, which is what grey has
+            // always meant on this screen.
+            StageVoice.Updating => Amber,
+            StageVoice.WaitingForVersion => Grey,
             _ => ForRung(status.Condition),
         };
     }
@@ -196,7 +201,7 @@ public static class StageRenderer
         var blank = Compose([], inner, colour);
 
         var head = BuildHead(status, tick, inner, accent, colour);
-        var foot = BuildFoot(status, now, tick, inner, accent, colour);
+        var foot = BuildFoot(status, now, tick, inner, accent, colour, rows - 2 - head.Count);
 
         // The identity block is pinned to the bottom and the narration sits above it, with the
         // slack split roughly one-third above and two-thirds below. Splitting it rather than
@@ -527,13 +532,25 @@ public static class StageRenderer
         return lines;
     }
 
+    /// <summary>
+    /// The identity block, the checks and the activity line, in no more than <paramref name="room"/>
+    /// rows where the checks can give way.
+    /// </summary>
+    /// <remarks>
+    /// <b>The checks are what gives way, and the sentences above them are not.</b> This block is
+    /// pinned to the bottom and used to be drawn whole, which was right for the handful of
+    /// resources it was written with. The catalog has ninety and the panel has fifty rows, so the
+    /// list alone left no room for the headline: a frame could be waiting for something and show
+    /// a wall of names with the reason pushed off the top of the screen.
+    /// </remarks>
     private static List<string> BuildFoot(
         AgentStatus status,
         DateTimeOffset now,
         int tick,
         int inner,
         int accent,
-        bool colour)
+        bool colour,
+        int room)
     {
         var lines = new List<string>(12) { Rule(inner, colour) };
 
@@ -552,15 +569,111 @@ public static class StageRenderer
             inner,
             colour);
 
-        foreach (var resource in status.Resources)
-        {
-            AddField(lines, resource.Name, DescribeResource(resource), inner, colour);
-        }
+        var activity = BuildActivity(status, now, tick, inner, accent, colour);
 
+        lines.AddRange(BuildChecks(status.Resources, inner, colour, room - lines.Count - activity.Count - 1));
         lines.Add(Compose([], inner, colour));
-        lines.AddRange(BuildActivity(status, now, tick, inner, accent, colour));
+        lines.AddRange(activity);
 
         return lines;
+    }
+
+    /// <summary>The per-check rows, shortened to fit <paramref name="room"/> when they have to be.</summary>
+    /// <remarks>
+    /// Nothing is dropped without being counted. What is in sync goes first, because it is the part
+    /// nobody has to act on; what is left out after that is said to be left out.
+    /// </remarks>
+    private static List<string> BuildChecks(
+        IReadOnlyList<ResourceStatus> resources,
+        int inner,
+        bool colour,
+        int room)
+    {
+        var all = new List<string>(resources.Count);
+        var open = new List<List<string>>();
+        var inSync = 0;
+        var waiting = 0;
+
+        foreach (var resource in resources)
+        {
+            if (ReconcileVoice.WaitsForTheGate(resource))
+            {
+                waiting++;
+                continue;
+            }
+
+            var row = new List<string>(1);
+            AddField(row, resource.Name, DescribeResource(resource), inner, colour);
+            all.AddRange(row);
+
+            if (resource.Kind is ResourceStatusKind.InSync)
+            {
+                inSync++;
+            }
+            else
+            {
+                open.Add(row);
+            }
+        }
+
+        var held = new List<string>(1);
+        if (waiting > 0)
+        {
+            AddField(
+                held,
+                "Waiting",
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"{waiting} other {(waiting == 1 ? "check waits" : "checks wait")} until the versions are the same"),
+                inner,
+                colour);
+        }
+
+        if (all.Count + held.Count <= room)
+        {
+            all.AddRange(held);
+            return all;
+        }
+
+        var fitted = new List<string>(Math.Max(0, room));
+        var shown = 0;
+
+        // Two rows are kept back for the counts that make the list honest.
+        foreach (var row in open)
+        {
+            if (fitted.Count + row.Count + held.Count + 2 > room)
+            {
+                break;
+            }
+
+            fitted.AddRange(row);
+            shown++;
+        }
+
+        if (open.Count > shown)
+        {
+            AddField(
+                fitted,
+                "More",
+                string.Create(CultureInfo.InvariantCulture, $"{open.Count - shown} more need attention"),
+                inner,
+                colour);
+        }
+
+        if (inSync > 0)
+        {
+            AddField(
+                fitted,
+                "In sync",
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"{inSync} {(inSync == 1 ? "check" : "checks")}"),
+                inner,
+                colour);
+        }
+
+        fitted.AddRange(held);
+        return fitted;
     }
 
     /// <summary>

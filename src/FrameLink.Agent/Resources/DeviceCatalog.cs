@@ -2,6 +2,7 @@ using FrameLink.Agent.Hosting;
 using FrameLink.Agent.Kiosk;
 using FrameLink.Agent.Local;
 using FrameLink.Agent.Reconcile;
+using FrameLink.Agent.Update;
 
 namespace FrameLink.Agent.Resources;
 
@@ -156,23 +157,14 @@ public sealed record DeviceCatalogContext
     public string RunningVersion { get; init; } = AgentBuild.Version;
 
     /// <summary>
-    /// What the Fleet Manager's versionless update endpoint last served, or null if it has never
-    /// answered.
+    /// Who says which version this frame should run, and how to get it (§2.8, decision 95).
     /// </summary>
     /// <remarks>
-    /// A delegate rather than a value, so <c>agent.version</c> notices a fleet rolled back between
-    /// two passes. Null is the honest default off a frame: nothing has answered, so nothing is
-    /// known, and the resource reports that rather than inventing a match.
+    /// Silence is the honest default off a frame: nothing has answered and nothing was ever agreed,
+    /// so <c>agent.version</c> reports that it does not know rather than inventing a match, and
+    /// everything behind it waits.
     /// </remarks>
-    public Func<string?> ServedVersion { get; init; } = () => null;
-
-    /// <summary>Brings the out-of-band update check forward (§2.8).</summary>
-    /// <remarks>
-    /// Defaults to doing nothing, which is the correct behaviour where there is no update loop to
-    /// wake: the hourly tick is the mechanism and this is only the optimisation, so a catalog built
-    /// without one still describes the resource truthfully.
-    /// </remarks>
-    public Action ConvergeVersion { get; init; } = () => { };
+    public IVersionAuthority Version { get; init; } = SilentVersionAuthority.Instance;
 
     /// <summary>The identity this process is running as (§2.9, §3.3).</summary>
     /// <remarks>
@@ -238,16 +230,14 @@ public sealed record DeviceCatalogContext
 /// pending frame has to be able to show its own fingerprint (§3.3).
 /// </para>
 /// <para>
-/// <b>The three agent roots declare no edges, and that is not an oversight.</b> The catalog gives
-/// <c>agent.version</c> nothing, <c>agent.keypair</c> <c>agent.version</c>, and
-/// <c>agent.adoption</c> <c>agent.keypair</c> — which under the catalog's own convention, where
-/// <c>—</c> <i>means</i> "agent.version and nothing else", is the same statement an empty
-/// <see cref="IResource.DependsOn"/> makes. Materialising them would be actively wrong: a frame
-/// whose Fleet Manager is unreachable cannot evaluate <c>agent.version</c>, so an edge on it would
-/// mark all eighty other resources <see cref="ResourceStatusKind.Blocked"/> and the frame
-/// would provision nothing — the exact opposite of §1.2.2's "a frame must provision and self-heal
-/// with the server unreachable". Declaration order gives the roots their positions; the DAG gives
-/// them no veto.
+/// <b>Everything waits for <c>agent.version</c>, and nothing here says so resource by resource</b>
+/// (decision 95). <see cref="BuildGraph"/> names it the graph's root, which is what the catalog's
+/// <c>—</c> has always <i>meant</i>: "agent.version and nothing else". It used to be written as an
+/// empty <see cref="IResource.DependsOn"/> and to hold nothing back, for fear that a frame whose
+/// Fleet Manager is unreachable would then provision and repair nothing. What answers that fear is
+/// in the resource itself and not in the missing edge: an agreement that was once confirmed for the
+/// running version stands through any outage, so the root stays in sync and the graph behind it
+/// runs. Only a frame that has never had one waits.
 /// </para>
 /// </remarks>
 public static class DeviceCatalog
@@ -266,12 +256,10 @@ public static class DeviceCatalog
 
         return
         [
-            // Position 1, and first for the reason §2.8 gives: the applied version is the root of
-            // the DAG. First in *declaration order* only — no resource declares an edge on it,
-            // because the catalog's `—` already means "agent.version and nothing else" and a
-            // materialised edge would report every other resource Blocked on a frame whose Fleet
-            // Manager is unreachable, which is the opposite of §1.2.2.
-            new AgentVersionResource(context.RunningVersion, context.ServedVersion, context.ConvergeVersion),
+            // Position 1, and the root of the graph (§2.8, decision 95). No resource below names
+            // it: BuildGraph makes every one of them wait for it, so a resource added here later
+            // cannot forget to.
+            new AgentVersionResource(context.RunningVersion, context.Version),
 
             // Positions 2–3, so that everything after them can be watched happening.
             new DisplayPanelOverlayResource(context.Files, guard, context.Display, context.Log),
@@ -540,6 +528,36 @@ public static class DeviceCatalog
         new CameraNodeResource(context.Session, context.Files),
     ];
 
-    /// <summary>Builds the set and validates its ordering (§2.2).</summary>
-    public static ResourceGraph BuildGraph(DeviceCatalogContext context) => new(Build(context));
+    /// <summary>
+    /// The two resources that may run on a frame whose Fleet Manager has never answered it.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>They are what makes the waiting visible</b> (decision 95). A frame that has never agreed
+    /// on a version waits with a screen that says what it waits for, and on the panel these frames
+    /// are built with there is no picture at all until
+    /// <c>boot.config.dtoverlay-waveshare-panel</c> has run: measured on the mule on 2026-08-15,
+    /// a stock image has no framebuffer and every console write succeeds invisibly. The second one
+    /// turns the text the way the panel hangs. Without them a new frame with a wrong Wi-Fi password
+    /// would be a black screen, which is the one thing that screen exists to prevent.
+    /// </para>
+    /// <para>
+    /// Two lines in two boot files, neither of which the Fleet Manager has any say in and neither of
+    /// which it needs to understand. And only while it is <i>silent</i>: the moment it names a
+    /// version that is not the running one, these wait like everything else.
+    /// </para>
+    /// </remarks>
+    public static IReadOnlyList<string> WhileVersionIsUnanswered { get; } =
+    [
+        DisplayPanelOverlayResource.ResourceName,
+        ConsoleRotationResource.ResourceName,
+    ];
+
+    /// <summary>
+    /// Builds the set, roots it at <c>agent.version</c> and validates its ordering (§2.2).
+    /// </summary>
+    public static ResourceGraph BuildGraph(DeviceCatalogContext context) => new(
+        Build(context),
+        AgentVersionResource.ResourceName,
+        WhileVersionIsUnanswered);
 }

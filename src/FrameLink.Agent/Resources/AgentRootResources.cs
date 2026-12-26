@@ -1,54 +1,66 @@
 using FrameLink.Agent.Hosting;
 using FrameLink.Agent.Identity;
 using FrameLink.Agent.Reconcile;
+using FrameLink.Agent.Update;
 
 namespace FrameLink.Agent.Resources;
 
 /// <summary>
-/// <c>agent.version</c> — the installed binary is the one the Fleet Manager serves.
+/// <c>agent.version</c>: <b>the gate</b>. The version this frame runs and the version its Fleet
+/// Manager serves are exactly the same, and nothing else in the graph runs until they are.
 /// </summary>
 /// <remarks>
 /// <para>
-/// §2.8: "The applied version is an ordinary resource — the root of the DAG, with the same
-/// verification and escalation machinery as everything else." This is that resource, and the
-/// catalog schedules it at position 1, ahead of even the display carve-out.
+/// <b>Gate number one</b> (decision 95). The operator's words are that the two <i>"should match
+/// exactly before we proceed"</i>. So this is the graph's root (<see cref="ResourceGraph.Root"/>):
+/// every other resource waits for it, is not observed and is not acted on while the two differ, and
+/// this one brings the frame to the served version first. The order in which the catalog is
+/// declared used to put it first and gave it no hold over anything behind it.
 /// </para>
 /// <para>
 /// <b>It matches; it never compares.</b> There is no "is the served version newer" here, and there
-/// must not be: reverting the container tag has to revert the fleet within the hour, so a
-/// downgrade is ordinary convergence rather than an error to refuse. That rule lives in
-/// <see cref="Update.UpdateService"/> and is restated here because this resource is the other place
+/// must not be: reverting the container tag has to revert the fleet (§2.8), so a downgrade is
+/// ordinary convergence rather than an error to refuse. That rule lives in
+/// <see cref="UpdateService"/> and is restated here because this resource is the other place
 /// somebody would be tempted to add version ordering.
 /// </para>
 /// <para>
-/// <b>Silence is not a mismatch.</b> A frame whose Fleet Manager has never answered does not know
-/// what version it should be running, and saying "expected x, observed y" of a frame that could
-/// not ask is the false diagnosis <see cref="ObservationOutcome.Unevaluable"/> exists to prevent.
-/// So an unknown served version is unevaluable: the loop leaves the attempt budget alone, nothing
-/// reboots, and the frame goes on converging everything else — which is §1.2.2, a frame must
-/// provision with the server unreachable.
+/// <b>What it does when the Fleet Manager is silent, which is the half §1.2.2 cares about.</b> A
+/// frame in somebody's home has to keep working when the server in somebody else's is away. So the
+/// last confirmed agreement for the running version keeps standing: a frame that has once been told
+/// <i>you run what I serve</i> goes on observing and repairing everything through an outage of any
+/// length, and through any number of power cuts, because the agreement is on disk
+/// (<see cref="State.AgentMemory.AgreementStandsFor"/>). It is about one version and does not carry
+/// over to the next. A frame that has never been told so for the version it runs waits, touches
+/// nothing, and says on its screen what it is waiting for.
 /// </para>
 /// <para>
-/// <b>Being first in the catalog is not the same as blocking everything behind it.</b> No other
-/// resource declares an edge on this one, because the catalog's <c>—</c> already <i>means</i>
-/// "depends on <c>agent.version</c> and nothing else" and the implementation spells that as an
-/// empty <see cref="IResource.DependsOn"/>. Materialising the edges would mean a frame that cannot
-/// reach its Fleet Manager reports all eighty other resources as
-/// <see cref="ResourceStatusKind.Blocked"/> and provisions nothing at all — the exact opposite of
-/// what §1.2.2 requires. Declaration order gives it position 1; the DAG gives it no veto.
+/// <b>An agreement keeps standing even when the Fleet Manager has since offered another version and
+/// then gone away.</b> The frame could not have the new version, and the choice left is between
+/// showing photos on the version it was last cleared on and showing a waiting screen for an outage
+/// nobody in that house can end. The moment the Fleet Manager answers again, its answer wins and
+/// the frame updates before it does anything else.
 /// </para>
 /// <para>
-/// <b>The Act asks rather than does, and that is the design.</b> Fetching, verifying and swapping
-/// the binary belongs to the out-of-band hourly loop (§2.8), which is the <i>mechanism</i>; this
-/// Act brings the next check forward, exactly as the handshake does. If the request is lost the
-/// hourly tick still converges the frame, so the resource can never be the thing that makes an
-/// update fail to happen.
+/// <b>It asks; it does not read what somebody else last heard.</b> The link's handshake also
+/// carries the served version, but it runs beside this walk, so on a boot either can come first. A
+/// gate that read the last thing heard would let a whole pass through or not depending on which of
+/// the two won. Asking the versionless feed here makes the first pass after a boot decide on the
+/// same evidence as every pass after it, in the same order, with no timer in between.
+/// </para>
+/// <para>
+/// <b>The Act does the update rather than asking for one.</b> It fetches, checks and swaps the
+/// binary and only then returns, so the reboot that follows every change (§2.4) starts the new one
+/// and the verify on the other side proves it. While it only asked the hourly loop to hurry, that
+/// reboot came seconds later and cut the download off, up to three times. The hourly loop remains
+/// §2.8's mechanism: it repairs a frame whose reconcile loop has stopped, and the two take turns
+/// (<see cref="UpdateService"/>).
 /// </para>
 /// <para>
 /// <b>What is deliberately not here: an "updates are switched off" branch.</b> §2.8 makes updates
-/// operator-disableable, but nothing on this frame reads such a setting yet — the out-of-band loop
-/// runs unconditionally — and a resource that reported "in sync, updates are off" while the loop
-/// went on updating would be a lie on the frame's own screen. The two move together or not at all.
+/// operator-disableable, but nothing on this frame reads such a setting yet, and a resource that
+/// reported "in sync, updates are off" while the loop went on updating would be a lie on the
+/// frame's own screen. The two move together or not at all.
 /// </para>
 /// </remarks>
 public sealed class AgentVersionResource : IResource
@@ -57,26 +69,18 @@ public sealed class AgentVersionResource : IResource
     public const string ResourceName = "agent.version";
 
     private readonly string _running;
-    private readonly Func<string?> _served;
-    private readonly Action _converge;
+    private readonly IVersionAuthority _authority;
 
     /// <summary>Creates the resource.</summary>
     /// <param name="runningVersion">The version of the binary that is executing.</param>
-    /// <param name="servedVersion">
-    /// What the Fleet Manager's versionless update endpoint last reported, or null if it has never
-    /// answered. Read at observation time rather than captured, so a fleet rolled back between two
-    /// passes is noticed on the second one.
-    /// </param>
-    /// <param name="converge">Brings the next out-of-band check forward.</param>
-    public AgentVersionResource(string runningVersion, Func<string?> servedVersion, Action converge)
+    /// <param name="authority">Who says which version it should be, and how to get it.</param>
+    public AgentVersionResource(string runningVersion, IVersionAuthority authority)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(runningVersion);
-        ArgumentNullException.ThrowIfNull(servedVersion);
-        ArgumentNullException.ThrowIfNull(converge);
+        ArgumentNullException.ThrowIfNull(authority);
 
         _running = runningVersion;
-        _served = servedVersion;
-        _converge = converge;
+        _authority = authority;
     }
 
     /// <inheritdoc/>
@@ -86,36 +90,52 @@ public sealed class AgentVersionResource : IResource
     public string Detected => "This frame is running different software from the one its Fleet Manager has.";
 
     /// <inheritdoc/>
-    public string WhyItMatters => "The two have to be the same version to understand each other at all.";
+    public string WhyItMatters =>
+        "The two have to be the same version to understand each other, so this comes before everything else.";
 
     /// <inheritdoc/>
-    public ValueTask<ResourceObservation> ObserveAsync(CancellationToken cancellationToken)
+    public async ValueTask<ResourceObservation> ObserveAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (_served() is not { Length: > 0 } served)
+        var answer = await _authority.AskAsync(cancellationToken).ConfigureAwait(false);
+
+        if (answer.Version is { } served)
         {
-            return ValueTask.FromResult(ResourceObservation.Unevaluable(
-                _running,
-                "the Fleet Manager has not said which version it serves"));
+            return new ResourceObservation(
+                string.Equals(served, _running, StringComparison.Ordinal),
+                served,
+                _running);
         }
 
-        return ValueTask.FromResult(new ResourceObservation(
-            string.Equals(served, _running, StringComparison.Ordinal),
-            served,
-            _running));
+        if (_authority.AgreementStands)
+        {
+            return ResourceObservation.Standing(
+                _running,
+                $"{_running}, which the Fleet Manager has confirmed before; {answer.Why}");
+        }
+
+        return ResourceObservation.Unevaluable(
+            _running,
+            $"{answer.Why}, and it has never confirmed {_running}");
     }
 
     /// <inheritdoc/>
-    public ValueTask<ResourceAction> ActAsync(CancellationToken cancellationToken)
+    public async ValueTask<ResourceAction> ActAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        _converge();
+        var update = await _authority.UpdateAsync(cancellationToken).ConfigureAwait(false);
 
-        return ValueTask.FromResult(new ResourceAction(
-            $"ask the update loop to converge from {_running} to {_served() ?? "the served version"} now",
-            "Fetching the version of this frame's software that its Fleet Manager has."));
+        // A failed update is reported as one and still followed by the reboot every change gets.
+        // The next boot asks again, and after three of them the frame stops and says so (§2.5).
+        return update.Outcome is UpdateOutcome.Applied
+            ? new ResourceAction(
+                $"replace {_running}: {update.Detail}",
+                "The new software is in place. Restarting into it.")
+            : new ResourceAction(
+                $"tried to replace {_running}: {update.Detail}",
+                "This frame could not get the software its Fleet Manager has. It restarts and tries again.");
     }
 }
 
