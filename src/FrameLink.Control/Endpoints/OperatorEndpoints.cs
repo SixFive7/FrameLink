@@ -479,6 +479,10 @@ public static class OperatorEndpoints
             return NotFound(deviceId);
         }
 
+        // And again with the row gone, for a connection that came in between the two lines above.
+        // One that comes in later finds no row and closes itself.
+        registry.Find(deviceId)?.RequestClose();
+
         events.Publish(deviceId);
         return Results.NoContent();
     }

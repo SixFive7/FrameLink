@@ -23,14 +23,24 @@ public sealed class AgentConnection(
 {
     private readonly SemaphoreSlim _sendLock = new(1, 1);
     private readonly CancellationTokenSource _closing = new();
-    private long _lastInboundTicks = clock.GetUtcNow().UtcTicks;
+    private long _lastInbound = clock.GetTimestamp();
     private long _pingSequence;
+    private long _answeredPing;
+    private bool _handling;
 
     /// <summary>The proven identity this socket is bound to.</summary>
     public string DeviceId { get; } = deviceId;
 
     /// <summary>When the socket was adopted into the registry.</summary>
     public DateTimeOffset ConnectedUtc { get; } = clock.GetUtcNow();
+
+    /// <summary>The last ping this device has answered, or zero before its first answer.</summary>
+    /// <remarks>
+    /// Liveness itself does not need it, because any traffic proves the socket. It is what lets
+    /// somebody watching from outside tell "the answer has arrived" from "the answer is on its way",
+    /// which is a difference no amount of waiting can settle.
+    /// </remarks>
+    public long AnsweredPing => Interlocked.Read(ref _answeredPing);
 
     /// <summary>
     /// Invoked for every inbound message that is not a pong.
@@ -90,7 +100,21 @@ public sealed class AgentConnection(
     }
 
     /// <summary>Asks the connection to shut down without waiting for it.</summary>
-    public void RequestClose() => _closing.Cancel();
+    /// <remarks>
+    /// Harmless on a connection that has already gone. Everybody who calls this was handed the
+    /// connection by the registry a moment earlier, and in that moment it can have ended by itself.
+    /// </remarks>
+    public void RequestClose()
+    {
+        try
+        {
+            _closing.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Closed already, which is what was asked for.
+        }
+    }
 
     /// <summary>Closes the socket politely if it is still open, then releases everything.</summary>
     public async ValueTask DisposeAsync()
@@ -132,7 +156,7 @@ public sealed class AgentConnection(
 
             // Any inbound traffic proves the socket is alive, not just a pong. A device that
             // is busy streaming telemetry has already answered the question a ping asks.
-            Interlocked.Exchange(ref _lastInboundTicks, clock.GetUtcNow().UtcTicks);
+            Interlocked.Exchange(ref _lastInbound, clock.GetTimestamp());
             await DispatchAsync(envelope, cancellationToken).ConfigureAwait(false);
         }
     }
@@ -141,7 +165,9 @@ public sealed class AgentConnection(
     {
         if (string.Equals(envelope.Kind, ControlWire.KindPong, StringComparison.Ordinal))
         {
-            // The timestamp is already refreshed by the caller; a pong carries no other news.
+            // The timestamp is already refreshed by the caller; which ping it answers is all the
+            // news a pong carries.
+            Interlocked.Exchange(ref _answeredPing, ControlWire.SequenceOf(envelope));
             return;
         }
 
@@ -152,17 +178,68 @@ public sealed class AgentConnection(
 
         if (OnInbound is { } handler)
         {
-            await handler(DeviceId, envelope, cancellationToken).ConfigureAwait(false);
+            // Nothing is read from the socket until the handler is done, so an answer that arrives
+            // meanwhile lies waiting. That wait is this server's, and the liveness loop leaves it out.
+            Volatile.Write(ref _handling, true);
+            try
+            {
+                await handler(DeviceId, envelope, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _lastInbound, clock.GetTimestamp());
+                Volatile.Write(ref _handling, false);
+            }
         }
     }
 
+    /// <summary>Asks the device whether it is there, and gives up on one that stops answering.</summary>
+    /// <remarks>
+    /// <para>
+    /// <b>The silence is counted, one interval at a time, and never read off as "now minus the last
+    /// message".</b> That subtraction also charges the device for time in which this server was not
+    /// asking: a host that slept, a container that was paused, a processor too busy to run the tick.
+    /// The first tick afterwards then found a minute of silence behind it and called away a healthy
+    /// frame that had not been asked anything, and on a host that had slept it called away the whole
+    /// fleet at once. A late tick counts as one interval and no more, so what adds up to the deadline
+    /// is only ever time in which a question was out and could have been answered.
+    /// </para>
+    /// <para>
+    /// The timestamp rather than the time of day, for the same reason. Setting the clock of the host
+    /// forward would otherwise read as silence on every socket, and setting it back would keep a
+    /// frame whose plug was pulled online for as long as the clock had been wrong.
+    /// </para>
+    /// </remarks>
     private async Task LivenessLoopAsync(CancellationToken cancellationToken)
     {
         using var timer = new PeriodicTimer(options.PingInterval, clock);
 
+        var silence = TimeSpan.Zero;
+        var countedTo = clock.GetTimestamp();
+        var lastHeard = Interlocked.Read(ref _lastInbound);
+
         while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
         {
-            var silence = clock.GetUtcNow() - new DateTimeOffset(Interlocked.Read(ref _lastInboundTicks), TimeSpan.Zero);
+            var handling = Volatile.Read(ref _handling);
+            var heard = Interlocked.Read(ref _lastInbound);
+            var now = clock.GetTimestamp();
+
+            if (handling)
+            {
+                silence = TimeSpan.Zero;
+                countedTo = now;
+            }
+            else if (heard != lastHeard)
+            {
+                silence = TimeSpan.Zero;
+                countedTo = heard;
+            }
+
+            var passed = clock.GetElapsedTime(countedTo, now);
+            silence += passed < options.PingInterval ? passed : options.PingInterval;
+            countedTo = now;
+            lastHeard = heard;
+
             if (silence >= options.PongDeadline)
             {
                 // This is the half-open TCP case §3.5 is about. The socket still accepts

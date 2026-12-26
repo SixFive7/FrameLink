@@ -15,6 +15,7 @@ namespace FrameLink.Control.Agent;
 /// </remarks>
 public sealed class AgentSocketHandler(
     DeviceHandshake handshake,
+    IDeviceStore devices,
     ISettingsStore settings,
     SettingsPublisher publisher,
     LiveKit.CallProvisioning calls,
@@ -72,6 +73,17 @@ public sealed class AgentSocketHandler(
 
         try
         {
+            // Asked once more, now that the connection can be found. Blocking or forgetting a device
+            // writes the row and then closes whatever connection the registry holds, and a press that
+            // landed after the verdict above and before the registration found nothing to close: the
+            // device then kept a live socket, settings pushes and all, until it happened to reconnect.
+            // Whichever of the two comes second now sees the other.
+            var current = await devices.FindAsync(deviceId, cancellationToken).ConfigureAwait(false);
+            if (current is not { State: DeviceState.Adopted })
+            {
+                return;
+            }
+
             logger.DeviceOnline(deviceId, remoteAddress);
 
             // Before the settings are resolved, so that a frame whose call token has aged into
