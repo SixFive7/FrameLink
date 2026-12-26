@@ -288,15 +288,22 @@ public sealed class ConnectionAttempt : IAsyncDisposable
         }
 
         var verdict = handshake.Result!;
-        Publish(context, verdict, connected: true);
 
         // Owned like everything else, so the reconciler's route to the server closes when this
         // attempt does. A long-lived object holding a short-lived transport is the exact shape
         // of the v1 leak, and Own() is what keeps it from being one here.
+        //
+        // Before the publish below, not after it. That publish is what wakes AgentStatusReporter,
+        // and it is the last wake a settled frame gets: a loop state that changed while the
+        // handshake was under way is sent by it or by nothing. With the route opened afterwards the
+        // reporter could look first, find no session and drop the change, and a frame that had just
+        // converged went on reading as part-way through until its loop next had something to say.
         if (context.Uplink is { } uplink)
         {
             Own(uplink.Attach(transport));
         }
+
+        Publish(context, verdict, connected: true);
 
         // Before the pump, not after it. §2.8 makes the handshake the thing that triggers an
         // update immediately instead of waiting for the hourly tick, and a session on a healthy
