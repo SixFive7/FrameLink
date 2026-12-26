@@ -903,12 +903,16 @@ public sealed class ArrayFlashApproval
     /// <param name="authorisation">The authorisation the agreement is bound to.</param>
     /// <param name="how">Who agreed, for the journal.</param>
     /// <param name="fromAfar">Whether the yes came from the Fleet Manager instead of from the room.</param>
+    /// <param name="wake">
+    /// Whether the frame has stopped for this yes and has to be set going again. That reset also
+    /// clears the count of recent reboots, so it is only for a yes that ends a stop (decision 104).
+    /// </param>
     /// <remarks>
     /// A question that is on the panel gives way to a screen that says the update is about to start.
     /// The write begins with the frame's next pass, which reads the whole frame first, and those
     /// seconds used to show a stopped frame saying that nobody had agreed yet.
     /// </remarks>
-    public void Approve(string authorisation, string how, bool fromAfar = false)
+    public void Approve(string authorisation, string how, bool fromAfar = false, bool wake = true)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(authorisation);
 
@@ -929,7 +933,10 @@ public sealed class ArrayFlashApproval
         // After the record and outside the lock. The reset walks the journal and logs, and holding
         // this class's gate across it would put the frame's screen and the reconcile ledger behind
         // one lock for no reason anybody could name later.
-        Agreed?.Invoke(authorisation);
+        if (wake)
+        {
+            Agreed?.Invoke(authorisation);
+        }
     }
 
     /// <summary>Takes the affordance currently on screen, whatever it is.</summary>

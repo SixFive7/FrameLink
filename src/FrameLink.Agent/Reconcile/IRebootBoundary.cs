@@ -329,14 +329,18 @@ public sealed class RebootHold : IRebootBoundary
     private readonly IRebootBoundary _inner;
     private readonly Func<string?> _held;
     private readonly IAgentLog _log;
+    private readonly Action? _stayUp;
 
     /// <summary>Wraps <paramref name="inner"/>, refusing whenever <paramref name="held"/> answers.</summary>
     /// <param name="inner">The boundary that actually restarts the machine.</param>
     /// <param name="held">
-    /// A whole sentence saying why the machine must stay up, or null when it may go down.
+    /// A whole sentence saying why the machine must stay up, or null when it may go down. On a frame
+    /// a null answer also takes the frame for the reboot, so that nothing which must not be
+    /// interrupted begins between the question and the reboot itself (decision 104).
     /// </param>
     /// <param name="log">Where a refusal is recorded.</param>
-    public RebootHold(IRebootBoundary inner, Func<string?> held, IAgentLog log)
+    /// <param name="stayUp">Gives that back when the machine is not going down after all.</param>
+    public RebootHold(IRebootBoundary inner, Func<string?> held, IAgentLog log, Action? stayUp = null)
     {
         ArgumentNullException.ThrowIfNull(inner);
         ArgumentNullException.ThrowIfNull(held);
@@ -345,6 +349,7 @@ public sealed class RebootHold : IRebootBoundary
         _inner = inner;
         _held = held;
         _log = log;
+        _stayUp = stayUp;
     }
 
     /// <inheritdoc/>
@@ -358,7 +363,22 @@ public sealed class RebootHold : IRebootBoundary
             return new RebootOutcome(RebootCrossing.Refused, reason);
         }
 
-        return await _inner.CrossAsync(request, cancellationToken).ConfigureAwait(false);
+        var restarting = false;
+
+        try
+        {
+            var outcome = await _inner.CrossAsync(request, cancellationToken).ConfigureAwait(false);
+
+            restarting = outcome.Crossing is RebootCrossing.Restarting;
+            return outcome;
+        }
+        finally
+        {
+            if (!restarting)
+            {
+                _stayUp?.Invoke();
+            }
+        }
     }
 }
 

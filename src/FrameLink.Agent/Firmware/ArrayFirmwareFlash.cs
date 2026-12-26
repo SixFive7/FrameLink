@@ -55,7 +55,9 @@ public enum ArrayFlashRefusal
     /// <summary>Somebody is on a call. Deferred, not spent.</summary>
     CallInProgress,
 
-    /// <summary>A new agent binary is in place and this process is about to restart. Deferred.</summary>
+    /// <summary>
+    /// This frame is about to go down: for an update, or because it was asked to. Deferred.
+    /// </summary>
     AgentRestartPending,
 
     /// <summary>
@@ -215,6 +217,13 @@ public sealed record ArrayFlashServices
 
     /// <summary>Whether a new agent binary is staged and this process is about to restart.</summary>
     public Func<bool>? RestartPending { get; init; }
+
+    /// <summary>Whether a new agent version is being fetched or put in place right now.</summary>
+    /// <remarks>
+    /// Its end is a restart, so a write that began under it would hold that restart up or be held up
+    /// by it (decision 104).
+    /// </remarks>
+    public Func<bool>? Updating { get; init; }
 
     /// <summary>
     /// How far the reconcile pass has got towards the question, or null where there is no pass.
@@ -481,7 +490,7 @@ public sealed class ArrayFirmwareFlash
     /// </remarks>
     public async Task<ArrayFlashOutcome> TickAsync(CancellationToken cancellationToken)
     {
-        var considered = await ConsiderAsync(cancellationToken).ConfigureAwait(false);
+        var considered = await ConsiderAsync(writing: true, cancellationToken).ConfigureAwait(false);
 
         return considered.Refusal
             ?? await FlashAsync(considered.Authorisation, considered.Parsed, cancellationToken)
@@ -507,17 +516,37 @@ public sealed class ArrayFirmwareFlash
     /// </para>
     /// </remarks>
     public async Task<ArrayFlashOutcome?> PrepareAsync(CancellationToken cancellationToken) =>
-        (await ConsiderAsync(cancellationToken).ConfigureAwait(false)).Refusal;
+        (await ConsiderAsync(writing: false, cancellationToken).ConfigureAwait(false)).Refusal;
+
+    /// <summary>
+    /// Whether somebody at this frame has agreed to the write that is outstanding on it.
+    /// </summary>
+    /// <remarks>
+    /// That yes lives in this process and nowhere else, so any restart before the write loses it and
+    /// the frame would have to ask again. The pass therefore goes to the write first while it stands
+    /// (decision 104). An unattended authorisation is not a yes in this sense: it is a setting, and it
+    /// is still there after a restart.
+    /// </remarks>
+    public bool YesStands =>
+        Outstanding(_services.Values, _services.Store) is { } authorisation
+        && string.Equals(_services.Approval.ApprovedFor, authorisation, StringComparison.Ordinal)
+        && !ArrayFlashAuthorisation.Parse(authorisation).BypassesLocalApproval(_services.DeviceId);
 
     /// <summary>
     /// One look at the authorisation and at everything in front of it, with no write.
     /// </summary>
+    /// <param name="writing">
+    /// Whether the pass asks this for the write itself. It would not be here if the frame had stopped
+    /// on another step, and the rows that <see cref="ArrayFlashServices.Turn"/> reads are still those
+    /// of the pass before.
+    /// </param>
+    /// <param name="cancellationToken">Cancellation.</param>
     /// <remarks>
     /// The screen is managed from here — every refusal takes this class's question off the panel and
     /// the local-approval path puts one up — because that is the one part of the decision that is a
     /// side effect, and §2.3 forbids a resource's Observe from having any.
     /// </remarks>
-    private async Task<ArrayFlashConsideration> ConsiderAsync(CancellationToken cancellationToken)
+    private async Task<ArrayFlashConsideration> ConsiderAsync(bool writing, CancellationToken cancellationToken)
     {
         var pin = _services.Installer.Pin;
         var target = pin.Target;
@@ -591,6 +620,22 @@ public sealed class ArrayFirmwareFlash
 
         _services.Approval.Return();
 
+        // An unattended write asks nobody anything, so on a frame that has stopped on another step
+        // there is nothing to make ready. Without this every look read the unit and gave an approval
+        // that StandDown took back again, once a minute for as long as the frame stood still
+        // (decision 104).
+        if (!writing
+            && parsed.BypassesLocalApproval(_services.DeviceId)
+            && _services.Turn?.Invoke() is { StoppedOn: { Length: > 0 } stoppedOn })
+        {
+            _services.Approval.Withdraw();
+            return await RefuseAsync(
+                ArrayFlashRefusal.AnotherStepFirst,
+                $"An unattended firmware write is authorised on this frame, and the frame has stopped on '{stoppedOn}'. "
+                + "The write follows once that step is in order. The authorisation is still armed.",
+                cancellationToken).ConfigureAwait(false);
+        }
+
         if (await PreflightAsync(cancellationToken).ConfigureAwait(false) is { } refusal)
         {
             // AlreadyAtTarget spends the authorisation and every other pre-flight refusal does not.
@@ -617,7 +662,7 @@ public sealed class ArrayFirmwareFlash
         // of it needs a person; asking a household to stand by a frame that then refuses for a
         // missing image would teach them that the question means nothing. From here everything is
         // ready and the only thing left is whether somebody has said the write may start.
-        if (await ApprovedAsync(authorisation, parsed, cancellationToken).ConfigureAwait(false) is { } waiting)
+        if (await ApprovedAsync(authorisation, parsed, writing, cancellationToken).ConfigureAwait(false) is { } waiting)
         {
             return waiting;
         }
@@ -646,6 +691,7 @@ public sealed class ArrayFirmwareFlash
     private async Task<ArrayFlashOutcome?> ApprovedAsync(
         string authorisation,
         ArrayFlashAuthorisation parsed,
+        bool writing,
         CancellationToken cancellationToken)
     {
         if (string.Equals(_services.Approval.ApprovedFor, authorisation, StringComparison.Ordinal))
@@ -659,7 +705,8 @@ public sealed class ArrayFirmwareFlash
                 authorisation,
                 "the fleet operator authorised it unattended for this device, accepting that "
                 + string.Join(" ", UnattendedWarning),
-                fromAfar: true);
+                fromAfar: true,
+                wake: !writing && Reached());
             return null;
         }
 
@@ -704,6 +751,9 @@ public sealed class ArrayFirmwareFlash
                     + "that " + string.Join(" ", UnattendedWarning),
             cancellationToken).ConfigureAwait(false);
     }
+
+    /// <summary>Whether the pass has stopped for the question, or true where there is no pass.</summary>
+    private bool Reached() => _services.Turn?.Invoke().Reached ?? true;
 
     /// <summary>What was found on this frame and what would be written, for the question.</summary>
     /// <remarks>
@@ -772,9 +822,11 @@ public sealed class ArrayFirmwareFlash
     /// </summary>
     /// <remarks>
     /// <para>
-    /// <b>Two deferrals, one definition, and the graph reads the same one this class does.</b> Both
-    /// are ordinary, both come back on the next look with the authorisation still armed, and neither
-    /// spends anything. They are a deferral rather than drift for a reason that only became visible
+    /// <b>Two reasons to wait, one definition, and the graph reads the same one this class does.</b>
+    /// Somebody is on a call, or the frame is about to go down: for an update, or because it was asked
+    /// to restart or to switch off. Both are ordinary, both come back on the next look with the
+    /// authorisation still armed, and neither spends anything. They are a deferral rather than drift
+    /// for a reason that only became visible
     /// once the write moved into the graph: §2.4 crosses a reboot after every Act, so a resource that
     /// reported a call in progress as <i>drift</i> would act, fail, and reboot the frame — in the
     /// middle of the call it was deferring for.
@@ -799,7 +851,16 @@ public sealed class ArrayFirmwareFlash
                 "A new agent version is in place and this process is about to restart; the firmware write is waiting.");
         }
 
-        return null;
+        if (_services.Updating?.Invoke() == true)
+        {
+            return (
+                ArrayFlashRefusal.AgentRestartPending,
+                "This frame is fetching new software for itself; the firmware write is waiting.");
+        }
+
+        return _services.Window.GoingDown is { } leaving
+            ? (ArrayFlashRefusal.AgentRestartPending, leaving + "; the firmware write is waiting.")
+            : null;
     }
 
     /// <summary>Ticks once, then on the interval, until asked to stop.</summary>
@@ -874,8 +935,6 @@ public sealed class ArrayFirmwareFlash
                 }
             }
         }
-
-        bool Reached() => _services.Turn?.Invoke().Reached ?? true;
     }
 
     /// <summary>Everything the last pre-flight could read about the attached unit, or null.</summary>
@@ -1020,6 +1079,18 @@ public sealed class ArrayFirmwareFlash
         var before = DescriptorVersion() ?? "unreadable";
         var started = _services.Clock.UtcNow;
         var unattended = parsed.BypassesLocalApproval(_services.DeviceId);
+
+        // Taken before anything is spent, and for the whole operation. From here nothing takes the
+        // frame down, and a frame that is already on its way down keeps the authorisation it has.
+        using var operation = _services.Window.Begin(
+            $"writing {target.Name} (sha256 {Short(target.Sha256)}) to the microphone unit");
+
+        if (operation is null)
+        {
+            return Quiet(
+                ArrayFlashRefusal.AgentRestartPending,
+                (_services.Window.GoingDown ?? "This frame is about to restart") + "; the firmware write is waiting.");
+        }
 
         // Spent first, durably, and only then is anything started. Everything after this line may
         // die at any instant; nothing after this line may authorise a write this method did not
@@ -1191,6 +1262,9 @@ public sealed class ArrayFirmwareFlash
                         + $"control tool, and its build configuration reads {profile ?? "nothing"}. Writing again."));
             }
         }
+
+        // The writing is over. What is left is telling people, and that may not hold up a restart.
+        operation.Dispose();
 
         var elapsed = _services.Clock.UtcNow - started;
 

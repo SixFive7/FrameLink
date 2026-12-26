@@ -55,6 +55,13 @@ namespace FrameLink.Agent.Firmware;
 /// write is a state this frame cannot measure, and the right response to a state you cannot measure
 /// is a person, not another attempt.
 /// </para>
+/// <para>
+/// <b>It decides which of the two goes first</b> (decision 104). A write and a restart may each begin
+/// on a thread of its own, so two separate looks at the other would leave an instant in which both
+/// find the way clear. Both ask here instead, under one lock: <see cref="Begin"/> takes the frame for
+/// a write and <see cref="GoDown"/> takes it for a restart or a power-off, and whichever is second is
+/// told no.
+/// </para>
 /// </remarks>
 public sealed class ArrayFlashWindow
 {
@@ -66,6 +73,9 @@ public sealed class ArrayFlashWindow
     private readonly Lock _gate = new();
 
     private string? _detail;
+    private string? _operation;
+    private string? _goingDown;
+    private int _leaving;
 
     /// <summary>Creates the window and latches whether a previous flash was left unfinished.</summary>
     public ArrayFlashWindow(IStateStore store, IAgentClock clock)
@@ -115,12 +125,96 @@ public sealed class ArrayFlashWindow
         {
             lock (_gate)
             {
-                return _detail is null
-                    ? null
-                    : "the microphone unit's firmware is being written right now, and interrupting "
-                        + "that is the one thing on this frame that cannot be undone (" + _detail + ")";
+                return Held();
             }
         }
+    }
+
+    /// <summary>
+    /// Why no write may begin, or null: somebody or something has already asked this frame to restart
+    /// or to switch off.
+    /// </summary>
+    public string? GoingDown
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _goingDown;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Takes the frame for a restart or a power-off, or says what must not be interrupted.
+    /// </summary>
+    /// <param name="why">What is about to happen, as a sentence without its full stop.</param>
+    /// <returns>
+    /// Null when the frame may go down, and from then on no write begins until <see cref="StayUp"/>.
+    /// Otherwise <see cref="Reason"/>, and nothing has been taken.
+    /// </returns>
+    public string? GoDown(string why)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(why);
+
+        lock (_gate)
+        {
+            if (Held() is { } held)
+            {
+                return held;
+            }
+
+            _leaving++;
+            _goingDown = why;
+            return null;
+        }
+    }
+
+    /// <summary>Gives back one <see cref="GoDown"/> that came to nothing.</summary>
+    /// <remarks>
+    /// Counted, because two callers may be on their way down at once, and the one that was refused
+    /// says nothing about the other.
+    /// </remarks>
+    public void StayUp()
+    {
+        lock (_gate)
+        {
+            if (_leaving > 0 && --_leaving == 0)
+            {
+                _goingDown = null;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Takes the frame for one whole write, retries included, or null when it is already going down.
+    /// </summary>
+    /// <remarks>
+    /// In memory and without the marker, which belongs to one run of <c>dfu-util</c> and is
+    /// <see cref="Open"/>'s. Between two tries there is no such run, and a restart there would still
+    /// cost the frame the tries it had left.
+    /// </remarks>
+    public IDisposable? Begin(string detail)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(detail);
+
+        lock (_gate)
+        {
+            if (_goingDown is not null)
+            {
+                return null;
+            }
+
+            _operation = detail;
+        }
+
+        return new Scope(() =>
+        {
+            lock (_gate)
+            {
+                _operation = null;
+            }
+        });
     }
 
     /// <summary>Opens the window and writes the marker. Disposing it closes both.</summary>
@@ -147,8 +241,13 @@ public sealed class ArrayFlashWindow
         // lost power in the middle of this.
         _store.WriteSecretAtomic(MarkerFileName, Encoding.UTF8.GetBytes(text));
 
-        return new Scope(this);
+        return new Scope(Close);
     }
+
+    private string? Held() => (_detail ?? _operation) is { } writing
+        ? "the microphone unit's firmware is being written right now, and interrupting "
+            + "that is the one thing on this frame that cannot be undone (" + writing + ")"
+        : null;
 
     private void Close()
     {
@@ -162,13 +261,13 @@ public sealed class ArrayFlashWindow
 
     private sealed class Scope : IDisposable
     {
-        private ArrayFlashWindow? _window;
+        private Action? _close;
 
-        public Scope(ArrayFlashWindow window) => _window = window;
+        public Scope(Action close) => _close = close;
 
         public void Dispose()
         {
-            Interlocked.Exchange(ref _window, null)?.Close();
+            Interlocked.Exchange(ref _close, null)?.Invoke();
         }
     }
 }

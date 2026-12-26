@@ -170,6 +170,37 @@ public sealed class ResourceGraph
     /// </remarks>
     public bool MayRunWhileRootIsUnanswered(string name) => _whileRootIsUnanswered.Contains(name);
 
+    /// <summary>
+    /// <see cref="Ordered"/>, with <paramref name="first"/> and everything it needs in front.
+    /// </summary>
+    /// <remarks>
+    /// Still an order in which nothing comes before what it depends on: the part that moves up holds
+    /// its own dependencies, and neither part changes inside.
+    /// </remarks>
+    public IReadOnlyList<IResource> OrderedWithFirst(string? first)
+    {
+        if (first is null || !_byName.ContainsKey(first))
+        {
+            return _ordered;
+        }
+
+        var needed = new HashSet<string>(StringComparer.Ordinal) { first };
+
+        for (var index = _ordered.Count - 1; index >= 0; index--)
+        {
+            if (needed.Contains(_ordered[index].Name))
+            {
+                needed.UnionWith(DependenciesOf(_ordered[index]));
+            }
+        }
+
+        return
+        [
+            .. _ordered.Where(resource => needed.Contains(resource.Name)),
+            .. _ordered.Where(resource => !needed.Contains(resource.Name)),
+        ];
+    }
+
     /// <summary>How many resources the catalog holds.</summary>
     public int Count => _ordered.Count;
 

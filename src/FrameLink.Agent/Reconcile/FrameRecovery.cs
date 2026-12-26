@@ -124,6 +124,19 @@ public sealed record FrameRecoveryServices
     public Func<string?>? Held { get; init; }
 
     /// <summary>
+    /// Takes the frame for the button that was pressed, or answers what <see cref="Held"/> would.
+    /// Handed one of <see cref="PowerVerbs"/>. Where there is none, <see cref="Held"/> alone decides.
+    /// </summary>
+    /// <remarks>
+    /// Looking is not enough. Between the press and the moment the machine stops there are seconds in
+    /// which a firmware write could still begin, and from a null answer on none does (decision 104).
+    /// </remarks>
+    public Func<string, string?>? GoDown { get; init; }
+
+    /// <summary>Gives back what <see cref="GoDown"/> took, when the machine stays up after all.</summary>
+    public Action? StayUp { get; init; }
+
+    /// <summary>
     /// Where a refusal goes besides the journal — one call, at the moment of the press.
     /// </summary>
     /// <remarks>
@@ -317,7 +330,17 @@ public sealed class FrameRecovery
         // Before the reboot, never after. A frame that goes down between the two comes back with a
         // fresh budget and reconciles; a frame that went down before the reset would come back
         // exactly as stopped as it was, having spent a reboot to learn nothing.
-        var reset = _services.ResetBudgets();
+        IReadOnlyList<string> reset;
+
+        try
+        {
+            reset = _services.ResetBudgets();
+        }
+        catch
+        {
+            _services.StayUp?.Invoke();
+            throw;
+        }
 
         _services.Log.Info(reset.Count > 0
             ? $"{who} asked this frame to restart and try again: {string.Join(", ", reset)}."
@@ -354,7 +377,7 @@ public sealed class FrameRecovery
 
     private FrameRefusal? Refused(string who, string verb)
     {
-        var held = _services.Held?.Invoke();
+        var held = _services.GoDown is { } goDown ? goDown(verb) : _services.Held?.Invoke();
 
         if (held is not { Length: > 0 })
         {
@@ -430,6 +453,7 @@ public sealed class FrameRecovery
             // directly — they pressed a button and the frame stayed exactly as it was — so it is
             // recorded loudly rather than swallowed. There is nothing to retry: the next press is
             // the retry.
+            _services.StayUp?.Invoke();
             LastRefusal = result.Output;
             _services.Log.Fail($"{who} asked for '{verb}' and systemd refused it: {result.Output}");
             return false;
@@ -439,6 +463,7 @@ public sealed class FrameRecovery
             // These are called from a channel event and from an inbound control message, neither of
             // which has anywhere to put an exception. An unobserved fault here would be a button
             // that silently did nothing, which is the failure this whole screen exists to prevent.
+            _services.StayUp?.Invoke();
             LastRefusal = exception.Message;
             _services.Log.Fail($"{who} asked for '{verb}' and it could not be carried out: {exception}");
             return false;

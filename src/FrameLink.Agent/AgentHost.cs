@@ -481,7 +481,11 @@ public sealed class AgentHost
             reconcileOptions.RebootFloorCount,
             reconcileOptions.RebootFloorWindow);
 
-        var reboots = new RebootHold(rebootFloor, () => flashWindow.Reason, _log);
+        var reboots = new RebootHold(
+            rebootFloor,
+            () => flashWindow.GoDown("This frame is about to restart"),
+            _log,
+            flashWindow.StayUp);
 
         // The backstop under the ladder, and the only protection here that does not read the
         // journal. Its size is the ladder's own budget, and its files are counted rather than parsed
@@ -572,6 +576,9 @@ public sealed class AgentHost
             Log = _log,
             Options = reconcileOptions,
 
+            // Decision 104. A yes is lost by any restart, and every repair ends in one.
+            First = () => arrayFlash?.YesStands == true ? ArrayFlashWriteResource.ResourceName : null,
+
             // What the restart allowance goes up by. The time is handed in at every pass and not
             // only when the process ends, because a process that loses its power says nothing.
             InOrder = inOrder =>
@@ -635,6 +642,10 @@ public sealed class AgentHost
             // flight refuses both verbs: a reboot leaves the microphone unit unbootable, and a
             // power-off leaves it that way with no process left to finish the write.
             Held = () => flashWindow.Reason,
+
+            // Decision 104, the other direction: from the press on, no write begins either.
+            GoDown = verb => flashWindow.GoDown($"Somebody asked this frame to {PowerVerbs.Describe(verb)}"),
+            StayUp = flashWindow.StayUp,
 
             // The refusal's half that is history. The other half — what this frame is refusing right
             // now — is FrameRecovery.Refusal, read live by the status reporter below, and both are
@@ -906,6 +917,10 @@ public sealed class AgentHost
             DeviceId = identity.DeviceId,
             CallActive = () => supervisor.CallActive,
             RestartPending = () => hub.Current.RestartPending,
+
+            // Only the update service publishes this, from the moment it starts fetching until it has
+            // given up or the new version runs.
+            Updating = () => hub.Current.UpdateProgress is not null,
 
             // Read from the rows the last pass published, which are the ones on every screen.
             Turn = () => ArrayFlashChain.Turn(hub.Current.Resources),

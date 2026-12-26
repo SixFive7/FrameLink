@@ -105,6 +105,16 @@ public sealed record ReconcileServices
     /// by a frame that restarts in every pass, which is what a frame being set up does.
     /// </remarks>
     public Action<int>? InOrder { get; init; }
+
+    /// <summary>
+    /// The step a pass goes to first, with all it needs, or null for the catalog's own order.
+    /// </summary>
+    /// <remarks>
+    /// For a step somebody is waiting for and that a restart would undo: a person's yes to a firmware
+    /// write is lost by any repair that restarts the frame before the write (decision 104). It moves a
+    /// step forward and changes nothing else about the pass.
+    /// </remarks>
+    public Func<string?>? First { get; init; }
 }
 
 /// <summary>
@@ -804,7 +814,7 @@ public sealed class ReconcileLoop
         var result = stopped ? PassResult.Escalated : PassResult.Converged;
         string? detail = null;
 
-        foreach (var resource in _services.Graph.Ordered)
+        foreach (var resource in _services.Graph.OrderedWithFirst(_services.First?.Invoke()))
         {
             cancellationToken.ThrowIfCancellationRequested();
 

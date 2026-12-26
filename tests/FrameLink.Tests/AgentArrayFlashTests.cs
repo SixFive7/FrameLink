@@ -3531,6 +3531,7 @@ internal sealed class FlashFixture : IDisposable
             DeviceId = "TEST-DEVICE",
             CallActive = () => CallActive,
             RestartPending = () => RestartPending,
+            Updating = () => Hub.Current.UpdateProgress is not null,
             Turn = () => Turn ?? new ArrayFlashTurn(true, null),
         });
     }

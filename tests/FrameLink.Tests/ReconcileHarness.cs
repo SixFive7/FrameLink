@@ -141,11 +141,15 @@ internal sealed class ReconcileHarness : IDisposable
             Log = Log,
             Options = options,
             InOrder = count => InOrder?.Invoke(count),
+            First = () => First?.Invoke(),
         })
         {
             DeviceId = "TEST-DEVI-CEID-0001",
         };
     }
+
+    /// <summary>The step a pass goes to first, as the host names it.</summary>
+    public Func<string?>? First { get; set; }
 
     /// <summary>Told what each pass found in order, as the host is.</summary>
     public Action<int>? InOrder { get; set; }
