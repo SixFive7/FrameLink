@@ -92,8 +92,8 @@ say "repo=${REPO}"
 say "version=${FL_VERSION}  tag=${FL_TAG}:${VERSION_TAG}"
 say "rid=${FL_RID}"
 
-# Every program build.sh left for the frames, by its version sidecar. Today that is fl-agent; a
-# second one appears here by itself.
+# What build.sh left for the frames, by its version sidecars: the agent this server hands out, and
+# the starter it puts on a new card. An image without either is still a valid Fleet Manager.
 PAYLOAD=()
 for sidecar in "${REPO}"/build/out/linux-arm64/*.version; do
     [ -f "${sidecar}" ] || continue
@@ -103,6 +103,10 @@ done
 if [ ! -f "${REPO}/build/out/linux-arm64/fl-agent" ]; then
     say "agent payload: NONE. This image will serve no agent binary; run 'fl.py build' first if the"
     say "               fleet is expected to self-update from it (§2.8)."
+fi
+if [ ! -f "${REPO}/build/out/linux-arm64/fl-starter" ]; then
+    say "starter: NONE. This image cannot make a card for a new frame (§3.9); run 'fl.py build'"
+    say "         first if it has to."
 fi
 
 # ---------------------------------------------------------------------------
@@ -185,7 +189,7 @@ for program in ${PAYLOAD[@]+"${PAYLOAD[@]}"}; do
     WANT="$(cat "${REPO}/build/out/linux-arm64/${program}.version")"
     HAVE="$(wslc exec "${CONTAINER}" cat "/app/agent/linux-arm64/${program}.version" 2>/dev/null | tr -d '\r' || true)"
     [ "${HAVE}" = "${WANT}" ] || die "the image carries ${program} '${HAVE:-nothing}', build/out holds '${WANT}'" 7
-    say "the image serves ${program} ${HAVE} to the frames"
+    say "the image carries ${program} ${HAVE} for the frames"
 done
 
 INSPECT="$(wslc image inspect "${FL_TAG}:${VERSION_TAG}")"

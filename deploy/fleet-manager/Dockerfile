@@ -94,25 +94,22 @@ RUN dotnet publish src/FrameLink.Control/FrameLink.Control.csproj \
         -p:InformationalVersion="${FL_VERSION}" \
     && test -x /out/app/fl-control
 
-# The frames' own programs, which this Fleet Manager serves to the fleet (§2.8) and writes into
-# generated images (§3.9). They are produced by the *other* build path — build/build.sh in its
-# cross-compiling container, via `fl.py build` — into build/out, which is gitignored, so a clean
-# clone has none.
+# The frames' own programs: fl-agent, which this Fleet Manager serves to the fleet (§2.8), and
+# fl-starter, which it writes into generated card images to fetch that agent (§3.9). They are
+# produced by the *other* build path — build/build.sh in its cross-compiling container, via
+# `fl.py build` — into build/out, which is gitignored, so a clean clone has none.
 #
 # That is why this is a shell loop and not a COPY: an image built from a checkout that has never
 # run an agent build is a valid image with no agent in it, and AgentReleaseCatalog already answers
-# "no release for that runtime" rather than failing. A COPY of a missing path would instead fail
+# "no release for that runtime" rather than failing, while the image generator says that it has
+# no starter. A COPY of a missing path would instead fail
 # the whole image build, turning "you have not built the agent yet" into "the Fleet Manager cannot
 # be packaged".
 #
 # `install -D` is what makes the destination layout right without a mkdir: the catalog reads
-# <rid>/fl-agent and its .version sidecar, which is exactly what build.sh writes.
-#
-# FRAME_PROGRAMS is where a second program for the frames goes: add its name to the list, and it
-# is staged beside the agent under /app/agent/<rid>/, with its own .version sidecar, as soon as
-# build.sh has put it in build/out/<rid>/.
+# <rid>/<program> and its .version sidecar, which is exactly what build.sh writes.
 RUN set -eu; \
-    FRAME_PROGRAMS="fl-agent"; \
+    FRAME_PROGRAMS="fl-agent fl-starter"; \
     mkdir -p /out/agent; \
     for rid in linux-arm64 linux-x64; do \
         for program in ${FRAME_PROGRAMS}; do \

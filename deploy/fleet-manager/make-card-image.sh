@@ -4,8 +4,10 @@
 # docs/15-local-fleet-manager.md step 11), waits for it, and saves it as a file that any card
 # writer accepts. The web console has no page for this yet, so this calls the console's own API.
 #
-# It writes no card and touches no disk but the file it names. The image holds no secret: a frame
-# makes its own key at its first start, and waits in the console until somebody adopts it.
+# It writes no card and touches no disk but the file it names. The image holds Raspberry Pi OS, a
+# small starter that fetches the agent from this Fleet Manager at the frame's first start, and
+# this server's address. It holds no secret: a frame makes its own key, and waits in the console
+# until somebody adopts it.
 #
 #   bash deploy/fleet-manager/make-card-image.sh
 #
@@ -70,7 +72,7 @@ done
 # Everything about the finished image follows this key; the base image has fields of the same name.
 ARTIFACT="${STATUS#*\"artifact\":}"
 WANT="$(printf '%s' "${ARTIFACT}" | json_first sha256)"
-say "made, with agent $(printf '%s' "${ARTIFACT}" | json_first agentVersion | sed 's/\\u002B/+/')"
+say "made, with starter $(printf '%s' "${ARTIFACT}" | json_first starterVersion)"
 
 say "saving to ${FL_SAVE_TO}"
 curl -fsS --cookie "${SESSION}" --output "${FL_SAVE_TO}.partial" "${FL_SERVER}/api/image/artifact" \
