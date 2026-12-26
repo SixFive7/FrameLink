@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-# Run `systemd-analyze verify` over the committed fl-agent unit, inside a container whose
-# systemd is the same one the frames run.
+# Run `systemd-analyze verify` over the committed units, the agent's and the starter's, inside a
+# container whose systemd is the same one the frames run.
 #
 # WHY THIS FILE EXISTS
 # --------------------
@@ -64,13 +64,15 @@ FL_IMAGE="${FL_IMAGE:-debian:trixie}"
 UNITS=(
     "tools/harness/assets/fl-agent.service"
     "src/FrameLink.Agent/Systemd/fl-agent.service"
+    "src/FrameLink.Starter/Systemd/fl-starter.service"
 )
 
-# Both copies are meant to be byte-identical (the test suite enforces it). Checking here too means
-# this script gives a straight answer when run on a checkout that has not been built.
+# The first two are the agent's unit in its two homes, and are meant to be byte-identical (the
+# test suite enforces it). Checking here too means this script gives a straight answer when run
+# on a checkout that has not been built. The starter's unit has one home.
 if ! cmp -s "${REPO_ROOT}/${UNITS[0]}" "${REPO_ROOT}/${UNITS[1]}"; then
-    printf 'verify-unit: FAIL - the two committed copies of the unit differ:\n' >&2
-    printf 'verify-unit:   %s\n' "${UNITS[@]}" >&2
+    printf 'verify-unit: FAIL - the two committed copies of the agent unit differ:\n' >&2
+    printf 'verify-unit:   %s\n' "${UNITS[0]}" "${UNITS[1]}" >&2
     printf 'verify-unit: They are one text with two homes. Edit one, edit both.\n' >&2
     exit 2
 fi
@@ -98,8 +100,10 @@ printf 'verify-unit: %s\n' "$(systemd-analyze --version | head -1)" >&2
 # ExecStart= must resolve to something executable or verify reports the absence as an error of its
 # own, which would drown the parse findings this script exists to surface.
 install -d /usr/local/bin
-printf '#!/bin/sh\nexit 0\n' > /usr/local/bin/fl-agent
-chmod 0755 /usr/local/bin/fl-agent
+for program in fl-agent fl-starter; do
+    printf '#!/bin/sh\nexit 0\n' > "/usr/local/bin/${program}"
+    chmod 0755 "/usr/local/bin/${program}"
+done
 
 install -d /run/verify
 status=0
@@ -129,4 +133,4 @@ if [ "${RC}" -ne 0 ]; then
     exit "${RC}"
 fi
 
-printf 'verify-unit: OK - systemd-analyze verify reports nothing on either copy.\n'
+printf 'verify-unit: OK - systemd-analyze verify reports nothing on %s units.\n' "${#UNITS[@]}"
