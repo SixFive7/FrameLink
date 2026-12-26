@@ -124,6 +124,27 @@ public sealed class AgentStageResourcesTests
     }
 
     [Fact]
+    public async Task Each_counts_as_a_check_in_order_exactly_while_it_is()
+    {
+        // What the restart allowance measures a frame's progress by.
+        using var well = new LivingRoom();
+        await well.LiveForAsync(TimeSpan.FromMinutes(10));
+        Assert.Equal(well.Rows, well.InOrder[^1]);
+
+        using var pageless = new LivingRoom { PageRenders = _ => false };
+        await pageless.LiveForAsync(TimeSpan.FromHours(1));
+        Assert.NotEqual(ResourceStatusKind.InSync, pageless.RowOf(PageRenderedResource.ResourceName).Kind);
+        Assert.InRange(pageless.InOrder[^1], 0, pageless.Rows - 1);
+        Assert.Equal(pageless.RowsInOrder, pageless.InOrder[^1]);
+
+        using var stuck = new LivingRoom { PanelIsStuck = true };
+        await stuck.LiveForAsync(TimeSpan.FromHours(1));
+        Assert.NotEqual(ResourceStatusKind.InSync, stuck.RowOf(ScreenOwnerResource.ResourceName).Kind);
+        Assert.InRange(stuck.InOrder[^1], 0, stuck.Rows - 1);
+        Assert.Equal(stuck.RowsInOrder, stuck.InOrder[^1]);
+    }
+
+    [Fact]
     public async Task Restarting_the_agent_does_not_put_the_repair_screen_up()
     {
         using var frame = new LivingRoom();
@@ -296,6 +317,13 @@ public sealed class AgentStageResourcesTests
 
         public PassOutcome Last { get; private set; } = null!;
 
+        /// <summary>How many checks each pass said were in order.</summary>
+        public List<int> InOrder { get; } = [];
+
+        public int Rows => Last.Statuses.Count;
+
+        public int RowsInOrder => Last.Statuses.Count(status => status.Kind is ResourceStatusKind.InSync);
+
         public ResourceStatus RowOf(string name) => ReconcileHarness.StatusOf(Last, name);
 
         public ResourceLedgerEntry LedgerOf(string name) => ReconcileJournal.EntryFor(Journal.Read(), name);
@@ -418,6 +446,7 @@ public sealed class AgentStageResourcesTests
                 Journal = Journal,
                 Boot = _desktop.BootId,
                 Reboots = new GoingDown(),
+                InOrder = InOrder.Add,
                 Countdown = new RebootCountdown(Clock),
                 Telemetry = new RecordingTelemetry(),
                 Hub = Hub,

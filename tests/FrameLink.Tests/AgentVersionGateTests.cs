@@ -235,6 +235,42 @@ public sealed class AgentVersionGateTests
     }
 
     [Fact]
+    public async Task A_pass_that_the_gate_stops_never_counts_as_progress()
+    {
+        // The restart allowance fills up when a pass finds more checks in order than ever before. A
+        // pass that looked at one check has nothing to say about the others, and must not.
+        using var card = new TemporaryStore();
+        using var frame = new GatedFrame(Old);
+        var allowance = new RebootAllowance(card.Store, frame.Log, 3);
+        allowance.PersonArrived();
+
+        var told = new List<int>();
+        frame.InOrder = told.Add;
+
+        // Nobody has answered yet: the panel is in order, and that is all that is known.
+        frame.Server.Served = null;
+        await frame.LiveForAsync(TimeSpan.FromHours(1));
+        Assert.NotEmpty(told);
+        Assert.All(told, inOrder => Assert.Equal(1, inOrder));
+
+        // The gate opens, and the count climbs to everything there is.
+        frame.Server.Served = Old;
+        await frame.RunUntilSettledAsync();
+        Assert.Equal(3, told[^1]);
+        Assert.True(allowance.Proven(told[^1]));
+
+        // Another version that will not install. Nothing is in order, the panel included, although
+        // the panel is as it was: nobody looked.
+        told.Clear();
+        frame.Server.Served = New;
+        frame.Server.Corrupt = true;
+        await frame.LiveForAsync(TimeSpan.FromHours(1));
+        Assert.NotEmpty(told);
+        Assert.All(told, inOrder => Assert.Equal(0, inOrder));
+        Assert.All(told, inOrder => Assert.False(allowance.Proven(inOrder)));
+    }
+
+    [Fact]
     public async Task A_frame_that_gave_up_on_an_update_starts_again_when_the_hourly_check_gets_it()
     {
         // §2.8's hourly loop is the mechanism that repairs a frame when the graph has stopped. It
@@ -613,6 +649,9 @@ public sealed class AgentVersionGateTests
         /// <summary>Runs after every pass that left the machine up.</summary>
         public Action? AfterPass { get; set; }
 
+        /// <summary>Told how many checks a pass found in order, as the host is.</summary>
+        public Action<int>? InOrder { get; set; }
+
         public TimeSpan AnswerDeadline { get; init; } = UpdateService.DefaultAnswerDeadline;
 
         public ResourceStatus RowOf(string name) => ReconcileHarness.StatusOf(Last, name);
@@ -741,6 +780,7 @@ public sealed class AgentVersionGateTests
                 Clock = Clock,
                 Log = Log,
                 Options = new ReconcileOptions { Countdown = TimeSpan.Zero, AttemptBudget = 3 },
+                InOrder = inOrder => InOrder?.Invoke(inOrder),
             });
         }
 
