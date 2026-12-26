@@ -309,7 +309,7 @@
       ],
       "restore": "It is a whole-disk image including the MBR, so it is written back to a card with any raw writer - `dd if=<image> of=/dev/sdX bs=4M status=progress` on Linux, or Raspberry Pi Imager's 'Use custom' on Windows - onto a card of at least 128,177,930,240 bytes. On Linux it also mounts without being restored: `losetup -Pfr --show <image>` attaches it read-only with its partitions.",
       "recordedUtc": "2026-08-23T19:56:58Z",
-      "recordedFrom": "C:\\Users\\jori\\framelink-scratch\\v1-card-image\\framelink-v1-card.receipt.json",
+      "recordedFrom": "~\\framelink-scratch\\v1-card-image\\framelink-v1-card.receipt.json",
       "gate": {
         "schema": "framelink.harness.cards.gate/1",
         "checkedUtc": "2026-08-23T18:21:17Z",

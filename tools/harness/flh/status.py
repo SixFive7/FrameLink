@@ -4,7 +4,7 @@ Two halves, deliberately separate:
 
 * **Recorded state** - read back from ``tools/harness/progress.json``. This is history: what
   has been proven, by which command, when.
-* **Live probe** - re-checked now: is Docker up, is FL_PW present, does the mule answer, is
+* **Live probe** - re-checked now: is wslc up, is FL_PW present, does the mule answer, is
   there a Home Assistant token, and **what agent version is the Fleet Manager serving**. This
   is capability: what this particular session can do.
 
@@ -79,7 +79,7 @@ def _control_answers() -> bool:
     This used to be asserted rather than asked. The next-action list said flatly that the
     Fleet Manager "is down" and told every session to start one by hand - true when it was
     written, because starting it by hand was the only way to have one. The dev stack then
-    moved into a Docker container that comes up on its own and stays up, and the assertion
+    moved into a container that came up on its own and stayed up, and the assertion
     went on being emitted, wrongly, by the one command a resuming session is told to run
     first. A derived field with no way to check itself does not go quiet when the world
     moves; it keeps answering from the last question it understood. So: probe it.
@@ -149,20 +149,10 @@ def probe() -> dict[str, Any]:
     """Re-check everything the harness depends on, right now."""
     facts: dict[str, Any] = {}
 
-    docker = shutil.which("docker")
-    if docker:
-        try:
-            result = subprocess.run(  # noqa: S603
-                [docker, "version", "--format", "{{.Server.Version}}"],
-                capture_output=True, text=True, timeout=30, check=False,
-            )
-            facts["docker"] = (
-                f"server {result.stdout.strip()}" if result.returncode == 0 else "installed, daemon not responding"
-            )
-        except (OSError, subprocess.SubprocessError) as exc:
-            facts["docker"] = f"probe failed: {exc}"
-    else:
-        facts["docker"] = "not on PATH"
+    try:
+        facts["wslc"] = build_mod.require_wslc()
+    except HarnessError as exc:
+        facts["wslc"] = f"DOWN - {exc}"
 
     dotnet = shutil.which("dotnet")
     if dotnet:
@@ -270,12 +260,15 @@ def _sync_blockers(facts: dict[str, Any]) -> None:
             "'not-configured' - so nothing can be adopted and no reconcile can be watched.",
         ),
         (
-            "not responding" in str(facts.get("docker", "")) or "not on PATH" in str(facts.get("docker", "")),
-            "docker-down",
-            "The Docker daemon is not responding, so the arm64 build container cannot run.",
-            "Start Docker Desktop (version2.md section 5.4 item 3).",
+            str(facts.get("wslc", "")).startswith("DOWN"),
+            "wslc-down",
+            "WSL containers do not answer, so the agent cannot be built and no Fleet Manager can run.",
+            "Run `wslc container ls` in an ordinary, non-elevated window and read its error "
+            "(version2.md section 5.4 item 3).",
         ),
     ]
+    # Recorded while the build ran under Docker, and nothing here can raise it any more.
+    progress.clear_blocker("docker-down")
     for failing, blocker_id, what, needs in checks:
         if failing:
             progress.add_blocker(blocker_id, what, needs)
@@ -359,11 +352,11 @@ def _derive_next_actions(data: dict[str, Any], facts: dict[str, Any]) -> list[st
         )
     if "answering" not in str(facts.get("fleet manager", "")):
         actions.append(
-            "Start the dev Fleet Manager, which is not answering: docker compose -f "
-            "deploy/fleet-manager/framelink.dev.yml up -d, with the credentials env file "
-            "supplied as that stack expects. It used to be started by hand with dotnet run, "
-            "and that still works for a one-off, but the container is what the frame has been "
-            f"talking to. The mule's agent is pointed at {CONTROL_URL} and retries forever; "
+            "Start the dev Fleet Manager, which is not answering: powershell -File "
+            "deploy/fleet-manager/wslc-up.ps1, with FRAMELINK_IMAGE and "
+            "FRAMELINK_OPERATOR_PASSWORD set in that shell. It used to be started by hand with "
+            "dotnet run, and that still works for a one-off, but the container is what the frame "
+            f"has been talking to. The mule's agent is pointed at {CONTROL_URL} and retries forever; "
             "its journal is a wall of connection warnings until this is up."
         )
 
@@ -384,9 +377,9 @@ def _derive_next_actions(data: dict[str, Any], facts: dict[str, Any]) -> list[st
             "the local binary would be undone within the hour (version2.md section 2.8; "
             "measured at six seconds on 2026-08-23). The agent is baked into the image from "
             "build/out, so serving this build means rebuilding the image: bash "
-            "deploy/fleet-manager/build-image.sh, then docker compose -p framelink -f "
-            "deploy/fleet-manager/framelink.dev.yml up -d. docs/15-local-fleet-manager.md "
-            "step 10 is the check."
+            "deploy/fleet-manager/build-image.sh, then powershell -File "
+            "deploy/fleet-manager/wslc-up.ps1 with FRAMELINK_IMAGE set to the new tag. "
+            "docs/15-local-fleet-manager.md step 10 is the check."
         )
 
     if not os.environ.get("FL_HA_TOKEN"):

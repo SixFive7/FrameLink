@@ -56,13 +56,12 @@ UNIT_TEMPLATE = HARNESS_DIR / "assets" / "fl-agent.service"
 AGENT_PROJECT = "src/FrameLink.Agent"
 RID = "linux-arm64"
 BINARY_NAME = "fl-agent"
-BUILD_IMAGE = "framelink-build:arm64"
-STOCK_SDK_IMAGE = "mcr.microsoft.com/dotnet/sdk:10.0"
-BUILD_PLATFORM = "linux/arm64"
+# An amd64 image that cross-compiles to arm64; build/Dockerfile says why.
+BUILD_IMAGE = "framelink-build:cross-amd64"
 
-# Named volume for the container's NuGet cache. Without it every emulated build
-# re-downloads the whole restore graph under QEMU, which is the slowest part of the loop.
-NUGET_CACHE_VOLUME = "framelink-nuget"
+# Named volume for the container's NuGet cache. Without it every build downloads the whole
+# restore graph again.
+NUGET_CACHE_VOLUME = "framelink-nuget-cross"
 
 # --- test ------------------------------------------------------------------
 TEST_PROJECT = "tests/FrameLink.Tests"

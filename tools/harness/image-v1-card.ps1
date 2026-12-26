@@ -71,7 +71,7 @@ param(
 
     # Where the image lands. The image is the point of the exercise; see the report for where it
     # should ultimately live.
-    [string] $OutputDirectory = 'C:\Users\jori\framelink-scratch\v1-card-image',
+    [string] $OutputDirectory = (Join-Path $HOME 'framelink-scratch\v1-card-image'),
 
     # Base name for the image, its receipt, its checksum file and its log.
     [string] $Name = 'framelink-v1-card',

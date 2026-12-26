@@ -59,7 +59,7 @@ This revision changes the shape substantially - a milestone ladder instead of on
 a resource ledger, an orientation block - and still leaves ``SCHEMA`` alone. That is
 deliberate. ``load`` treats an unrecognised schema as a file to step around, and a longer-
 running subcommand holds *its* copy of this module in memory for the whole run: the shape was
-revised while a ``fl.py build`` was thirty minutes into an emulated container build. Bumping
+revised while a ``fl.py build`` was thirty minutes into a container build. Bumping
 the identifier would have made that already-running process treat the new file as foreign at
 its ``finally``, which is the one moment the resume mechanism must not be the thing that
 loses the record. The keys added here are additive, an older writer preserves every one of
@@ -110,7 +110,7 @@ _READ_ME_FIRST = [
     "has been proven able to do, resources is the M3 ledger, findings holds the measured "
     "answers to questions the catalog was carrying open, orientation names the other "
     "durable artifacts, environment names the hosts and the credentials.",
-    "Run `python tools/harness/fl.py status` first. It re-probes this session live (docker, "
+    "Run `python tools/harness/fl.py status` first. It re-probes this session live (wslc, "
     "dotnet, paramiko, the mule on tcp/22, which credentials are present) and rewrites "
     "blockers and nextActions from what it finds, so a stale obstacle cannot survive the "
     "one command a resuming session is told to run.",
@@ -142,7 +142,7 @@ _READ_ME_FIRST = [
 _CAPABILITIES: list[tuple[str, str, str]] = [
     (
         "build-path",
-        "Native AOT linux-arm64 binary built in an emulated container",
+        "Native AOT linux-arm64 binary built in a cross-compiling container",
         "fl.py build",
     ),
     (
@@ -928,7 +928,7 @@ _HARDWARE_FINDINGS.append(
             "progress.json in-flight marker, as on fe61154). Gates before it: "
             "`dotnet run --project tests/FrameLink.Tests -c Release` 1223 passed / 0 failed, and "
             "`dotnet build FrameLink.slnx -c Release` 0 warnings / 0 errors. The census series is "
-            "C:/Users/jori/framelink-scratch/v-census.jsonl - 120 readings, one every 30 s, nine "
+            "framelink-scratch/v-census.jsonl in the user folder - 120 readings, one every 30 s, nine "
             "before the deploy and 111 after it - the "
             "panel captures are v-panel-before.png and v-panel-after-1..3.png beside "
             "it, the whole post-deploy journal is v-journal-after.txt, and the deploy transcript is "
@@ -1256,18 +1256,18 @@ def _environment() -> dict[str, Any]:
         "fleetManager": {
             "address": CONTROL_URL,
             "what": (
-                "The dev Fleet Manager, run on the workstation as a Docker container from the "
-                "same image the server deployment uses. It restarts unless-stopped, so it is "
-                "normally already up. The mule's agent is pointed here and retries forever while "
+                "The dev Fleet Manager, run on the workstation as a WSL container (wslc) from the "
+                "same image the server deployment uses. Whether it comes back after a Windows "
+                "restart is the -RestartPolicy it was started with. The mule's agent is pointed here and retries forever while "
                 "it is down, which is why a journal capture taken with the server stopped is a "
                 "wall of connection warnings rather than a fault. Do not assert its state from "
                 "this file - `fl.py status` probes it, and prints what it found."
             ),
             "startedBy": (
-                "docker compose -p framelink -f deploy/fleet-manager/framelink.dev.yml up -d, "
-                "with FRAMELINK_OPERATOR_PASSWORD exported in that shell and FRAMELINK_IMAGE set "
-                "to a tag built by deploy/fleet-manager/build-image.sh. The data lives in the "
-                "external `framelink-data` volume; docs/15-local-fleet-manager.md is the "
+                "powershell -File deploy/fleet-manager/wslc-up.ps1, with "
+                "FRAMELINK_OPERATOR_PASSWORD exported in that shell and FRAMELINK_IMAGE set to a "
+                "tag built by deploy/fleet-manager/build-image.sh. The data lives in the "
+                "`framelink-data` volume, which that script never creates; docs/15-local-fleet-manager.md is the "
                 "walkthrough. `dotnet run --project src/FrameLink.Control -- --urls "
                 "http://0.0.0.0:5199` still works for a one-off and is how this was started "
                 "before the container existed - but the two do not serve the same agent, which "

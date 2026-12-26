@@ -8,7 +8,7 @@ loop** - change code, build, deploy, observe, judge, repeat - with no human in i
 six subcommands are the six pieces section 5.1 names, plus `status`, which is how a session that
 has lost its context finds out where the build stands.
 
-    build     produce the Native AOT linux-arm64 agent binary in an emulated container,
+    build     produce the Native AOT linux-arm64 agent binary in a cross-compiling container,
               and emit the SHA-256 and byte size the Fleet Manager's update feed serves
     test      run the test suite and propagate its exit code
     deploy    push the binary and the systemd unit to the mule, idempotently, and verify
@@ -53,7 +53,7 @@ Exit codes
     2  a required environment variable is missing (FL_PW, FL_HA_TOKEN)
     3  something expected does not exist, or a credential was refused (project, artifact,
        host unreachable, SSH login rejected, sudo refused on the mule)
-    4  a required tool is missing (docker, dotnet, paramiko)
+    4  a required tool is missing (wslc, dotnet, paramiko)
     5  a remote command or an HTTP call failed
     6  the build failed
     7  a relay safety guard refused the operation
@@ -87,7 +87,7 @@ from flh import parity as parity_mod  # noqa: E402
 from flh import power as power_mod  # noqa: E402
 from flh import progress, status, testrun, ui  # noqa: E402
 from flh import xvf as xvf_mod  # noqa: E402
-from flh.config import AGENT_PROJECT, HA_ENTITY, RID, TEST_PROJECT, HarnessError  # noqa: E402
+from flh.config import AGENT_PROJECT, BUILD_IMAGE, HA_ENTITY, RID, TEST_PROJECT, HarnessError  # noqa: E402
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -144,13 +144,13 @@ def _parser() -> argparse.ArgumentParser:
         "build",
         help="build the Native AOT linux-arm64 agent binary",
         description=(
-            "Builds src/FrameLink.Agent for linux-arm64 inside an emulated arm64 container and "
+            "Builds src/FrameLink.Agent for linux-arm64 inside a cross-compiling container and "
             "writes build/out/fl-agent plus build/out/agent-release.json - the frozen "
             "AgentRelease shape (version, runtimeIdentifier, sha256, sizeBytes, url) that the "
             "Fleet Manager's update feed serves verbatim.\n\n"
-            "The default image is framelink-build:arm64, the stock .NET SDK image plus clang, "
-            "zlib1g-dev and binutils, which the stock image does NOT carry and Native AOT "
-            "requires. It is built on first use and cached thereafter."
+            f"The image is {BUILD_IMAGE}, Microsoft's Native AOT image plus an arm64 "
+            "cross-compiler. It is built on first use and cached thereafter, by WSL containers "
+            "(wslc)."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -158,12 +158,7 @@ def _parser() -> argparse.ArgumentParser:
     p_build.add_argument("--rid", default=RID, help=f"runtime identifier (default {RID})")
     p_build.add_argument("--configuration", default="Release", help="build configuration (default Release)")
     p_build.add_argument("--version", default=None, help="override the version string (default 0.0.0+<git sha>)")
-    p_build.add_argument(
-        "--stock-image",
-        action="store_true",
-        help="use mcr.microsoft.com/dotnet/sdk:10.0 verbatim; build.sh then installs the AOT toolchain at runtime",
-    )
-    p_build.add_argument("--rebuild-image", action="store_true", help="rebuild framelink-build:arm64 from scratch")
+    p_build.add_argument("--rebuild-image", action="store_true", help=f"rebuild {BUILD_IMAGE} from scratch")
 
     # --- test ---------------------------------------------------------------
     p_test = subparsers.add_parser(
@@ -615,7 +610,6 @@ def main(argv: list[str] | None = None) -> int:
                     rid=args.rid,
                     configuration=args.configuration,
                     version=args.version,
-                    stock_image=args.stock_image,
                     rebuild_image=args.rebuild_image,
                 )
             progress.log("build", True, f"{release['version']} {release['sizeBytes']}B {release['sha256'][:12]}")

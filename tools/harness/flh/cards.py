@@ -1208,6 +1208,14 @@ def _handling_after_image(entry: dict[str, Any], image_id: str, image: dict[str,
     )
 
 
+def _without_home(path: Path) -> str:
+    """The path with this user's own folder written as ``~``. The register is committed."""
+    try:
+        return str(Path("~") / path.relative_to(Path.home()))
+    except ValueError:
+        return str(path)
+
+
 def _file_sha256(path: Path) -> str:
     """SHA-256 of a file, streamed. Used only when ``--rehash`` asks for the expensive proof."""
     import hashlib
@@ -1244,12 +1252,11 @@ def image(
             exit_code=1,
             remedy=(
                 "The receipt is written beside the image by tools/harness/image-v1-card.ps1, "
-                "e.g. --receipt C:/Users/jori/framelink-scratch/v1-card-image/"
-                "framelink-v1-card.receipt.json"
+                "e.g. --receipt ~/framelink-scratch/v1-card-image/framelink-v1-card.receipt.json"
             ),
         )
 
-    receipt_path = Path(receipt)
+    receipt_path = Path(receipt).expanduser()
     try:
         payload = json.loads(receipt_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -1352,7 +1359,7 @@ def image(
             "`losetup -Pfr --show <image>` attaches it read-only with its partitions."
         ),
         "recordedUtc": utcnow(),
-        "recordedFrom": str(receipt_path),
+        "recordedFrom": _without_home(receipt_path),
         "gate": payload.get("gate"),
     }
     data.setdefault("images", {})[new_id] = record_entry

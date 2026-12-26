@@ -134,7 +134,7 @@ def check_feed(release: dict[str, Any], local_sha: str, *, allow_drift: bool) ->
             "fact rather than two things to keep in step. Serve this build, then deploy:\n"
             "\n"
             "    bash deploy/fleet-manager/build-image.sh\n"
-            "    docker compose -p framelink -f deploy/fleet-manager/framelink.dev.yml up -d\n"
+            "    FRAMELINK_IMAGE=<the tag it prints> powershell -File deploy/fleet-manager/wslc-up.ps1\n"
             "\n"
             "Or pass --allow-feed-drift to install anyway, which is worth doing only for a "
             "binary you intend to watch before the fleet converges it away."
