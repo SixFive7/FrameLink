@@ -108,8 +108,9 @@ public static class ControlWire
     /// <para>
     /// <b>The frame may refuse it, and that is deliberate.</b> A firmware write in flight turns it
     /// down, because mains loss in the middle of one destroys the microphone unit and a remote
-    /// shutdown is that hazard arriving somewhere software can still block it. The refusal is
-    /// recorded on the frame with what to wait for; nothing is queued behind it.
+    /// shutdown is that hazard arriving somewhere software can still block it. An installation turns it
+    /// down as well (decision 107). The refusal is recorded on the frame with what to wait for; nothing
+    /// is queued behind it.
     /// </para>
     /// </remarks>
     public const string KindShutdown = "shutdown";

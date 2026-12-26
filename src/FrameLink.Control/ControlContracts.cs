@@ -59,8 +59,8 @@ public sealed record LoginResponse
 /// <b>Present only while it is true.</b> The <c>POST</c> that asks a frame to restart or switch off
 /// answers 200 the instant the bytes leave a live socket — the socket closing is what a successful
 /// shutdown looks like, so there is nothing to wait for — and the refusal therefore cannot come back
-/// down that call. It comes back on the frame's own self-report instead, and disappears from it as
-/// soon as the firmware write that caused it has finished.
+/// down that call. It comes back on the frame's own self-report instead, and disappears from it once
+/// the firmware write or the installation that caused it has finished.
 /// </para>
 /// </remarks>
 public sealed record PowerRefusalView

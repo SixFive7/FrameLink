@@ -120,7 +120,8 @@ public static class RetryEndpoints
     /// <para>
     /// <b>A 200 is "the bytes left down a live socket", and the response says so.</b> The frame may
     /// still refuse: a firmware write in flight turns both power verbs down, because mains loss in
-    /// the middle of one destroys the microphone unit. Nothing here waits to find out — the socket
+    /// the middle of one destroys the microphone unit, and so does an installation, which would be
+    /// left half done (decision 107). Nothing here waits to find out — the socket
     /// closing is what a successful shutdown looks like, and it is indistinguishable from the frame
     /// having gone for any other reason — so the sentence names the refusal as a possible outcome
     /// instead of implying a certainty this route cannot have.
@@ -173,8 +174,9 @@ public static class RetryEndpoints
                 ? "This frame has been asked to switch off. It is going down now and it will not come back "
                     + "on its own: nothing on this page, and no other remote action, can start it again — "
                     + "somebody has to be in the room with it and unplug it and plug it in again. One "
-                    + "exception: if its microphone unit is having firmware written to it right now the frame "
-                    + "refuses this and stays on, because losing power mid-write destroys that unit."
+                    + "exception: if firmware is being written to its microphone unit right now, or software is "
+                    + "being installed on it, the frame refuses this and stays on, because cutting either off can "
+                    + "break it. It then says so in the list of frames."
                 : "This frame is not connected, so nothing was delivered and this frame has not been switched "
                     + "off. It is either already off or it has lost its network, and this server cannot tell "
                     + "which — somebody at the frame is the only way to find out. Nothing queues a shutdown "

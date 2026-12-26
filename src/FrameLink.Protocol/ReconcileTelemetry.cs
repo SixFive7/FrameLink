@@ -74,7 +74,10 @@ public static class DeviceEventKinds
     /// <summary>A resource was observed away from its desired value.</summary>
     public const string Drift = "drift";
 
-    /// <summary>An attempt budget was exhausted and the operator has been notified (§2.5).</summary>
+    /// <summary>
+    /// An attempt budget was exhausted and the operator has been notified (§2.5), or a restart the frame
+    /// needs has been refused for an hour (decision 107).
+    /// </summary>
     public const string Escalation = "escalation";
 
     /// <summary>The agent started, naming whether it came back across a reboot boundary.</summary>
@@ -130,12 +133,13 @@ public static class DeviceEventKinds
     /// unknowable from a desk. The two power verbs are delivered down a live socket and answered
     /// 200 the moment the bytes leave, because the socket closing is what a successful shutdown
     /// looks like and there is nothing to wait for; so a frame that refuses over a firmware write in
-    /// flight and a frame that went down as asked were the same picture to the operator who pressed
-    /// the button. This is the half of that picture that says which happened.
+    /// flight, or while it installs software (decision 107), and a frame that went down as asked were the
+    /// same picture to the operator who pressed the button. This is the half of that picture that says
+    /// which happened.
     /// </para>
     /// <para>
-    /// <b>Its own kind rather than <see cref="ArrayFlash"/>, although a firmware write is what
-    /// causes it.</b> That kind is the audit trail of writes, and
+    /// <b>Its own kind rather than <see cref="ArrayFlash"/>, although a firmware write is one of the
+    /// things that cause it.</b> That kind is the audit trail of writes, and
     /// <c>ArrayFlashReading</c> reads the newest one to decide what a frame's firmware standing is —
     /// so a refused <i>reboot</i> filed under it would be read as the newest thing that happened to
     /// the array and would displace the write it was protecting. What this event is about is a

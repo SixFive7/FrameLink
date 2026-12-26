@@ -240,7 +240,7 @@ export const api = {
 	 *
 	 * A 200 means the bytes left down a live socket, and not that the frame complied: a firmware
 	 * write in flight refuses both power verbs, because losing mains in the middle of one destroys
-	 * the microphone unit.
+	 * the microphone unit, and so does an installation (decision 107).
 	 */
 	shutdown: (deviceId: string) =>
 		request<RetryResponse>(`/api/devices/${encodeURIComponent(deviceId)}/shutdown`, {

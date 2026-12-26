@@ -137,7 +137,9 @@ const EVENT: Record<DeviceEventKind, Presentation> = {
 		label: 'Escalation',
 		tone: 'danger',
 		icon: 'alert',
-		meaning: 'An attempt budget ran out and you were notified.'
+		meaning:
+			'An attempt budget ran out and you were notified, or the frame has been refused a restart ' +
+			'it needs for an hour. The record says which.'
 	},
 	boot: {
 		label: 'Boot',
@@ -182,9 +184,10 @@ const EVENT: Record<DeviceEventKind, Presentation> = {
 		tone: 'warn',
 		icon: 'power',
 		meaning:
-			'Somebody asked this frame to restart or to switch off and it said no, because firmware ' +
-			'was being written to its microphone unit at the time. Nothing was queued — the press has ' +
-			'to be made again once the write has finished.'
+			'Somebody asked this frame to restart or to switch off and it said no. Mostly that is ' +
+			'because firmware was being written to its microphone unit, or software was being installed, ' +
+			'and neither may be cut off. The record says which. Nothing was queued, so the press has to ' +
+			'be made again.'
 	}
 };
 

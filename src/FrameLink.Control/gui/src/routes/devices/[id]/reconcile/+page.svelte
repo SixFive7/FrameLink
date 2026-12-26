@@ -309,8 +309,8 @@
 				{:else}
 					<p class="retry-note">
 						Offered whether or not anything is wrong. It goes down as soon as it is asked, unless
-						its microphone unit is having firmware written to it — a frame refuses both power
-						actions during a write, because losing mains in the middle of one destroys that unit.
+						firmware is being written to its microphone unit or software is being installed on it.
+						Neither may be cut off, so the frame then refuses both power actions and says why.
 					</p>
 				{/if}
 			</div>
@@ -661,7 +661,7 @@
 >
 	<!-- The consequence stated as a cost, in the order it lands on somebody: the frame stops, it
 	     leaves this Fleet Manager, nothing here brings it back, a person has to go to it. The
-	     firmware refusal is fourth rather than a footnote, because it is the one case where pressing
+	     refusal is fourth rather than a footnote, because it is the one case where pressing
 	     the button leaves the frame exactly as it was. -->
 	<ul class="warning">
 		<li>
@@ -678,10 +678,10 @@
 			it, it stays off.
 		</li>
 		<li>
-			<b>It may refuse, and that is deliberate.</b> A frame writing firmware to its microphone
-			unit turns both power actions down until the write finishes, because losing mains in the
-			middle of one destroys that unit. If that happens the frame stays on and says what to wait
-			for on its own screen.
+			<b>It may refuse, and that is deliberate.</b> While firmware is being written to its
+			microphone unit, or software is being installed on it, a frame turns both power actions
+			down, because cutting either off can break it. If that happens the frame stays on, and it
+			says in the list of frames what to wait for.
 		</li>
 	</ul>
 
