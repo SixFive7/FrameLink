@@ -292,6 +292,7 @@ public static class AgentLoopFailures
                         Resource = verdict.Resource,
                         Change = why,
                         Attempt = verdict.Attempts,
+                        NothingElseHelps = true,
                     },
                     cancellationToken)
                 .ConfigureAwait(false);

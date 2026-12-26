@@ -1361,9 +1361,11 @@ public sealed class ReconcileLoop
             case RebootCrossing.Refused:
             {
                 // The change is written and cannot be proven, because this frame has decided to
-                // restart no more until somebody comes (decision 79). That consumes an attempt: it
-                // must reach a human rather than sit forever claiming to be mid-apply. A restart that
-                // only has to wait for something never comes back here (decision 107).
+                // restart no more until somebody comes (decision 79), or because its restart has been
+                // refused for an hour (decision 107). That consumes an attempt: it must reach a human
+                // rather than sit forever claiming to be mid-apply. In half a minute the walk looks
+                // again. A repair that took is then in sync, which brings the photos back and forgets
+                // the attempt, and one that did not is tried again until its attempts are gone.
                 var delta = $"expected a reboot to prove '{change}', observed: {crossing.Detail ?? "the reboot was refused"}";
                 _services.Journal.Update(state => state with { Pending = null });
                 var failed = await RecordFailureAsync(resource, attempt, delta, change, cancellationToken, gloss)

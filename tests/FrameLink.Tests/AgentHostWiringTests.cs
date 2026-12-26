@@ -59,8 +59,12 @@ public sealed partial class AgentHostWiringTests
         "new SystemRebootBoundary(new SystemdControl(), _log, patience, shutdownLock.ReasonAsync),",
         "a restart that apt holds up is not asked for again, or nobody hears why")]
     [InlineData(
-        "Narration = status.Narration with { ActionGloss = wait.Line },",
+        "hub.Publish(status => status with { RestartWaits = wait?.Line });",
         "the screen of a frame that waits for its restart does not say so")]
+    [InlineData("() => shutdownLock.TooLong);", "a second repair behind the same lock advises to leave the plug alone")]
+    [InlineData(
+        "TooLong = () => shutdownLock.TooLong || patience.TooLong,",
+        "a press over a lock that never goes is answered with a few minutes, every time")]
     [InlineData(
         "_ = outbox.EventAsync(wait.ToEvent(identity.DeviceId, _clock.UtcNow), shutdown.Token).AsTask();",
         "a restart that never comes reaches nobody")]

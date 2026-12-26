@@ -53,6 +53,9 @@ public sealed record FrameRefusal
     /// <summary>Who pressed it. For the journal and the trail, never for the frame's own screen.</summary>
     public required string Who { get; init; }
 
+    /// <summary>Why the machine has to stay up, as the clause that <see cref="Line"/> is made with.</summary>
+    public required string Held { get; init; }
+
     /// <summary>The whole refusal sentence, from <see cref="FrameRecovery.RefusalLine"/>.</summary>
     public required string Line { get; init; }
 
@@ -152,6 +155,13 @@ public sealed record FrameRecoveryServices
     /// press that is refused must have changed nothing. Asked again when systemd refuses all the same.
     /// </remarks>
     public Func<CancellationToken, Task<string?>>? Locked { get; init; }
+
+    /// <summary>
+    /// Whether what keeps the machine up has taken so long that unplugging the frame is the way out:
+    /// <see cref="ShutdownLock.TooLong"/>, or a restart of the agent's own that has waited that long
+    /// (<see cref="RebootPatience.TooLong"/>). Asked right after <see cref="Locked"/>.
+    /// </summary>
+    public Func<bool>? TooLong { get; init; }
 
     /// <summary>What the wait for the end of such a refusal is measured with.</summary>
     public IAgentClock? Clock { get; init; }
@@ -263,9 +273,21 @@ public sealed class FrameRecovery
     /// </remarks>
     /// <param name="held">Why the power state must not change, already worded as a clause.</param>
     /// <param name="heldBy">Which of the three it is, because each is over at another moment.</param>
-    public static string RefusalLine(string held, string heldBy = FrameRefusal.FirmwareWrite)
+    /// <param name="tooLong">
+    /// Whether it has taken more than an hour, and then asking again in a few minutes is no advice any
+    /// more. A firmware write is never answered with the plug, however long it takes.
+    /// </param>
+    public static string RefusalLine(
+        string held,
+        string heldBy = FrameRefusal.FirmwareWrite,
+        bool tooLong = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(held);
+
+        if (tooLong && heldBy != FrameRefusal.FirmwareWrite)
+        {
+            return $"Not now — {held}. Nothing has been queued and nothing is waiting its turn. {RebootPatience.Stuck}";
+        }
 
         return $"Not now — {held}. Nothing has been queued and nothing is waiting its turn: "
             + heldBy switch
@@ -344,13 +366,21 @@ public sealed class FrameRecovery
     {
         get
         {
-            if (_refusal is { HeldBy: FrameRefusal.FirmwareWrite }
-                && _services.Held?.Invoke() is not { Length: > 0 })
+            if (_refusal is not { } refusal)
             {
-                _refusal = null;
+                return null;
             }
 
-            return _refusal;
+            var writing = _services.Held?.Invoke() is { Length: > 0 };
+
+            if (refusal.HeldBy == FrameRefusal.FirmwareWrite)
+            {
+                return writing ? refusal : _refusal = null;
+            }
+
+            // A write can begin while a refusal over a lock still stands, and for as long as it runs
+            // nothing may say that the plug helps.
+            return writing ? refusal with { Line = RefusalLine(refusal.Held, refusal.HeldBy) } : refusal;
         }
     }
 
@@ -460,7 +490,8 @@ public sealed class FrameRecovery
             Verb = verb,
             Who = who,
             HeldBy = heldBy,
-            Line = RefusalLine(held, heldBy),
+            Held = held,
+            Line = RefusalLine(held, heldBy, _services.TooLong?.Invoke() == true),
         };
 
         _refusal = refusal;
@@ -476,7 +507,10 @@ public sealed class FrameRecovery
         await ReportAsync(refusal, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>Takes a refusal off the screen and off the device row once its reason is gone.</summary>
+    /// <summary>
+    /// Takes a refusal off the screen and off the device row once its reason is gone, and gives it other
+    /// words when that takes more than an hour.
+    /// </summary>
     /// <remarks>
     /// Nothing is done with the press itself. Nobody waits on this, so it lets nothing out.
     /// </remarks>
@@ -489,12 +523,14 @@ public sealed class FrameRecovery
 
         try
         {
-            do
+            await clock.DelayAsync(LookAgain, CancellationToken.None).ConfigureAwait(false);
+
+            while (ReferenceEquals(_refusal, refusal)
+                && await LockedAsync(CancellationToken.None).ConfigureAwait(false) is { } held)
             {
+                refusal = Reworded(refusal, held);
                 await clock.DelayAsync(LookAgain, CancellationToken.None).ConfigureAwait(false);
             }
-            while (ReferenceEquals(_refusal, refusal)
-                && await LockedAsync(CancellationToken.None).ConfigureAwait(false) is not null);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
         {
@@ -502,6 +538,36 @@ public sealed class FrameRecovery
         }
 
         Forget(refusal);
+    }
+
+    /// <summary>
+    /// The same refusal with what helps now, once its reason has stood for more than an hour.
+    /// </summary>
+    /// <remarks>Shown and not filed: the press is the event, and nobody has pressed again.</remarks>
+    private FrameRefusal Reworded(FrameRefusal refusal, string held)
+    {
+        if (_services.TooLong?.Invoke() != true)
+        {
+            return refusal;
+        }
+
+        var line = RefusalLine(held, FrameRefusal.PackageLock, tooLong: true);
+
+        if (string.Equals(refusal.Line, line, StringComparison.Ordinal))
+        {
+            return refusal;
+        }
+
+        var reworded = refusal with { HeldBy = FrameRefusal.PackageLock, Held = held, Line = line };
+
+        if (!ReferenceEquals(Interlocked.CompareExchange(ref _refusal, reworded, refusal), refusal))
+        {
+            return refusal;
+        }
+
+        LastRefusal = line;
+        _services.Standing?.Invoke(reworded);
+        return reworded;
     }
 
     /// <summary>Drops <paramref name="refusal"/>, unless a later press has already replaced it.</summary>

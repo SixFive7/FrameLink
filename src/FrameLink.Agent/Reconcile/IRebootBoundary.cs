@@ -22,9 +22,9 @@ public enum RebootCrossing
     Restarting,
 
     /// <summary>
-    /// This frame has decided not to restart any more until a person comes: it has restarted too often,
-    /// or it cannot read how often. What only stands in the way for a while never gets here, because
-    /// <see cref="RebootPatience"/> waits for that.
+    /// The restart is not coming. This frame has decided not to restart any more until a person comes,
+    /// because it has restarted too often or cannot read how often. Or something has stood in the way of
+    /// the restart of a repair for an hour, and <see cref="RebootPatience"/> has stopped waiting for it.
     /// </summary>
     Refused,
 }
@@ -40,6 +40,12 @@ public sealed record RebootRequest
 
     /// <summary>Which attempt this is.</summary>
     public required int Attempt { get; init; }
+
+    /// <summary>
+    /// Whether only the restart helps: a loop of the agent that has ended does not come back without it.
+    /// A repair may have worked all the same, so that one does not wait for ever.
+    /// </summary>
+    public bool NothingElseHelps { get; init; }
 }
 
 /// <summary>The result of a crossing.</summary>
@@ -98,7 +104,8 @@ public interface IRebootBoundary
 /// <para>
 /// <b>A no is waited out, whatever its reason</b> (decision 107). While <c>apt</c> installs something
 /// systemd refuses every restart, also the agent's (<see cref="ShutdownLock"/>), and that is over in
-/// a while. The lock is not gone past.
+/// a while. When it is not over within the hour a repair goes on without its restart
+/// (<see cref="RebootPatience"/>). The lock is not gone past.
 /// </para>
 /// </remarks>
 public sealed class SystemRebootBoundary : IRebootBoundary
@@ -155,7 +162,11 @@ public sealed class SystemRebootBoundary : IRebootBoundary
             // honest picture: the change really has been written and really has not been proven.
             var why = await _locked(cancellationToken).ConfigureAwait(false) ?? Refusal(result.Output);
 
-            await asking.WaitAsync(why, cancellationToken).ConfigureAwait(false);
+            if (!await asking.WaitAsync(why, cancellationToken).ConfigureAwait(false))
+            {
+                asking.Over();
+                return asking.GaveUp();
+            }
         }
     }
 
@@ -328,7 +339,19 @@ public sealed class RebootFloor : IRebootBoundary
         // after the request is recorded never.
         _journal.Update(state => state with { Reboots = [.. recent, now] });
 
-        return await _inner.CrossAsync(request, cancellationToken).ConfigureAwait(false);
+        var outcome = await _inner.CrossAsync(request, cancellationToken).ConfigureAwait(false);
+
+        if (outcome.Crossing is RebootCrossing.Refused)
+        {
+            // It was refused for an hour and is not coming, so it is no restart this frame has taken.
+            _journal.Update(state =>
+            {
+                var taken = state.Reboots.ToList();
+                return taken.Remove(now) ? state with { Reboots = taken } : state;
+            });
+        }
+
+        return outcome;
     }
 }
 
@@ -341,10 +364,11 @@ public sealed class RebootFloor : IRebootBoundary
 /// reboots, no exceptions, no per-resource cleverness" is about a resource deciding whether
 /// <i>its own</i> change needs proving, and that decision stays exactly where it is —
 /// <see cref="IResource"/> has no reboot member and still never will. What this adds is a
-/// device-level condition under which the machine cannot be restarted at all, and it always passes:
-/// a write ends, well or badly. So the restart waits for it (<see cref="RebootPatience"/>) and the
-/// repair behind it spends no attempt (decision 107). It used to be refused outright, which cost the
-/// repair a try and stopped the frame when it was a loop of the agent that had asked.
+/// device-level condition under which the machine cannot be restarted at all, and it passes: a write
+/// ends, well or badly. So the restart waits for it (<see cref="RebootPatience"/>) and the repair
+/// behind it spends no attempt (decision 107). It used to be refused outright, which cost the repair a
+/// try and stopped the frame when it was a loop of the agent that had asked. The hour that ends the
+/// wait of a repair holds here as well, but nothing here ever tells anybody to unplug the frame.
 /// </para>
 /// <para>
 /// <b>What it exists for</b> (decision 91): a DFU write to the microphone array takes about thirty
@@ -394,11 +418,15 @@ public sealed class RebootHold : IRebootBoundary
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        var asking = _patience.For(request);
+        var asking = _patience.For(request, unplugHelps: false);
 
         while (_held() is { Length: > 0 } reason)
         {
-            await asking.WaitAsync(reason, cancellationToken).ConfigureAwait(false);
+            if (!await asking.WaitAsync(reason, cancellationToken).ConfigureAwait(false))
+            {
+                asking.Over();
+                return asking.GaveUp();
+            }
         }
 
         var restarting = false;
@@ -415,6 +443,7 @@ public sealed class RebootHold : IRebootBoundary
             if (!restarting)
             {
                 _stayUp?.Invoke();
+                asking.Over();
             }
         }
     }

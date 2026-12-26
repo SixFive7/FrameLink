@@ -127,8 +127,9 @@ public sealed class AgentRefusedRestartTests
     }
 
     [Fact]
-    public async Task The_frame_says_at_once_what_it_waits_for_and_tells_somebody_once_when_it_lasts()
+    public async Task A_loop_that_has_ended_waits_on_after_the_hour_and_tells_somebody_once()
     {
+        // Nothing but the restart brings that loop back, so there is nothing to go on with without it.
         var clock = new ManualClock();
         var began = clock.UtcNow;
         var said = new List<(RebootWait Wait, TimeSpan After)>();
@@ -136,10 +137,11 @@ public sealed class AgentRefusedRestartTests
         var boundary = new SystemRebootBoundary(
             new StubbornSystem(refusals: 1000),
             new RecordingLog(),
-            new RebootPatience(clock, new RecordingLog(), wait => said.Add((wait, clock.UtcNow - began))),
+            new RebootPatience(clock, new RecordingLog(), wait => said.Add((wait!, clock.UtcNow - began))),
             _ => Task.FromResult<string?>(Installing));
 
-        Assert.Equal(RebootCrossing.Restarting, (await boundary.CrossAsync(Request, Token)).Crossing);
+        var request = Request with { NothingElseHelps = true };
+        Assert.Equal(RebootCrossing.Restarting, (await boundary.CrossAsync(request, Token)).Crossing);
 
         Assert.Equal(2, said.Count);
         Assert.Equal(TimeSpan.Zero, said[0].After);
@@ -150,19 +152,24 @@ public sealed class AgentRefusedRestartTests
 
         Assert.Equal(TimeSpan.FromMinutes(60), said[1].After);
         Assert.True(said[1].Wait.NeedsSomebody);
+        Assert.Equal(
+            $"This frame wants to restart and cannot: {Installing}. That has taken more than an hour, so it has "
+                + "probably got stuck. Unplug the frame and plug it in again: that helps.",
+            said[1].Wait.Line);
 
         var told = said[1].Wait.ToEvent("TEST-DEVI-CEID-0001", clock.UtcNow);
         Assert.Equal(DeviceEventKinds.Escalation, told.Kind);
         Assert.Equal("pkg.labwc", told.Resource);
         Assert.Equal(2, told.Attempts);
         Assert.Contains(Installing, told.Summary, StringComparison.Ordinal);
-        Assert.Contains("goes on by itself", told.Summary, StringComparison.Ordinal);
+        Assert.Contains("Unplug the frame and plug it in again", told.Summary, StringComparison.Ordinal);
+        Assert.Contains("keeps asking", told.Summary, StringComparison.Ordinal);
     }
 
     [Fact]
     public async Task A_refusal_without_a_known_reason_is_waited_out_as_well_in_the_systems_own_words()
     {
-        var said = new List<RebootWait>();
+        var said = new List<RebootWait?>();
         var reasons = new Queue<string?>([Installing, null, null]);
 
         var boundary = new SystemRebootBoundary(
@@ -176,7 +183,7 @@ public sealed class AgentRefusedRestartTests
         // Another reason is news; the same one again is not.
         Assert.Equal(
             [Installing, $"the system of this frame refuses ({AccessDenied})"],
-            said.Select(wait => wait.Why));
+            said.Select(wait => wait?.Why));
     }
 
     [Fact]
@@ -351,6 +358,43 @@ public sealed class AgentRefusedRestartTests
     }
 
     [Fact]
+    public async Task A_press_over_a_lock_that_has_stood_for_an_hour_is_answered_with_the_plug()
+    {
+        const string Stuck = "That has taken more than an hour, so it has probably got stuck. Unplug the frame "
+            + "and plug it in again: that helps.";
+
+        var press = new Press { Lock = Installing };
+        Assert.False(await press.AskAsync(PowerVerbs.Shutdown));
+        Assert.DoesNotContain("more than an hour", press.Hub.Current.PressRefused, StringComparison.Ordinal);
+
+        // The hour goes by while the answer is on the screen. "Ask again in a few minutes. Do not unplug
+        // it" is the wrong advice from then on, and nobody has to press again to be told so.
+        press.TooLong = true;
+        await press.LookAsync();
+
+        var line = $"Not now — {Installing}. Nothing has been queued and nothing is waiting its turn. {Stuck}";
+        Assert.Equal(line, press.Hub.Current.PressRefused);
+        Assert.Equal(line, press.Recovery.Refusal?.Wire.Why);
+        Assert.Equal(line, press.Recovery.LastRefusal);
+        Assert.Single(press.Filed);
+
+        // Except while a firmware write runs, which the plug would break.
+        press.Writing = "a firmware write is running on the microphone unit";
+        Assert.DoesNotContain("Unplug the frame", press.Recovery.Refusal?.Wire.Why, StringComparison.Ordinal);
+        Assert.Contains("Do not unplug", press.Recovery.Refusal?.Wire.Why, StringComparison.Ordinal);
+        press.Writing = null;
+
+        // A press from then on hears it at once.
+        Assert.False(await press.AskAsync(PowerVerbs.Restart));
+        Assert.Equal(line, press.Hub.Current.PressRefused);
+
+        Assert.DoesNotContain(
+            "more than an hour",
+            FrameRecovery.RefusalLine("a firmware write is running", FrameRefusal.FirmwareWrite, tooLong: true),
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task A_press_that_goes_through_takes_the_answer_to_the_one_before_it_away()
     {
         var press = new Press { Lock = Installing };
@@ -399,7 +443,7 @@ public sealed class AgentRefusedRestartTests
     }
 
     /// <summary>What both screens of this frame show, the console as one line without its box.</summary>
-    private static (string Console, StageMessage Page) Screens(AgentStatus status, int rows = 60)
+    internal static (string Console, StageMessage Page) Screens(AgentStatus status, int rows = 60)
     {
         var console = AnsiText.Strip(StageRenderer.Render(status, DateTimeOffset.UnixEpoch, tick: 0, 120, rows, colour: false));
 
@@ -426,7 +470,7 @@ public sealed class AgentRefusedRestartTests
             window: TimeSpan.FromHours(6));
 
     /// <summary>A systemd that refuses a number of times and then does as it is asked.</summary>
-    private sealed class StubbornSystem(int refusals) : ISystemControl
+    internal sealed class StubbornSystem(int refusals) : ISystemControl
     {
         public List<string> Asked { get; } = [];
 
@@ -462,7 +506,9 @@ public sealed class AgentRefusedRestartTests
                 Log = new RecordingLog(),
                 GoDown = _ => null,
                 StayUp = () => StayedUp++,
+                Held = () => Writing,
                 Locked = _ => Task.FromResult(System.Asked.Count > 0 ? LockAfterRefusal : Lock),
+                TooLong = () => TooLong,
                 Clock = Clock,
                 Standing = refusal => Hub.Publish(status => status with { PressRefused = refusal?.Line }),
                 OnRefused = (refusal, _) =>
@@ -481,6 +527,12 @@ public sealed class AgentRefusedRestartTests
 
         /// <summary>What holds it up once systemd has been asked.</summary>
         public string? LockAfterRefusal { get; init; }
+
+        /// <summary>Whether that has been so for more than an hour.</summary>
+        public bool TooLong { get; set; }
+
+        /// <summary>The firmware write that runs, or null.</summary>
+        public string? Writing { get; set; }
 
         public ManualClock Clock { get; } = new() { Hold = true };
 

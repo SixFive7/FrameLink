@@ -286,7 +286,7 @@ public static class ReconcileVoice
         }
 
         return HasStopped(status) ? StageVoice.Stopped
-            : status.Drifted || status.PageDown ? StageVoice.Repairing
+            : status.Drifted || status.PageDown || status.RestartWaits is not null ? StageVoice.Repairing
             : StageVoice.Ladder;
     }
 

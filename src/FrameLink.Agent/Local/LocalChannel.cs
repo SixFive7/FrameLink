@@ -210,6 +210,9 @@ public sealed record StageMessage
     /// <summary>§2.7 item 2 — why it matters.</summary>
     public string? WhyItMatters { get; init; }
 
+    /// <summary>What this frame waits for before it can restart, as a whole sentence, or null.</summary>
+    public string? RestartWaits { get; init; }
+
     /// <summary>§2.7 item 3 — the exact change being made.</summary>
     public string? Action { get; init; }
 

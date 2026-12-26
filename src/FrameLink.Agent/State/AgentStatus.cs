@@ -206,6 +206,22 @@ public sealed record AgentStatus
     public bool PageDown { get; init; }
 
     /// <summary>
+    /// What this frame waits for before it can restart, for as long as it does (decision 107).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The whole sentence, from <see cref="RebootWait.Line"/>. A field of its own and not a part of
+    /// <see cref="Narration"/>: that one is replaced as a whole by everything else that has something to
+    /// tell, one missed connection included, and the sentence is told once.
+    /// </para>
+    /// <para>
+    /// The product does not run while it stands. A loop of the agent that has ended waits for its restart
+    /// while the pass goes on beside it, and that pass can find every check in order.
+    /// </para>
+    /// </remarks>
+    public string? RestartWaits { get; init; }
+
+    /// <summary>
     /// Why the button that was just pressed did nothing, for as long as that is true (decision 107).
     /// </summary>
     /// <remarks>
@@ -252,5 +268,5 @@ public sealed record AgentStatus
     public OperatorContact? Contact { get; init; }
 
     /// <summary>Whether the product app may run (§2.6).</summary>
-    public bool ProductRuns => Condition.ProductRuns && !Drifted && !PageDown;
+    public bool ProductRuns => Condition.ProductRuns && !Drifted && !PageDown && RestartWaits is null;
 }

@@ -495,24 +495,22 @@ public sealed class AgentHost
         //
         // Decision 107. A write and an installation both pass, so the restart waits for them on either
         // side of the floor, says on the screen what it waits for, and tells the Fleet Manager when it
-        // takes too long. The reason stands where the frame says what it is doing, because waiting is
-        // what it is doing.
-        var shutdownLock = new ShutdownLock(HostProcessRunner.Instance);
+        // takes too long. The sentence has a field of its own, which nothing else writes, and the photos
+        // stay away for as long as it is there.
+        var shutdownLock = new ShutdownLock(HostProcessRunner.Instance, _clock);
         var patience = new RebootPatience(
             _clock,
             _log,
             wait =>
             {
-                hub.Publish(status => status with
-                {
-                    Narration = status.Narration with { ActionGloss = wait.Line },
-                });
+                hub.Publish(status => status with { RestartWaits = wait?.Line });
 
-                if (wait.NeedsSomebody)
+                if (wait is { NeedsSomebody: true })
                 {
                     _ = outbox.EventAsync(wait.ToEvent(identity.DeviceId, _clock.UtcNow), shutdown.Token).AsTask();
                 }
-            });
+            },
+            () => shutdownLock.TooLong);
 
         var rebootFloor = new RebootFloor(
             new SystemRebootBoundary(new SystemdControl(), _log, patience, shutdownLock.ReasonAsync),
@@ -693,6 +691,7 @@ public sealed class AgentHost
             // frame and at any speed, with no more than "Access denied". The person who pressed is told
             // what is going on, on the screen they pressed on and in the Fleet Manager, until it is over.
             Locked = shutdownLock.ReasonAsync,
+            TooLong = () => shutdownLock.TooLong || patience.TooLong,
             Clock = _clock,
             Standing = refusal => hub.Publish(status => status with { PressRefused = refusal?.Line }),
 

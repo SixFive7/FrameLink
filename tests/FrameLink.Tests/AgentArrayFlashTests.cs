@@ -844,7 +844,7 @@ public sealed class AgentArrayFlashTests
         // after the write. Refusing it outright cost the repair an attempt (decision 107).
         using var store = new TemporaryStore();
         var clock = new ManualClock { Hold = true };
-        var said = new List<RebootWait>();
+        var said = new List<RebootWait?>();
         var window = new ArrayFlashWindow(store.Store, clock);
         var inner = new InProcessRebootBoundary(new MutableBootIdentity("boot-1"));
         var boundary = new RebootHold(
@@ -860,7 +860,7 @@ public sealed class AgentArrayFlashTests
             crossing = boundary.CrossAsync(request, TestContext.Current.CancellationToken);
 
             Assert.False(crossing.IsCompleted);
-            Assert.Contains("cannot be undone", Assert.Single(said).Why, StringComparison.Ordinal);
+            Assert.Contains("cannot be undone", Assert.Single(said)?.Why, StringComparison.Ordinal);
             Assert.Empty(inner.Crossings);
         }
 

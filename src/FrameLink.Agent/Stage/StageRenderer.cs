@@ -468,6 +468,13 @@ public static class StageRenderer
 
         AddField(lines, "Why", ReconcileVoice.WhyItMatters(status) ?? ReconcileVoice.Detail(status), inner, colour);
 
+        // Above what it was doing, because waiting is what it is doing now, and because a short console
+        // loses its lines from the bottom.
+        if (status.RestartWaits is { Length: > 0 } waits)
+        {
+            AddField(lines, "Waiting", waits, inner, colour);
+        }
+
         if (status.Narration.Action is { Length: > 0 } action)
         {
             AddField(lines, "Doing", action, inner, colour);

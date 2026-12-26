@@ -413,6 +413,9 @@ function render(stage) {
 
   if (stage.headline) element.appendChild(headline(stage.headline, stage.accent));
   if (stage.detail) element.appendChild(line(stage.detail, 'font-size:18px;color:#9a9a9a;max-width:40em'));
+  // What it waits for before it can restart. On its own line and near the top, because it is what
+  // somebody standing here has to know, also under the screen of a frame that has stopped.
+  if (stage.restartWaits) element.appendChild(line(stage.restartWaits, 'font-size:20px;color:#7fb2e5;max-width:40em;line-height:1.4'));
   if (stage.detected) element.appendChild(line(stage.detected, 'font-size:20px;color:#e8e8e8;max-width:40em;margin-top:10px'));
   if (stage.whyItMatters) element.appendChild(line(stage.whyItMatters, 'font-size:17px;color:#9a9a9a;max-width:40em'));
   if (stage.actionGloss) element.appendChild(line(stage.actionGloss, 'font-size:17px;color:#7fb2e5;max-width:40em'));

@@ -311,6 +311,7 @@ public sealed class BrowserStage
             Detail = ReconcileVoice.Detail(status),
             Detected = ReconcileVoice.Detected(status),
             WhyItMatters = ReconcileVoice.WhyItMatters(status),
+            RestartWaits = status.RestartWaits,
             Action = status.Narration.Action,
             ActionGloss = status.Narration.ActionGloss,
             Resource = status.Reconcile.Resource,
