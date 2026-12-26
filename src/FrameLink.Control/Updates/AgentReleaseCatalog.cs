@@ -1,6 +1,7 @@
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
-using System.Globalization;
 using System.Security.Cryptography;
+using System.Text;
 using FrameLink.Protocol;
 
 namespace FrameLink.Control.Updates;
@@ -23,10 +24,15 @@ public sealed record StarterBuild(string Path, string Version);
 /// </para>
 /// <para>
 /// The binaries are produced by a separate workstream into a directory this class only ever
-/// reads. Two layouts are accepted, and the version is taken from a sidecar file when one
-/// exists. When it does not, the version is derived from the content hash — which is not a
-/// fallback so much as the honest form of the same rule: if the served bytes change, the
-/// served version changes, and every agent converges on the new one at its next hourly check.
+/// reads. Two layouts are accepted, and the version is what the file beside the program says.
+/// </para>
+/// <para>
+/// <b>A version is served only when the program itself carries it.</b> An agent compares the served
+/// name with its own and fetches the served build when the two differ. A name that the served build
+/// does not have is never reached, and an agent from before decision 104, which goes by the name alone,
+/// fetches the build it is already running, restarts into it, and starts over. So a program without its
+/// version file, or with the version file of another build beside it, is not served at all, and a frame
+/// that is told nothing keeps running what it has.
 /// </para>
 /// </remarks>
 public sealed class AgentReleaseCatalog(ControlOptions options, ILogger<AgentReleaseCatalog> logger)
@@ -38,6 +44,9 @@ public sealed class AgentReleaseCatalog(ControlOptions options, ILogger<AgentRel
 
     private const string StarterName = "fl-starter";
 
+    // The name every .NET program carries of itself. The agent has other names in it, and not this one.
+    private const string StarterIdentity = StarterName + ".dll";
+
     private readonly ConcurrentDictionary<string, CacheEntry> _cache = new(StringComparer.Ordinal);
 
     /// <summary>Metadata for the runtime identifier the fleet actually runs, or null.</summary>
@@ -45,8 +54,9 @@ public sealed class AgentReleaseCatalog(ControlOptions options, ILogger<AgentRel
 
     /// <summary>Metadata for one runtime identifier, or null if nothing is published for it.</summary>
     /// <remarks>
-    /// The SHA-256 is recomputed only when the file's length or write time changes, so the
-    /// hourly poll of an entire fleet costs a stat call each rather than a rehash each.
+    /// The program is read again only when it or its version file changes, so the hourly poll of an
+    /// entire fleet costs two stat calls each rather than a rehash each. A refusal is remembered the
+    /// same way: this answers a route that anybody can ask.
     /// </remarks>
     public AgentRelease? TryGet(string runtimeIdentifier)
     {
@@ -61,46 +71,39 @@ public sealed class AgentReleaseCatalog(ControlOptions options, ILogger<AgentRel
             return null;
         }
 
-        var info = new FileInfo(path);
-        if (!info.Exists)
-        {
-            return null;
-        }
-
-        if (_cache.TryGetValue(runtimeIdentifier, out var cached)
-            && cached.Length == info.Length
-            && cached.WriteTimeUtc == info.LastWriteTimeUtc)
+        // Taken before the files are read: one that is replaced meanwhile is then read again.
+        var stamp = Stamp.Of(path);
+        if (_cache.TryGetValue(runtimeIdentifier, out var cached) && cached.Stamp == stamp)
         {
             return cached.Release;
         }
 
-        string hash;
-        try
-        {
-            using var stream = File.OpenRead(path);
-            hash = Convert.ToHexStringLower(SHA256.HashData(stream));
-        }
-        catch (IOException exception)
+        if (!TryRead(path, out var program))
         {
             // A half-written binary from the build workstream is a transient state, not a
             // reason to serve wrong metadata. The next poll picks it up.
-            logger.ReleaseHashFailed(exception, path);
+            return null;
+        }
+
+        if (ReadVersion(path, program) is not { } version)
+        {
+            _cache[runtimeIdentifier] = new CacheEntry(null, stamp);
             return null;
         }
 
         var release = new AgentRelease
         {
-            Version = ReadVersion(path, hash),
+            Version = version,
             RuntimeIdentifier = runtimeIdentifier,
-            Sha256 = hash,
-            SizeBytes = info.Length,
+            Sha256 = Convert.ToHexStringLower(SHA256.HashData(program)),
+            SizeBytes = program.Length,
 
             // Server-relative and versionless (§4.2). The one route an agent too old to speak
             // the protocol must still be able to use to repair itself.
             Url = $"/agent/binary/{runtimeIdentifier}",
         };
 
-        _cache[runtimeIdentifier] = new CacheEntry(release, info.Length, info.LastWriteTimeUtc);
+        _cache[runtimeIdentifier] = new CacheEntry(release, stamp);
         return release;
     }
 
@@ -110,24 +113,23 @@ public sealed class AgentReleaseCatalog(ControlOptions options, ILogger<AgentRel
     /// <remarks>
     /// It lies beside the agent and is found the same way, but it is not part of the feed: no route
     /// serves it and no frame asks for it. The one thing that reads it is the image generator (§3.9).
+    /// A file that is not the starter is no starter, whatever it is called: on a card it would be the
+    /// only program of ours, and a frame that cannot run it stays dark without a word.
     /// </remarks>
     public StarterBuild? TryGetStarter(string runtimeIdentifier)
     {
-        if (Resolve(StarterName, runtimeIdentifier) is not { } path)
+        if (Resolve(StarterName, runtimeIdentifier) is not { } path || !TryRead(path, out var program))
         {
             return null;
         }
 
-        try
+        if (!IsProgramFor(runtimeIdentifier, program) || !Carries(program, StarterIdentity))
         {
-            using var stream = File.OpenRead(path);
-            return new StarterBuild(path, ReadVersion(path, Convert.ToHexStringLower(SHA256.HashData(stream))));
-        }
-        catch (IOException exception)
-        {
-            logger.ReleaseHashFailed(exception, path);
+            logger.ProgramRefused(path, $"it is not a {StarterName} for {runtimeIdentifier}");
             return null;
         }
+
+        return ReadVersion(path, program) is { } version ? new StarterBuild(path, version) : null;
     }
 
     /// <summary>Absolute path of the served binary for a runtime identifier, or null.</summary>
@@ -165,31 +167,94 @@ public sealed class AgentReleaseCatalog(ControlOptions options, ILogger<AgentRel
         && value.Length <= 32
         && value.All(c => c is >= 'a' and <= 'z' or >= '0' and <= '9' or '-');
 
-    private string ReadVersion(string binaryPath, string hash)
+    private bool TryRead(string path, out byte[] program)
     {
-        var sidecar = binaryPath + ".version";
-        if (File.Exists(sidecar))
+        try
         {
-            try
-            {
-                var declared = File.ReadAllText(sidecar).Trim();
-                if (declared.Length is > 0 and <= 128)
-                {
-                    return declared;
-                }
-            }
-            catch (IOException exception)
-            {
-                logger.ReleaseVersionUnreadable(exception, sidecar);
-            }
+            program = File.ReadAllBytes(path);
+            return true;
         }
-
-        // Content-addressed. The served version is then a function of the served bytes by
-        // construction, which is the property §2.8 needs and the only one it needs.
-        return string.Create(
-            CultureInfo.InvariantCulture,
-            $"0.0.0+{hash[..12]}");
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            logger.ProgramUnreadable(exception, path);
+            program = [];
+            return false;
+        }
     }
 
-    private sealed record CacheEntry(AgentRelease Release, long Length, DateTime WriteTimeUtc);
+    /// <summary>The version beside a program, or null when it is not there or not the program's own.</summary>
+    /// <remarks>
+    /// The same two looks inside the program that <c>build/build.sh</c> takes when it makes one. A
+    /// frame's program cannot run on this machine, so it cannot be asked.
+    /// </remarks>
+    private string? ReadVersion(string binaryPath, byte[] program)
+    {
+        var sidecar = binaryPath + ".version";
+        string declared;
+
+        try
+        {
+            declared = File.Exists(sidecar) ? File.ReadAllText(sidecar).Trim() : string.Empty;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            logger.ProgramUnreadable(exception, sidecar);
+            return null;
+        }
+
+        if (declared.Length is 0 or > 128)
+        {
+            logger.ProgramRefused(binaryPath, $"there is no version in {sidecar}");
+            return null;
+        }
+
+        // The build tools can lengthen a version by themselves, with a dot or a plus and a commit.
+        // The program then reports the longer one.
+        var lengthened = declared + (declared.Contains('+', StringComparison.Ordinal) ? '.' : '+');
+        if (!Carries(program, declared) || Carries(program, lengthened))
+        {
+            logger.ProgramRefused(binaryPath, $"the program does not report version {declared}, which {sidecar} says it is");
+            return null;
+        }
+
+        return declared;
+    }
+
+    private static bool Carries(ReadOnlySpan<byte> program, string text) =>
+        program.IndexOf(Encoding.UTF8.GetBytes(text)) >= 0;
+
+    /// <summary>Whether a file is a 64-bit Linux program for this kind of computer.</summary>
+    private static bool IsProgramFor(string runtimeIdentifier, ReadOnlySpan<byte> program)
+    {
+        // The processor number in an ELF header: 183 is 64-bit Arm, 62 is x86-64.
+        ushort machine = runtimeIdentifier switch
+        {
+            "linux-arm64" => 183,
+            "linux-x64" => 62,
+            _ => 0,
+        };
+
+        return machine != 0
+            && program.Length >= 20
+            && program[..6].SequenceEqual("\u007fELF\u0002\u0001"u8)
+            && BinaryPrimitives.ReadUInt16LittleEndian(program[18..]) == machine;
+    }
+
+    /// <summary>What a program and its version file looked like when they were read.</summary>
+    private readonly record struct Stamp(
+        long Length, DateTime WriteTimeUtc, long VersionLength, DateTime VersionWriteTimeUtc)
+    {
+        public static Stamp Of(string path)
+        {
+            var program = new FileInfo(path);
+            var version = new FileInfo(path + ".version");
+            return new Stamp(
+                program.Exists ? program.Length : -1,
+                program.LastWriteTimeUtc,
+                version.Exists ? version.Length : -1,
+                version.LastWriteTimeUtc);
+        }
+    }
+
+    private sealed record CacheEntry(AgentRelease? Release, Stamp Stamp);
 }

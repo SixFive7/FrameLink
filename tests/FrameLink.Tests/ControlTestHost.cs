@@ -325,6 +325,7 @@ public sealed class TempWorkspace : IDisposable
     public string ReleaseDirectory => Path.Combine(Root, "release");
 
     /// <summary>Writes a fake agent binary for a runtime identifier and returns its path.</summary>
+    /// <remarks>It is served only when <paramref name="content"/> has the version in it, as a real one has.</remarks>
     public string WriteAgentBinary(string runtimeIdentifier, string content, string? version = null) =>
         WriteBinary("fl-agent", runtimeIdentifier, content, version);
 
@@ -342,6 +343,10 @@ public sealed class TempWorkspace : IDisposable
         if (version is not null)
         {
             File.WriteAllText(path + ".version", version);
+        }
+        else
+        {
+            File.Delete(path + ".version");
         }
 
         return path;

@@ -290,7 +290,7 @@ public sealed class AgentControlIntegrationTests
         // self-repairing. Driven with the agent's own HttpReleaseSource against the server's own
         // route, because the two disagreed about the URL and each side's tests agreed with itself.
         await using var server = await ControlServer.StartAsync(Password);
-        server.Workspace.WriteAgentBinary("linux-arm64", "the agent binary", version: "0.3.1+a1b2c3d");
+        server.Workspace.WriteAgentBinary("linux-arm64", "the agent binary 0.3.1+a1b2c3d", version: "0.3.1+a1b2c3d");
 
         using var http = new HttpClient();
         var source = new HttpReleaseSource(http, NullLog.Instance);
@@ -307,7 +307,7 @@ public sealed class AgentControlIntegrationTests
         Assert.NotNull(payload);
 
         using var reader = new StreamReader(payload);
-        Assert.Equal("the agent binary", await reader.ReadToEndAsync(Token));
+        Assert.Equal("the agent binary 0.3.1+a1b2c3d", await reader.ReadToEndAsync(Token));
     }
 
     [Fact]

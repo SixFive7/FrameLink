@@ -139,10 +139,15 @@ internal sealed class ImageFixture : IDisposable
     private readonly TempWorkspace _workspace = new();
 
     /// <summary>What the fake agent holds, which must never be found in an image.</summary>
-    public const string AgentContent = "an agent binary that is not really an ELF";
+    public const string AgentContent = "an agent binary 0.1.0+test that is not really an ELF";
 
     /// <summary>What the fake starter holds, which must be found in one.</summary>
-    public const string StarterContent = "a starter that is not really an ELF";
+    /// <remarks>
+    /// The start of a 64-bit Arm program, and the two things a starter carries of itself. It is text,
+    /// so the processor number, 183, is the second byte of a letter.
+    /// </remarks>
+    public const string StarterContent =
+        "\u007fELF\u0002\u0001\u0001\0\0\0\0\0\0\0\0\0\u0002\u00b7\0fl-starter.dll 1.0.0";
 
     /// <summary>Creates the fixture, optionally without an agent to serve or a starter to install.</summary>
     public ImageFixture(bool withAgentBinary = true, bool withStarterBinary = true)
@@ -224,6 +229,10 @@ internal sealed class ImageFixture : IDisposable
             Pin = pin,
         };
     }
+
+    /// <summary>Puts another file where the starter was.</summary>
+    public void ReplaceStarter(string content, string? version) =>
+        _workspace.WriteStarterBinary(AgentReleaseCatalog.PrimaryRuntimeIdentifier, content, version);
 
     /// <summary>Runs one build against a control URL.</summary>
     public Task<ImageBuildOutcome> BuildAsync(string controlUrl)

@@ -33,7 +33,8 @@
 #   5  the repository root does not look like this repository
 #   6  wslc build failed
 #   7  the built image does not run, does not report the version it was tagged with, does not
-#      serve the web console, or carries other frame programs than build/out holds
+#      serve the web console, or carries or serves other frame programs than build/out holds
+#   8  a frame program in build/out has no version file
 
 set -euo pipefail
 
@@ -94,13 +95,16 @@ say "repo=${REPO}"
 say "version=${FL_VERSION}  tag=${FL_TAG}:${VERSION_TAG}"
 say "rid=${FL_RID}"
 
-# What build.sh left for the frames, by its version sidecars: the agent this server hands out, and
-# the starter it puts on a new card. An image without either is still a valid Fleet Manager.
+# What build.sh left for the frames: the agent this server hands out, and the starter it puts on a
+# new card. An image without either is still a valid Fleet Manager. One that is there without its
+# version file is not a build that finished, and the Dockerfile refuses it too, minutes later.
 PAYLOAD=()
-for sidecar in "${REPO}"/build/out/linux-arm64/*.version; do
-    [ -f "${sidecar}" ] || continue
-    PAYLOAD+=("$(basename "${sidecar}" .version)")
-    say "frame program: linux-arm64 $(basename "${sidecar}" .version) $(cat "${sidecar}")"
+for program in fl-agent fl-starter; do
+    [ -f "${REPO}/build/out/linux-arm64/${program}" ] || continue
+    [ -s "${REPO}/build/out/linux-arm64/${program}.version" ] \
+        || die "build/out/linux-arm64/${program} has no version file. Build it again with 'fl.py build'." 8
+    PAYLOAD+=("${program}")
+    say "frame program: linux-arm64 ${program} $(cat "${REPO}/build/out/linux-arm64/${program}.version")"
 done
 if [ ! -f "${REPO}/build/out/linux-arm64/fl-agent" ]; then
     say "agent payload: NONE. This image will serve no agent binary; run 'fl.py build' first if the"
@@ -192,6 +196,16 @@ for program in ${PAYLOAD[@]+"${PAYLOAD[@]}"}; do
     HAVE="$(wslc exec "${CONTAINER}" cat "/app/agent/linux-arm64/${program}.version" 2>/dev/null | tr -d '\r' || true)"
     [ "${HAVE}" = "${WANT}" ] || die "the image carries ${program} '${HAVE:-nothing}', build/out holds '${WANT}'" 7
     say "the image carries ${program} ${HAVE} for the frames"
+
+    # Carrying is not serving: the server serves an agent only under a version that agent reports.
+    if [ "${program}" = "fl-agent" ]; then
+        WANT="$(sha256sum "${REPO}/build/out/linux-arm64/fl-agent" | cut -d' ' -f1)"
+        HAVE="$(curl -fsS --max-time 10 "http://${ADDRESS}/agent/release/linux-arm64" 2>/dev/null | json_first sha256 || true)"
+        if [ "${HAVE}" != "${WANT}" ]; then
+            wslc logs "${CONTAINER}" 2>&1 | tail -40 | sed 's/^/[image]   /' >&2
+            die "the image does not serve the fl-agent it carries" 7
+        fi
+    fi
 done
 
 INSPECT="$(wslc image inspect "${FL_TAG}:${VERSION_TAG}")"

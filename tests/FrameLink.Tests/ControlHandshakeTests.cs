@@ -201,7 +201,7 @@ public sealed class ControlHandshakeTests
     public async Task A_version_mismatch_is_answered_with_the_way_out_never_dropped()
     {
         await using var server = await ControlServer.StartAsync(Password);
-        server.Workspace.WriteAgentBinary("linux-arm64", "the served build", version: "0.4.0+deadbee");
+        server.Workspace.WriteAgentBinary("linux-arm64", "the served build 0.4.0+deadbee", version: "0.4.0+deadbee");
         using var key = DeviceIdentity.CreateKeyPair();
 
         await using (var first = await server.ConnectAgentAsync(key))

@@ -414,6 +414,25 @@ public sealed class ControlImageGenerationTests
         Assert.Empty(fixture.Runner.Runs);
     }
 
+    [Theory]
+    [InlineData("the agent under the starter's name", "\u007fELF\u0002\u0001\u0001\0\0\0\0\0\0\0\0\0\u0002\u00b7\0fl-agent.dll 1.0.0", "1.0.0")]
+    [InlineData("a starter for another computer", "\u007fELF\u0002\u0001\u0001\0\0\0\0\0\0\0\0\0\u0002\0\u003e\0fl-starter.dll 1.0.0", "1.0.0")]
+    [InlineData("a page with the starter's name in it", "<html>fl-starter.dll 1.0.0</html>", "1.0.0")]
+    [InlineData("an empty file", "", "1.0.0")]
+    [InlineData("a starter of another version", ImageFixture.StarterContent, "1.1.0")]
+    [InlineData("a starter without its version", ImageFixture.StarterContent, null)]
+    public async Task A_file_that_is_not_the_starter_never_reaches_a_card(string what, string content, string? version)
+    {
+        using var fixture = new ImageFixture();
+        fixture.ReplaceStarter(content, version);
+
+        var outcome = await fixture.BuildAsync(ControlUrl);
+
+        // It would be the only program of ours on the card, and a frame that cannot run it is dark.
+        Assert.True(outcome.Result is ImageBuildResult.NoStarterBinary, what);
+        Assert.Empty(fixture.Runner.Runs);
+    }
+
     // ── The verdict on each tool, from measured output ───────────────────────────────────────
 
     [Theory]

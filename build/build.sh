@@ -257,8 +257,8 @@ build_program() {
 
     # --- 7. Put it where the Fleet Manager's catalog looks: <rid>/<name>, with the .version
     #    sidecar it reads the version from. Without both, a Fleet Manager pointed at build/out
-    #    serves nothing for this build - or, worse, serves it under a content-derived version that
-    #    no binary reports.
+    #    serves nothing for this build, and a program whose own version is not the one in that
+    #    file it does not serve either (decision 105).
     install -d "${OUT}/${FL_RID}"
     install -m 0755 "${elf}" "${OUT}/${FL_RID}/${name}"
     printf '%s' "${version}" > "${OUT}/${FL_RID}/${name}.version"

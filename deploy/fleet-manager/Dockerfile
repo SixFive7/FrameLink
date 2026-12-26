@@ -106,6 +106,10 @@ RUN dotnet publish src/FrameLink.Control/FrameLink.Control.csproj \
 # the whole image build, turning "you have not built the agent yet" into "the Fleet Manager cannot
 # be packaged".
 #
+# A program that IS here comes with its own version file or the build stops. The file is the name the
+# server gives that build. With no file, or the one of another build, the server serves nothing at all
+# (AgentReleaseCatalog), and an image that does that without a word is not one to put into production.
+#
 # `install -D` is what makes the destination layout right without a mkdir: the catalog reads
 # <rid>/<program> and its .version sidecar, which is exactly what build.sh writes.
 RUN set -eu; \
@@ -115,11 +119,18 @@ RUN set -eu; \
         for program in ${FRAME_PROGRAMS}; do \
             from="build/out/${rid}/${program}"; \
             if [ -f "${from}" ]; then \
-                install -D -m 0755 "${from}" "/out/agent/${rid}/${program}"; \
-                if [ -f "${from}.version" ]; then \
-                    install -D -m 0644 "${from}.version" "/out/agent/${rid}/${program}.version"; \
+                version="$(cat "${from}.version" 2>/dev/null || true)"; \
+                if [ -z "${version}" ]; then \
+                    echo "[image] ERROR: ${from} has no version file. Build it again with 'fl.py build'." >&2; \
+                    exit 1; \
                 fi; \
-                echo "[image] staged ${program} ${rid} $(cat "${from}.version" 2>/dev/null || echo '(no version sidecar)')"; \
+                if ! grep -q -a -F -- "${version}" "${from}"; then \
+                    echo "[image] ERROR: ${from} is not version ${version}, which its version file says it is. Build it again with 'fl.py build'." >&2; \
+                    exit 1; \
+                fi; \
+                install -D -m 0755 "${from}" "/out/agent/${rid}/${program}"; \
+                install -D -m 0644 "${from}.version" "/out/agent/${rid}/${program}.version"; \
+                echo "[image] staged ${program} ${rid} ${version}"; \
             else \
                 echo "[image] no ${program} for ${rid} in this checkout - the image will serve none"; \
             fi; \

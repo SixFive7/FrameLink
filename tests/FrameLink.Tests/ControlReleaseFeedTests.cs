@@ -22,7 +22,7 @@ public sealed class ControlReleaseFeedTests
     public void The_metadata_describes_the_bytes_on_disk()
     {
         using var workspace = new TempWorkspace();
-        var path = workspace.WriteAgentBinary("linux-arm64", "the agent binary");
+        var path = workspace.WriteAgentBinary("linux-arm64", "the agent binary 1.2.3", version: "1.2.3");
         var catalog = NewCatalog(workspace);
 
         var release = catalog.TryGet("linux-arm64");
@@ -36,39 +36,51 @@ public sealed class ControlReleaseFeedTests
         Assert.Equal("/agent/binary/linux-arm64", release.Url);
     }
 
-    [Fact]
-    public void A_declared_version_wins_over_the_content_hash()
+    [Theory]
+    [InlineData("0.3.1+a1b2c3d", "0.3.1+a1b2c3d", true)]
+    [InlineData("1.2.3", "1.2.3", true)]
+    [InlineData("1.2.3", "1.2.3\n", true)] // written by a person with an editor
+    [InlineData("0.3.1+a1b2c3d", null, false)] // no version file
+    [InlineData("0.3.1+a1b2c3d", " \n", false)] // an empty one
+    [InlineData("0.3.1+a1b2c3d", "0.3.1+fffffff", false)] // the one of another build
+    [InlineData("0.3.1+a1b2c3d.dirty", "0.3.1+a1b2c3d", false)] // the program reports more than that
+    [InlineData("1.2.3+a1b2c3d", "1.2.3", false)]
+    public void A_version_is_served_only_when_it_is_the_programs_own(string reported, string? declared, bool served)
     {
+        // An agent fetches the served build when the served name is not its own. With a name that the
+        // served build does not have it never gets there. An agent from before decision 104 goes by the
+        // name alone, and 50 starts of it were 50 restarts.
         using var workspace = new TempWorkspace();
-        workspace.WriteAgentBinary("linux-arm64", "the agent binary", version: "0.3.1+a1b2c3d");
+        workspace.WriteAgentBinary("linux-arm64", $"code \u001c{reported}\u0010 more code", declared);
 
-        Assert.Equal("0.3.1+a1b2c3d", NewCatalog(workspace).TryGet("linux-arm64")!.Version);
+        Assert.Equal(served ? reported : null, NewCatalog(workspace).TryGet("linux-arm64")?.Version);
     }
 
     [Fact]
-    public void Without_a_declared_version_the_served_version_follows_the_served_bytes()
+    public void A_version_file_that_is_put_right_is_noticed_although_the_program_did_not_change()
     {
+        // The build writes the program first and its version after it, so the first look can come
+        // between the two.
         using var workspace = new TempWorkspace();
-        workspace.WriteAgentBinary("linux-arm64", "build one");
+        var path = workspace.WriteAgentBinary("linux-arm64", "the agent binary 1.2.3");
         var catalog = NewCatalog(workspace);
-        var first = catalog.TryGet("linux-arm64")!.Version;
+        Assert.Null(catalog.TryGet("linux-arm64"));
 
-        // Deliberately a different length as well as different content, so the cache's
-        // (length, write time) validation is guaranteed to notice on any filesystem.
-        workspace.WriteAgentBinary("linux-arm64", "build two, longer than the first");
-        var second = catalog.TryGet("linux-arm64")!.Version;
+        File.WriteAllText(path + ".version", "1.2.3");
+        Assert.Equal("1.2.3", catalog.TryGet("linux-arm64")?.Version);
 
-        // §2.8: the agent matches the served version rather than taking the greater of the
-        // two. Deriving it from content means new bytes always are a new version, which is
-        // the only property that rule needs.
-        Assert.NotEqual(first, second);
+        // And the other way round: a build that is replaced takes its version with it.
+        File.WriteAllText(path, "the next agent binary 1.2.4");
+        Assert.Null(catalog.TryGet("linux-arm64"));
+        File.WriteAllText(path + ".version", "1.2.4 ");
+        Assert.Equal("1.2.4", catalog.TryGet("linux-arm64")?.Version);
     }
 
     [Fact]
     public void Nothing_is_served_for_a_runtime_identifier_with_no_build()
     {
         using var workspace = new TempWorkspace();
-        workspace.WriteAgentBinary("linux-arm64", "the agent binary");
+        workspace.WriteAgentBinary("linux-arm64", "the agent binary 1.2.3", version: "1.2.3");
 
         Assert.Null(NewCatalog(workspace).TryGet("linux-x64"));
     }
@@ -94,7 +106,8 @@ public sealed class ControlReleaseFeedTests
     public void A_flat_layout_is_served_as_readily_as_a_nested_one()
     {
         using var workspace = new TempWorkspace();
-        File.WriteAllText(Path.Combine(workspace.ReleaseDirectory, "fl-agent-linux-x64"), "flat build");
+        File.WriteAllText(Path.Combine(workspace.ReleaseDirectory, "fl-agent-linux-x64"), "flat build 1.2.3");
+        File.WriteAllText(Path.Combine(workspace.ReleaseDirectory, "fl-agent-linux-x64.version"), "1.2.3");
 
         Assert.NotNull(NewCatalog(workspace).TryGet("linux-x64"));
     }
@@ -103,7 +116,7 @@ public sealed class ControlReleaseFeedTests
     public async Task The_feed_answers_without_any_authentication()
     {
         await using var server = await ControlServer.StartAsync("a-long-operator-passphrase-for-the-fleet");
-        server.Workspace.WriteAgentBinary("linux-arm64", "the agent binary", version: "0.3.1+a1b2c3d");
+        server.Workspace.WriteAgentBinary("linux-arm64", "the agent binary 0.3.1+a1b2c3d", version: "0.3.1+a1b2c3d");
 
         var metadata = await server.Client.GetAsync("/agent/release/linux-arm64", Token);
         var release = await metadata.ReadAsync(ProtocolJson.Default.AgentRelease);
@@ -115,7 +128,7 @@ public sealed class ControlReleaseFeedTests
         Assert.Equal(HttpStatusCode.OK, metadata.StatusCode);
         Assert.Equal("0.3.1+a1b2c3d", release.Version);
         Assert.Equal(HttpStatusCode.OK, binary.StatusCode);
-        Assert.Equal("the agent binary", System.Text.Encoding.UTF8.GetString(bytes));
+        Assert.Equal("the agent binary 0.3.1+a1b2c3d", System.Text.Encoding.UTF8.GetString(bytes));
         Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(bytes)), release.Sha256);
     }
 
@@ -135,7 +148,7 @@ public sealed class ControlReleaseFeedTests
     public async Task An_unconfigured_server_still_serves_the_update_feed()
     {
         await using var server = await ControlServer.StartAsync(operatorPassword: null);
-        server.Workspace.WriteAgentBinary("linux-arm64", "the agent binary");
+        server.Workspace.WriteAgentBinary("linux-arm64", "the agent binary 1.2.3", version: "1.2.3");
 
         var response = await server.Client.GetAsync("/agent/release/linux-arm64", Token);
 

@@ -190,14 +190,14 @@ internal static partial class ControlLog
     [LoggerMessage(
         EventId = 1600,
         Level = LogLevel.Warning,
-        Message = "Could not hash the agent binary at {Path}.")]
-    public static partial void ReleaseHashFailed(this ILogger logger, Exception exception, string path);
+        Message = "Could not read {Path}, which belongs to the programs for the frames.")]
+    public static partial void ProgramUnreadable(this ILogger logger, Exception exception, string path);
 
     [LoggerMessage(
         EventId = 1601,
         Level = LogLevel.Warning,
-        Message = "Could not read the version sidecar at {Path}.")]
-    public static partial void ReleaseVersionUnreadable(this ILogger logger, Exception exception, string path);
+        Message = "{Path} is not used, because {Reason}. The frames get nothing until that is put right.")]
+    public static partial void ProgramRefused(this ILogger logger, string path, string reason);
 
     [LoggerMessage(
         EventId = 1700,
