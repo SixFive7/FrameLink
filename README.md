@@ -124,7 +124,7 @@ The build is split into one hardware guide and fourteen software guides, each st
 12. [systemd services & reliability](docs/12-systemd-and-reliability.md): services, watchdog, SD protection
 13. [Multi-device deployment](docs/13-multi-device-deploy.md): golden image, per-device identity, household rollout
 14. [Fleet Manager deployment](docs/14-fleet-manager-deployment.md). The server: container image, Portainer stack behind Traefik, bundled call server, alerting, backup and rollback; **deferred until a release is cut**, and nothing in it is a pending action
-15. [The Fleet Manager on your workstation](docs/15-local-fleet-manager.md). The development stack: the same image and the same bundled call server under Docker Desktop on Windows, plain HTTP, the two Windows problems that decide the design, and an idempotent cutover from `dotnet run`
+15. [The Fleet Manager on your workstation](docs/15-local-fleet-manager.md). The one in daily use: the same image and the same bundled call server as a WSL container on Windows, plain HTTP, a rehearsal on a copy of the data, backup and rollback
 
 ## To Do
 
