@@ -32,9 +32,6 @@ namespace FrameLink.Tests;
 /// </remarks>
 public sealed partial class AgentPermissionScreenTests
 {
-    /// <summary>How long a bounded wait is given before it fails.</summary>
-    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(20);
-
     /// <summary>The line at the foot of the box, which is there however short the console is.</summary>
     private const string Answers = "Waiting hold this screen 5 seconds for Yes, 10 seconds for Shut down";
 
@@ -658,7 +655,7 @@ public sealed partial class AgentPermissionScreenTests
             : new ValueTask<bool>(new TaskCompletionSource<bool>().Task));
 
         var flash = fixture.Flash();
-        var action = await fixture.Written(flash).ActAsync(Token).AsTask().WaitAsync(Patience, Token);
+        var action = await fixture.Written(flash).ActAsync(Token).AsTask().WaitAsync(Patience.Limit, Token);
 
         Assert.StartsWith("Wrote ", action.Change, StringComparison.Ordinal);
         Assert.Equal(fixture.Authorisation, fixture.Consumed);
@@ -691,7 +688,7 @@ public sealed partial class AgentPermissionScreenTests
         using var fixture = await AskedAsync();
         fixture.Reports = new Telemetry(_ => new ValueTask<bool>(new TaskCompletionSource<bool>().Task));
 
-        var outcome = await fixture.Flash().TickAsync(Token).WaitAsync(Patience, Token);
+        var outcome = await fixture.Flash().TickAsync(Token).WaitAsync(Patience.Limit, Token);
 
         Assert.Equal(ArrayFlashRefusal.AwaitingLocalApproval, outcome.Refusal);
         Assert.Equal(ArrayFlashPhase.Asking, fixture.Screen?.Phase);
@@ -709,13 +706,17 @@ public sealed partial class AgentPermissionScreenTests
         harness.Clock.Hold = true;
 
         var running = harness.Loop.RunAsync(stop.Token);
-        await UntilAsync(() => harness.Loop.Passes == 1 && harness.Clock.HeldCount == 1);
+        Assert.True(
+            await Patience.UntilAsync(() => harness.Loop.Passes == 1 && harness.Clock.HeldCount == 1),
+            "the first pass never reached its wait");
 
         harness.Loop.Nudge();
 
         // Up to the wait after the second pass, because a loop that is stopped in the middle of a pass
         // ends with a cancellation and one that is stopped in its wait simply returns.
-        await UntilAsync(() => harness.Loop.Passes == 2 && harness.Clock.HeldCount == 2);
+        Assert.True(
+            await Patience.UntilAsync(() => harness.Loop.Passes == 2 && harness.Clock.HeldCount == 2),
+            "the answer never started a second pass");
 
         await stop.CancelAsync();
         await running;
@@ -728,7 +729,7 @@ public sealed partial class AgentPermissionScreenTests
         var clock = new ManualClock { Hold = true };
 
         signal.Raise();
-        await signal.WaitAsync(clock, TimeSpan.FromMinutes(5), Token).WaitAsync(Patience, Token);
+        await signal.WaitAsync(clock, TimeSpan.FromMinutes(5), Token).WaitAsync(Patience.Limit, Token);
         Assert.Empty(clock.Delays);
 
         var next = signal.WaitAsync(clock, TimeSpan.FromMinutes(5), Token);
@@ -736,7 +737,7 @@ public sealed partial class AgentPermissionScreenTests
         Assert.Equal([TimeSpan.FromMinutes(5)], clock.Delays);
 
         Assert.True(clock.ReleaseOne());
-        await next.WaitAsync(Patience, Token);
+        await next.WaitAsync(Patience.Limit, Token);
     }
 
     [Fact]
@@ -778,17 +779,6 @@ public sealed partial class AgentPermissionScreenTests
         }
 
         return Blanks().Replace(plain.ToString(), " ");
-    }
-
-    private static async Task UntilAsync(Func<bool> reached)
-    {
-        var deadline = DateTimeOffset.UtcNow + Patience;
-
-        while (!reached())
-        {
-            Assert.True(DateTimeOffset.UtcNow < deadline, "the frame did not get there in time");
-            await Task.Delay(10, Token);
-        }
     }
 
     [GeneratedRegex(@"\s+")]

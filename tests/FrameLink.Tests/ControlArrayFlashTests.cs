@@ -508,35 +508,19 @@ public sealed class ControlArrayFlashTests
         TestAgent agent,
         int count)
     {
-        var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(20);
         var steps = new List<string?>();
-        var armed = false;
-        var armedAtTheFirst = false;
+        var beforeTheFirst = new List<WireEnvelope>();
 
-        while (steps.Count < count && DateTimeOffset.UtcNow < deadline)
+        while (steps.Count < count
+            && await agent.ReceiveKindAsync(ControlWire.KindRetry, steps.Count == 0 ? beforeTheFirst : null) is { } retry)
         {
-            if (await agent.ReceiveAsync(TimeSpan.FromMilliseconds(200)) is not { } envelope)
-            {
-                continue;
-            }
-
-            switch (envelope.Kind)
-            {
-                case ControlWire.KindPing:
-                    await agent.PongAsync(envelope.PayloadAs(ProtocolJson.Default.AgentPing)?.Sequence ?? 0);
-                    break;
-
-                case ControlWire.KindSettings:
-                    armed = envelope.PayloadAs(ProtocolJson.Default.SettingsPush)?.Values
-                        .ContainsKey(ArrayFirmwareFlash.AuthorisationKey) == true;
-                    break;
-
-                case ControlWire.KindRetry:
-                    armedAtTheFirst |= steps.Count == 0 && armed;
-                    steps.Add(envelope.PayloadAs(ProtocolJson.Default.RetryRequest)?.Resource);
-                    break;
-            }
+            steps.Add(retry.PayloadAs(ProtocolJson.Default.RetryRequest)?.Resource);
         }
+
+        // The settings the frame held at that moment are the last it had been sent.
+        var held = beforeTheFirst.LastOrDefault(envelope => envelope.Kind == ControlWire.KindSettings);
+        var armedAtTheFirst = held?.PayloadAs(ProtocolJson.Default.SettingsPush)?.Values
+            .ContainsKey(ArrayFirmwareFlash.AuthorisationKey) == true;
 
         return (steps, armedAtTheFirst);
     }
