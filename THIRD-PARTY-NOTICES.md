@@ -118,7 +118,7 @@ Three things follow, and all three matter more than the table:
 - **The redistributor is each self-hoster, not this project.** FrameLink is self-hosted by design (§1.2 principle 1), so the program that produces a modified image runs on the operator's own server. If you hand a generated image to somebody else, you are the one distributing Raspberry Pi OS to them, on Raspberry Pi Ltd's terms and Debian's — not on FrameLink's.
 - **The pin is the point.** The release, the URL and both digests are recorded in the source that uses them, so a generated image can always be traced back to an exact upstream artifact. An image built from "whatever the mirror served that day" could not be.
 
-The `fl-starter` binary written into a generated image is FrameLink's own work and carries the [FrameLink License](LICENSE). It links only `libc` and `libm` from the base image.
+The `fl-starter` binary written into a generated image is FrameLink's own work and carries the [FrameLink License](LICENSE). It links only the base image's C library: `libc`, `libm` and its loader, `ld-linux-aarch64`.
 
 ## Corrections
 
