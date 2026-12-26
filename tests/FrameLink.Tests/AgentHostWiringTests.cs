@@ -68,6 +68,9 @@ public sealed partial class AgentHostWiringTests
     [InlineData(
         "Standing = refusal => hub.Publish(status => status with { PressRefused = refusal?.Line }),",
         "the person at the frame is not told why the button did nothing")]
+    [InlineData(
+        "Drifted = ReconcileLoop.HasOpenRepairs(left, new ReconcileOptions().AttemptBudget),",
+        "a frame that restarts halfway a repair says that everything is working")]
     [InlineData("why, _log, shutdown.Token)", "an agent whose restart has to wait cannot be stopped")]
     public void The_host_makes_this_connection(string line, string without) =>
         Assert.True(

@@ -415,6 +415,33 @@ public sealed class ReconcileLoop
     }
 
     /// <summary>
+    /// Whether the journal says that something on this frame was still being put right when the last
+    /// process ended (decision 107).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// For the screen, from the start of the agent until its first pass has looked. Every repair ends
+    /// in a restart, so that is the moment at which most of them are half done, and the frame used to
+    /// say "Everything is working" above a check on its first of three attempts.
+    /// </para>
+    /// <para>
+    /// A loop of the agent that ended once and was started again has nothing left to put right, so such
+    /// a row counts only when it has given up.
+    /// </para>
+    /// </remarks>
+    public static bool HasOpenRepairs(ReconcileJournalState state, int attemptBudget)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+
+        return state.FirstInSyncUtc is null
+            || state.Pending is not null
+            || state.Ledger.Any(entry =>
+                entry.Resource.StartsWith(AgentLoopFailures.LedgerPrefix, StringComparison.Ordinal)
+                    ? HasGivenUp(entry, attemptBudget)
+                    : entry.Attempts > 0 || entry.Escalations > 0);
+    }
+
+    /// <summary>
     /// A stored attempt count as the <i>current</i> budget can express it (decision 74).
     /// </summary>
     /// <param name="attempts">What the ledger holds.</param>
@@ -1134,6 +1161,7 @@ public sealed class ReconcileLoop
         CancellationToken cancellationToken)
     {
         var attempt = NextAttempt(entry);
+        var drifted = _services.Hub.Current.Drifted;
 
         _services.Log.Info($"{resource.Name}: drifted — {observation.Delta}. Attempt {attempt} of {_services.Options.AttemptBudget}.");
 
@@ -1192,6 +1220,10 @@ public sealed class ReconcileLoop
             // Nothing was changed, so there is nothing for a reboot to prove and no attempt to count.
             // The row says what a look says now, which for a wait is that nothing is wrong.
             _services.Log.Info($"{resource.Name}: nothing was changed. {action.Change}");
+
+            // It may be a call that has just begun, and that must not stand behind a repair screen until
+            // the rest of the walk is done.
+            _services.Hub.Publish(status => status with { Drifted = drifted });
 
             var recheck = Recheck();
             var now = await ObserveAsync(resource, "observe", cancellationToken).ConfigureAwait(false);
@@ -2141,6 +2173,10 @@ public sealed class ReconcileLoop
         CountdownState? countdown) =>
         _services.Hub.Publish(status => status with
         {
+            // What is told here is a drift that was found, and any drift stops the product (§2.6). The
+            // end of the pass, which used to be the first to say so, is a whole installation, a
+            // countdown and a restart away (decision 107).
+            Drifted = true,
             Narration = new Narration
             {
                 Detected = resource.Detected,

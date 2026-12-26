@@ -139,7 +139,8 @@ public sealed class AgentHost
         // be two caches of it.
         var journal = new ReconcileJournal(store, _log);
         var memory = new AgentMemory(store, _log, _clock);
-        var resumed = memory.ResumeCondition(journal.Read().FirstInSyncUtc is not null);
+        var left = journal.Read();
+        var resumed = memory.ResumeCondition(left.FirstInSyncUtc is not null);
 
         Volatile.Write(ref _settings, memory.Settings);
         Volatile.Write(ref _desiredDeviceName, memory.DeviceName);
@@ -153,6 +154,11 @@ public sealed class AgentHost
             // every power cut showing a repair screen it will immediately replace.
             Condition = resumed ?? DeviceStateLadder.Starting,
             LastAuthoritative = resumed,
+
+            // The Fleet Manager clears a frame within seconds of a start, long before the first pass has
+            // looked at it, and "Everything is working" is not for a frame that restarted in the middle
+            // of a repair (decision 107). The end of the first pass decides from what it found.
+            Drifted = ReconcileLoop.HasOpenRepairs(left, new ReconcileOptions().AttemptBudget),
             DeviceId = identity.DeviceId,
             HardwareSerial = serial,
 
