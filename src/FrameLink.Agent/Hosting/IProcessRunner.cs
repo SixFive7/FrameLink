@@ -30,10 +30,10 @@ public readonly record struct ProcessResult(int ExitCode, string StandardOutput,
     /// is true by construction instead of by a second code path.
     /// </para>
     /// <para>
-    /// <b>The loops beside the pass need the opposite, and they get it explicitly.</b> They have no
-    /// attempt ledger of their own, so a timeout they simply retried would repeat for ever with
-    /// nothing escalating; <see cref="ProcessTimeoutException.ThrowIfTimedOut(ProcessResult)"/> is how those call
-    /// sites convert this flag into the failure their supervisor already knows how to record.
+    /// <b>A look by one of the loops beside the pass must not take silence for an answer.</b> An
+    /// empty list of processes and a list that never came are different things, and
+    /// <see cref="ProcessTimeoutException.ThrowIfTimedOut(ProcessResult)"/> is how those call sites end
+    /// their tick on the second one. The loop itself goes on and asks again (decision 107).
     /// </para>
     /// </remarks>
     public bool TimedOut { get; init; }

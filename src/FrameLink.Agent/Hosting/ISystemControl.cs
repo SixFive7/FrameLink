@@ -10,11 +10,9 @@ public readonly record struct SystemControlResult(bool Succeeded, string Output)
     /// answering.
     /// </summary>
     /// <remarks>
-    /// <b>It travels because §2.7's browser stage reads this type and not
-    /// <see cref="ProcessResult"/>.</b> Two of the four commands that stage runs to take a broken
-    /// desktop down and put the console in front of it come through here, and a loop that could not
-    /// tell "systemd said no" from "systemd never answered" would retry a wedged service manager on
-    /// a five-second tick for the life of the frame with nothing counting the failures.
+    /// It travels with the answer because this type is what a caller of <c>systemctl</c> gets instead
+    /// of a <see cref="ProcessResult"/>, and "systemd said no" and "systemd never answered" are
+    /// different facts.
     /// </remarks>
     public bool TimedOut { get; init; }
 }

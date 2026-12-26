@@ -320,6 +320,30 @@ public sealed class ScreenHandover : IDisposable
         return Held;
     }
 
+    /// <summary>One <see cref="ReconcileAsync"/>, skipped when it could not be carried out.</summary>
+    /// <remarks>
+    /// §1.2.2 again: a frame provisions and self-heals with the server unreachable, and a panel
+    /// showing the wrong terminal is a strictly smaller problem than that. A <c>pgrep</c> that did
+    /// not answer in time is in here too (decision 107): it says nothing about who should have the
+    /// panel, so the panel stays as it is and the next tick asks again. It used to end the loop, and
+    /// the host with it when it happened while the agent was starting, which cost a frame its restart
+    /// for one slow answer while <c>apt</c> was busy. A panel that stays wrong is reported by
+    /// <c>stage.screen-owner</c>, which has a ledger.
+    /// </remarks>
+    public async Task TickAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await ReconcileAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException
+            and not OutOfMemoryException
+            and not StackOverflowException)
+        {
+            _log.Warn($"A screen handover tick failed and was skipped: {exception.Message}");
+        }
+    }
+
     /// <summary>Keeps the panel matching §2.7's phase until cancelled.</summary>
     public async Task RunAsync(CancellationToken cancellationToken)
     {
@@ -351,29 +375,7 @@ public sealed class ScreenHandover : IDisposable
 
             try
             {
-                await ReconcileAsync(cancellationToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                return;
-            }
-            catch (Exception exception) when (exception is not OutOfMemoryException
-                and not StackOverflowException
-                and not ProcessTimeoutException)
-            {
-                // §1.2.2 again: a frame provisions and self-heals with the server unreachable, and
-                // a panel showing the wrong terminal is a strictly smaller problem than that. This
-                // loop is awaited beside the reconciler, so a throw here takes the agent down —
-                // which is why a command that never answered is excluded from this filter and
-                // nothing else is. Skipping a tick is the right answer for a pgrep that ran and said
-                // nothing; there is no next tick worth having when pgrep itself has stopped
-                // answering, and the ledger the host writes on the way out is the only thing that
-                // makes the failure visible to anybody.
-                _log.Warn($"A screen handover tick failed and was skipped: {exception.Message}");
-            }
-
-            try
-            {
+                await TickAsync(cancellationToken).ConfigureAwait(false);
                 await _clock.DelayAsync(PollInterval, cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
@@ -440,9 +442,8 @@ public sealed class ScreenHandover : IDisposable
     private async Task<bool> CompositorIsRunningAsync(CancellationToken cancellationToken)
     {
         // "Any failure to run pgrep at all answers no compositor" is right for a pgrep that ran
-        // and said nothing, and wrong for one that never came back: erring towards the console is
-        // only safe if this loop is still alive to keep switching, and a pgrep with no deadline took
-        // the whole loop with it. So a timeout is not an answer here, it is a failure that leaves.
+        // and said nothing, and wrong for one that never came back: that one would cover photos
+        // that are on the panel. So a timeout is no answer here, and whoever asked asks again.
         var result = ProcessTimeoutException.ThrowIfTimedOut(await _processes
             .RunAsync("pgrep", ["-x", CompositorProcess], ProcessDeadline.Local, cancellationToken)
             .ConfigureAwait(false));

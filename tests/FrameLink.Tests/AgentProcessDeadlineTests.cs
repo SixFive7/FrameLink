@@ -2,11 +2,13 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using FrameLink.Agent.Hosting;
+using FrameLink.Agent.Reconcile;
 using FrameLink.Agent.Resources;
 using FrameLink.Agent.Local;
 using FrameLink.Agent.Stage;
 using FrameLink.Agent.State;
 using FrameLink.Agent.Supervise;
+using FrameLink.Agent.Telemetry;
 
 namespace FrameLink.Tests;
 
@@ -298,7 +300,7 @@ public sealed class AgentProcessDeadlineTests
     }
 
     [Fact]
-    public void A_timeout_leaves_a_loop_and_an_ordinary_failure_does_not()
+    public void A_timeout_ends_a_look_and_an_ordinary_failure_does_not()
     {
         var answered = new ProcessResult(1, string.Empty, "chromium-kiosk.service is inactive");
         Assert.Equal(answered, ProcessTimeoutException.ThrowIfTimedOut(answered));
@@ -313,9 +315,8 @@ public sealed class AgentProcessDeadlineTests
 
         var thrown = Assert.Throws<ProcessTimeoutException>(() => ProcessTimeoutException.ThrowIfTimedOut(timedOut));
 
-        // This message is the observed half of the delta the frame's own screen renders when the
-        // loop's supervisor records agent.loop.<name>, so it has to read as a sentence about a
-        // command and not as a type name.
+        // This message is what the journal says about the tick that was skipped, so it has to read
+        // as a sentence about a command and not as a type name.
         Assert.Contains("systemctl --user is-active chromium-kiosk.service", thrown.Message, StringComparison.Ordinal);
         Assert.Contains("2 minutes", thrown.Message, StringComparison.Ordinal);
         Assert.DoesNotContain('\n', thrown.Message);
@@ -394,7 +395,7 @@ public sealed class AgentProcessDeadlineTests
                 TestContext.Current.CancellationToken);
 
             // It comes back as an ordinary timeout, so the pass reads it as the drift it is and the
-            // loops beside the pass convert it exactly as they convert every other one.
+            // loops beside the pass skip their tick on it as they do on every other one.
             Assert.True(second.TimedOut);
             Assert.False(second.Succeeded);
             Assert.Contains(XvfHost.Binary, second.Combined, StringComparison.Ordinal);
@@ -532,17 +533,22 @@ public sealed class AgentProcessDeadlineTests
             Task.FromResult(new ProcessResult(0, string.Empty, string.Empty));
     }
 
-    [Fact]
-    public async Task A_command_that_never_answered_leaves_the_screen_handover_loop()
+    [Theory]
+    [InlineData("screen-handover")]
+    [InlineData("browser-stage")]
+    [InlineData("supervision")]
+    [InlineData("package-inventory")]
+    [InlineData("array-firmware-report")]
+    public async Task A_look_that_got_no_answer_does_not_end_the_loop_that_looked(string loop)
     {
+        using var files = new TemporaryFiles();
         using var caller = new CancellationTokenSource();
         var clock = new ManualClock();
+        var log = new RecordingLog();
 
-        // <b>The loop is given a way out, so a regression fails rather than spins.</b> This clock
-        // does not really wait, so a filter that swallowed the timeout would leave RunAsync turning
-        // over as fast as the machine allows and the test would hang instead of failing. Stopping it
-        // after a few ticks means a swallowed timeout comes back as "RunAsync returned" -- which is
-        // the assertion below, failing in milliseconds and saying what it means.
+        // Every program these five loops run is stopped for not answering, on every tick. An emulated
+        // frame lost its restart to one such answer (decision 107): pgrep took more than thirty
+        // seconds while apt was installing a compositor, the loop ended, and the frame stopped for good.
         clock.OnDelay = _ =>
         {
             if (clock.Delays.Count >= 3)
@@ -551,52 +557,227 @@ public sealed class AgentProcessDeadlineTests
             }
         };
 
-        var handover = new ScreenHandover(
-            new RecordingVirtualTerminals(TtyTerminal.ProductTerminal),
-            new TimingOutRunner(),
-            clock,
-            new RecordingLog());
+        // Coming back from this call at all is the assertion: a loop that ends on the first silence
+        // throws here instead.
+        await SideLoop(loop, files, clock, log)(caller.Token);
 
-        // <b>Both halves of the mechanism in one assertion.</b> The call site has to convert the
-        // flag into something that leaves, and the loop's broad catch has to let it past — either
-        // one alone and this loop goes on forking a pgrep every two seconds against a system that
-        // has stopped answering, for the life of the frame, with nothing counting it.
-        var thrown = await Assert.ThrowsAsync<ProcessTimeoutException>(() => handover.RunAsync(caller.Token));
+        Assert.Equal(3, clock.Delays.Count);
+        Assert.Equal(3, log.Lines.Count(line =>
+            line.Contains("was skipped", StringComparison.Ordinal)
+            && line.Contains("did not answer within", StringComparison.Ordinal)));
+    }
 
-        Assert.Contains("pgrep", thrown.Message, StringComparison.Ordinal);
-        Assert.Contains("did not answer within", thrown.Message, StringComparison.Ordinal);
+    /// <summary>One of the five loops, on a frame where no program answers.</summary>
+    private static Func<CancellationToken, Task> SideLoop(
+        string name,
+        TemporaryFiles files,
+        ManualClock clock,
+        RecordingLog log)
+    {
+        var silent = new TimingOutRunner();
+
+        switch (name)
+        {
+            case "screen-handover":
+                return new ScreenHandover(
+                    new RecordingVirtualTerminals(TtyTerminal.ProductTerminal),
+                    silent,
+                    clock,
+                    log).RunAsync;
+
+            case "browser-stage":
+                return new BrowserStage(new BrowserStageServices
+                {
+                    Channel = new LocalChannel(),
+                    Session = new FakeUserSession { Default = SilentSystemctl() },
+                    SystemControl = new RecordingSystemControl(),
+                    Hub = new AgentStatusHub(AgentStatusFactory.Green()),
+                    Telemetry = new RecordingTelemetry(),
+                    Clock = clock,
+                    Log = log,
+                }).RunAsync;
+
+            case "supervision":
+                return new Supervisor(new SupervisionServices
+                {
+                    Channel = new LocalChannel(),
+                    Session = new FakeUserSession(),
+                    Memory = new ProcMemoryProbe(new MemorySystemFiles(), silent),
+                    Interlock = new SupervisionInterlock(),
+                    Hub = new AgentStatusHub(AgentStatusFactory.Green()),
+                    Telemetry = new RecordingTelemetry(),
+                    Clock = clock,
+                    Log = log,
+                    TimeZone = TimeZoneInfo.Utc,
+
+                    // A look at the memory on every tick, so that every tick is one that gets no answer.
+                    Settings = new SupervisionSettings(FleetValues.From(new Dictionary<string, string>(StringComparer.Ordinal)
+                    {
+                        [SupervisionSettings.MemoryCheckIntervalKey] = "1s",
+                    })),
+                }).RunAsync;
+
+            case "package-inventory":
+                return new PackageInventoryReporter(
+                    new AptPackages(silent),
+                    new RecordingPackageTelemetry(),
+                    files.Store,
+                    clock,
+                    log)
+                {
+                    DeviceId = "TEST-DEVICE",
+                }.RunAsync;
+
+            default:
+                var tool = XvfHost.ToolDirectory(XvfHost.AgentDirectory);
+                foreach (var part in (string[])[XvfHost.Binary, "libdevice_usb.so", "libcommand.so", "libutils.so"])
+                {
+                    files.Seed(tool + "/" + part, "elf");
+                }
+
+                files.Files.SetMode(
+                    tool + "/" + XvfHost.Binary,
+                    UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                files.Seed(XvfArrayUsb.DevicesPath + "/1-1/idVendor", XvfArrayUsb.VendorId);
+                files.Seed(XvfArrayUsb.DevicesPath + "/1-1/idProduct", XvfArrayUsb.ProductId);
+                files.Seed(XvfArrayUsb.DevicesPath + "/1-1/bcdDevice", "0206");
+                files.Seed(XvfArrayUsb.DevicesPath + "/1-1/serial", "101991441260500030");
+
+                return new ArrayFirmwareReporter(
+                    new XvfHost(files.Files, silent, new FakeUserSession()),
+                    files.Files,
+                    new RecordingTelemetry(),
+                    files.Store,
+                    clock,
+                    log)
+                {
+                    DeviceId = "TEST-DEVICE",
+                }.RunAsync;
+        }
     }
 
     [Fact]
-    public async Task A_command_that_never_answered_leaves_the_browser_stage()
+    public async Task Photos_on_the_panel_stay_there_when_nobody_can_say_who_should_have_it()
     {
-        var session = new FakeUserSession
-        {
-            Default = ProcessResult.DeadlineExceeded(
-                "runuser",
-                ["-u", "framelink", "--", "env", "systemctl", "--user", "is-active", "chromium-kiosk.service"],
-                ProcessDeadline.Service,
-                standardOutput: string.Empty,
-                standardError: string.Empty,
-                treeKilled: true),
-        };
+        var terminals = new RecordingVirtualTerminals(TtyTerminal.ProductTerminal);
+        var processes = new ScriptedProcessRunner { CompositorRunning = true };
+        var clock = new ManualClock();
+        var handover = new ScreenHandover(terminals, processes, clock, new RecordingLog());
 
-        var stage = new BrowserStage(new BrowserStageServices
+        // The same call the host makes once before its loops are there. It used to throw out of the
+        // host, which is a restart of the agent for a slow program.
+        await handover.TickAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(ScreenOwner.Product, handover.Held);
+
+        processes.Answers["pgrep -x labwc"] = await new TimingOutRunner()
+            .RunAsync("pgrep", ["-x", "labwc"], TestContext.Current.CancellationToken);
+
+        for (var tick = 0; tick < 10; tick++)
+        {
+            clock.UtcNow += handover.PollInterval;
+            await handover.TickAsync(TestContext.Current.CancellationToken);
+        }
+
+        Assert.Equal(TtyTerminal.ProductTerminal, terminals.Foreground());
+    }
+
+    [Fact]
+    public async Task Silence_costs_neither_stage_entry_a_repair()
+    {
+        var screen = new ScreenHandover(
+            new RecordingVirtualTerminals(TtyTerminal.AgentTerminal),
+            new TimingOutRunner(),
+            new ManualClock(),
+            new RecordingLog());
+        var stage = Stage(new FakeUserSession { Default = SilentSystemctl() }, new RecordingSystemControl());
+
+        // Read as an exception, both looks would be drift, and drift is repaired with a restart.
+        foreach (var entry in (IResource[])[new ScreenOwnerResource(screen), new PageRenderedResource(() => stage)])
+        {
+            var observed = await entry.ObserveAsync(TestContext.Current.CancellationToken);
+
+            Assert.Equal(ObservationOutcome.Unevaluable, observed.Outcome);
+            Assert.Contains("did not answer within", observed.Observed, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task A_stop_that_does_not_answer_does_not_keep_the_explanation_off_the_screen()
+    {
+        var session = new FakeUserSession { Default = SilentSystemctl() };
+        var systemd = new RecordingSystemControl { Succeed = false };
+        var clock = new ManualClock();
+        var hub = new AgentStatusHub(AgentStatusFactory.Green());
+        var stage = Stage(session, systemd, clock, hub);
+
+        // The browser is up and its page never says that it is on the screen.
+        session.Answers["systemctl --user is-active chromium-kiosk.service"] = new ProcessResult(0, "active", string.Empty);
+        await stage.TickAsync(TestContext.Current.CancellationToken);
+        clock.UtcNow += stage.CheckInDeadline;
+        await stage.TickAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(BrowserStagePhase.TornDown, stage.Phase);
+        Assert.True(hub.Current.PageDown);
+    }
+
+    [Fact]
+    public async Task A_browser_restart_that_does_not_answer_is_reported_and_not_asked_for_again_at_once()
+    {
+        var session = new FakeUserSession { Default = SilentSystemctl() };
+        var telemetry = new RecordingTelemetry();
+        var clock = new ManualClock();
+        var channel = new LocalChannel();
+        var supervisor = new Supervisor(new SupervisionServices
+        {
+            Channel = channel,
+            Session = session,
+            Memory = new StubMemoryProbe { Sample = new MemorySample(9_000_000, 4, 900_000) },
+            Interlock = new SupervisionInterlock(),
+            Hub = new AgentStatusHub(AgentStatusFactory.Green()),
+            Telemetry = telemetry,
+            Clock = clock,
+            Log = new RecordingLog(),
+            TimeZone = TimeZoneInfo.Utc,
+        });
+
+        // The restart was asked for and is under way, whatever became of the answer, so it is an
+        // action like any other: said to the operator, and not repeated until its interval is over.
+        Assert.Equal(1, await supervisor.TickAsync(TestContext.Current.CancellationToken));
+        Assert.Contains(telemetry.Events, sent => sent.Summary.Contains("did not answer within", StringComparison.Ordinal));
+        Assert.Equal(0, await supervisor.TickAsync(TestContext.Current.CancellationToken));
+    }
+
+    private static ProcessResult SilentSystemctl() => ProcessResult.DeadlineExceeded(
+        "runuser",
+        ["-u", "framelink", "--", "env", "systemctl", "--user", "is-active", "chromium-kiosk.service"],
+        ProcessDeadline.Service,
+        standardOutput: string.Empty,
+        standardError: string.Empty,
+        treeKilled: true);
+
+    private static BrowserStage Stage(
+        FakeUserSession session,
+        RecordingSystemControl systemd,
+        ManualClock? clock = null,
+        AgentStatusHub? hub = null) => new(new BrowserStageServices
         {
             Channel = new LocalChannel(),
             Session = session,
-            SystemControl = new RecordingSystemControl(),
-            Hub = new AgentStatusHub(AgentStatusFactory.Green()),
+            SystemControl = systemd,
+            Hub = hub ?? new AgentStatusHub(AgentStatusFactory.Green()),
             Telemetry = new RecordingTelemetry(),
-            Clock = new ManualClock(),
+            Clock = clock ?? new ManualClock(),
             Log = new RecordingLog(),
         });
 
-        // <b>The loop the whole defect is worst in.</b> §2.7's browser stage exists to make sure the
-        // panel is never blank, and it is made almost entirely of systemctl calls — so a service
-        // manager that has stopped answering used to freeze the one mechanism that would have
-        // noticed a broken desktop, producing exactly the state that section forbids: no teardown,
-        // no console fallback, no escalation, and a tick that tried again in five seconds for ever.
+    [Fact]
+    public async Task The_browser_stage_concludes_nothing_from_a_service_manager_that_does_not_answer()
+    {
+        var stage = Stage(new FakeUserSession { Default = SilentSystemctl() }, new RecordingSystemControl());
+
+        // §2.7's browser stage exists to make sure the panel is never blank, and it is made almost
+        // entirely of systemctl calls. "Inactive" would forget a page that is on the screen, so a
+        // service manager that says nothing ends the tick instead, with the command in the message.
         var thrown = await Assert.ThrowsAsync<ProcessTimeoutException>(async () =>
             await stage.TickAsync(TestContext.Current.CancellationToken));
 
@@ -618,14 +799,13 @@ public sealed class AgentProcessDeadlineTests
     }
 
     [Fact]
-    public async Task A_timeout_ends_the_reporting_loop_and_fails_the_resource_from_the_same_class()
+    public async Task A_timeout_ends_a_look_at_the_packages_and_fails_an_installation()
     {
         var apt = new AptPackages(new TimingOutRunner());
 
-        // <b>The same class, two opposite answers, and both are right.</b> Listing installed
-        // packages is only ever called by a supervised loop with no ledger, so a dpkg database that
-        // has stopped answering has to leave the loop rather than be reported as an empty inventory
-        // once an hour for ever.
+        // <b>The same class, two opposite answers, and both are right.</b> Listing the installed
+        // packages is a look, so a dpkg database that did not answer has to end it rather than be
+        // reported as a frame with no packages.
         await Assert.ThrowsAsync<ProcessTimeoutException>(async () =>
             await apt.ListInstalledAsync(TestContext.Current.CancellationToken));
 
@@ -645,19 +825,11 @@ public sealed class AgentProcessDeadlineTests
 
         var result = await systemd.RunAsync(["stop", "getty@tty1.service"], TestContext.Current.CancellationToken);
 
-        // §2.7's browser stage stops and starts the getty through this type, not through
-        // ProcessResult. A result that could not carry the flag would leave those two calls unable
-        // to tell "systemd said no" from "systemd never answered".
+        // Whoever asks systemd something through this type gets no ProcessResult. A result that
+        // could not carry the flag would make "systemd said no" and "systemd never answered" one.
         Assert.True(result.TimedOut);
         Assert.False(result.Succeeded);
-
-        var thrown = Assert.Throws<ProcessTimeoutException>(() => ProcessTimeoutException.ThrowIfTimedOut(result));
-        Assert.Contains("systemctl stop getty@tty1.service", thrown.Message, StringComparison.Ordinal);
-        Assert.DoesNotContain('\n', thrown.Message);
-
-        // And an answer that arrived is passed straight through, so nothing that works changes.
-        var answered = new SystemControlResult(true, "done");
-        Assert.Equal(answered, ProcessTimeoutException.ThrowIfTimedOut(answered));
+        Assert.Contains("systemctl stop getty@tty1.service", result.Output, StringComparison.Ordinal);
     }
 
     /// <summary>

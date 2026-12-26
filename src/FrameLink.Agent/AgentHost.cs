@@ -211,7 +211,7 @@ public sealed class AgentHost
         // that puts the narration in front of a person watching a frame provision. On an agent
         // restart — every update, every crash — the product is already on the panel, and grabbing
         // it for a couple of seconds because a service restarted would be a fault of its own.
-        await screen.ReconcileAsync(shutdown.Token).ConfigureAwait(false);
+        await screen.TickAsync(shutdown.Token).ConfigureAwait(false);
 
         var endpoints = await ResolveEndpointsAsync(store, hub, shutdown.Token).ConfigureAwait(false);
 
@@ -977,7 +977,7 @@ public sealed class AgentHost
             // reads as a death — measured, three times on one frame, on 2026-08-30.
             new("reconcile", "keep every setting on this frame as it should be", loop.RunAsync(shutdown.Token), loop.StandDown),
             new("supervision", "keep the product running once it is up", supervisor.RunAsync(shutdown.Token)),
-            new("browser-stage", "make sure the panel is never blank", BrowserStageLoopAsync(browser, shutdown.Token)),
+            new("browser-stage", "make sure the panel is never blank", browser.RunAsync(shutdown.Token)),
 
             // §2.7's two stages now sit on two terminals, so which one the panel shows is state
             // that has to be reconciled like everything else (§2.2) rather than set once and
@@ -1452,55 +1452,6 @@ public sealed class AgentHost
             catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
             {
                 // Recorded by whoever raised it; this is the unwind, not the diagnosis.
-            }
-        }
-    }
-
-    /// <summary>
-    /// Drives §2.7's browser stage on the same cadence supervision uses.
-    /// </summary>
-    /// <remarks>
-    /// Its own loop rather than a call inside the supervisor, because the two answer different
-    /// questions about the same browser and §2.10 is explicit that they are different
-    /// responsibilities: supervision restarts a page that <i>was</i> rendering and stopped; the
-    /// stage tears the session down for a page that <i>never</i> rendered. Sharing a tick interval
-    /// is convenience, not coupling.
-    /// </remarks>
-    private async Task BrowserStageLoopAsync(BrowserStage browser, CancellationToken cancellationToken)
-    {
-        while (!cancellationToken.IsCancellationRequested)
-        {
-            try
-            {
-                await browser.TickAsync(cancellationToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                return;
-            }
-            // <b>A command that never answered is the exception to "carry on", and it is the
-            // exception because of the rule rather than despite it.</b> Recording and carrying on
-            // keeps §2.7 enforceable for a tick that failed and can be tried again in five seconds.
-            // It does not for a systemctl that has stopped answering: this stage is made of those
-            // calls, so retrying one forever leaves the exact state §2.7 forbids — a broken desktop,
-            // no teardown, no console fallback — with nothing counting the failures. Leaving the
-            // loop hands it to the supervision below, which records agent.loop.browser-stage against
-            // the same budget of three, stands the agent down twice and holds the screen on the
-            // third with the command and its deadline in the delta.
-            catch (Exception exception) when (exception is not OutOfMemoryException
-                and not StackOverflowException
-                and not ProcessTimeoutException)
-            {
-                _log.Warn($"A browser-stage tick failed and was skipped: {exception.Message}");
-            }
-
-            try
-            {
-                await _clock.DelayAsync(TimeSpan.FromSeconds(5), cancellationToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                return;
             }
         }
     }

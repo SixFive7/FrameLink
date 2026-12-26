@@ -176,11 +176,12 @@ public sealed class PackageInventoryReporter
                 return;
             }
             catch (Exception exception) when (exception is not OutOfMemoryException
-                and not StackOverflowException
-                and not ProcessTimeoutException)
+                and not StackOverflowException)
             {
                 // Reporting is observation, so a failed tick costs visibility and nothing else.
-                // Taking the process down over it would cost the frame its product.
+                // Taking the process down over it would cost the frame its product. That holds for a
+                // program that did not answer in time as well (decision 107): nothing is reported
+                // then, which is a missing answer and not a wrong one.
                 _log.Warn($"A package inventory tick failed and was skipped: {exception.Message}");
             }
 

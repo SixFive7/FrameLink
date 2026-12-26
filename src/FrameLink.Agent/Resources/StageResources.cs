@@ -1,4 +1,5 @@
 using System.Globalization;
+using FrameLink.Agent.Hosting;
 using FrameLink.Agent.Reconcile;
 using FrameLink.Agent.Stage;
 
@@ -70,7 +71,19 @@ public sealed class ScreenOwnerResource : IResource
                 "nothing here switches the screen, so there is nothing to put right");
         }
 
-        var reading = await _screen.LookAsync(cancellationToken).ConfigureAwait(false);
+        ScreenReading reading;
+
+        try
+        {
+            reading = await _screen.LookAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (ProcessTimeoutException exception)
+        {
+            // Silence is no answer and so no fault: nothing is known about the panel, and a restart
+            // would be spent on a slow pgrep (decision 107).
+            return ResourceObservation.Unevaluable("the right terminal in front", exception.Message);
+        }
+
         var expected = string.Create(
             CultureInfo.InvariantCulture,
             $"tty{reading.WantedTerminal} in front, {(reading.Wanted is ScreenOwner.Product ? "with the desktop on it" : "with the agent's own text on it")}");
@@ -202,7 +215,16 @@ public sealed class PageRenderedResource : IResource
             return ResourceObservation.Unevaluable(Expected, "nothing is waiting for a page here");
         }
 
-        var reading = await stage.LookAsync(cancellationToken).ConfigureAwait(false);
+        PageReading reading;
+
+        try
+        {
+            reading = await stage.LookAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (ProcessTimeoutException exception)
+        {
+            return ResourceObservation.Unevaluable(Expected, exception.Message);
+        }
 
         return reading.State switch
         {

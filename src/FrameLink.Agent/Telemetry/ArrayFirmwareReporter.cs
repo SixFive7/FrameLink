@@ -229,11 +229,12 @@ public sealed class ArrayFirmwareReporter
                 return;
             }
             catch (Exception exception) when (exception is not OutOfMemoryException
-                and not StackOverflowException
-                and not ProcessTimeoutException)
+                and not StackOverflowException)
             {
                 // Reporting is observation, so a failed tick costs visibility and nothing else.
-                // Taking the process down over it would cost the frame its product.
+                // Taking the process down over it would cost the frame its product. That holds for a
+                // program that did not answer in time as well (decision 107): nothing is reported
+                // then, which is a missing answer and not a wrong one.
                 _log.Warn($"An array firmware tick failed and was skipped: {exception.Message}");
             }
 
@@ -275,7 +276,8 @@ public sealed class ArrayFirmwareReporter
 
         // This loop is also the one that can stall the reconcile pass, because every xvf_host
         // call in the process queues behind one semaphore. A tool that never answers used to hold
-        // that gate for ever and take the pass with it.
+        // that gate for ever and take the pass with it. Now it is stopped, and nothing is reported
+        // about a control interface that was not heard.
         var reply = ProcessTimeoutException.ThrowIfTimedOut(await _tool
             .RunAsync(root, [XvfHost.VersionCommand], cancellationToken)
             .ConfigureAwait(false));

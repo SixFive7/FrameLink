@@ -223,6 +223,9 @@ public sealed class BrowserStage
     /// <summary>How many pages in a row may fail before the session stays down.</summary>
     public const int PagesBeforeHolding = 2;
 
+    /// <summary>How long between two looks at the page.</summary>
+    public static readonly TimeSpan TickInterval = TimeSpan.FromSeconds(5);
+
     /// <summary>How far ahead the window reaches while the session is held down.</summary>
     /// <remarks>
     /// Renewed by every tick that finds it half spent. Not one long window, because a window is a
@@ -520,15 +523,57 @@ public sealed class BrowserStage
         return Phase;
     }
 
+    /// <summary>
+    /// Drives §2.7's browser stage on the same cadence supervision uses.
+    /// </summary>
+    /// <remarks>
+    /// Its own loop rather than a call inside the supervisor, because the two answer different
+    /// questions about the same browser and §2.10 is explicit that they are different
+    /// responsibilities: supervision restarts a page that <i>was</i> rendering and stopped; the
+    /// stage tears the session down for a page that <i>never</i> rendered. Sharing a tick interval
+    /// is convenience, not coupling.
+    /// </remarks>
+    public async Task RunAsync(CancellationToken cancellationToken)
+    {
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            try
+            {
+                await TickAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException
+                and not StackOverflowException)
+            {
+                // A systemctl that did not answer in time is in here as well (decision 107). One
+                // slow answer is no reason to end this stage and restart the frame. A service
+                // manager that has stopped answering for good fails the checks of the reconcile
+                // pass, which asks the same one, and those keep the count.
+                _services.Log.Warn($"A browser-stage tick failed and was skipped: {exception.Message}");
+            }
+
+            try
+            {
+                await _services.Clock.DelayAsync(TickInterval, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+        }
+    }
+
     /// <summary>Stops mirroring the hub.</summary>
     public void Detach() => _subscription.Dispose();
 
     private async Task<bool> BrowserIsRunningAsync(CancellationToken cancellationToken)
     {
-        // A systemctl that answers "inactive" and a systemctl that never answers are opposite
-        // facts, and reading the second as the first is how this stage used to freeze: the whole
-        // mechanism for keeping the panel from going blank waits on a service manager, so a wedged
-        // one leaves a broken desktop up with no teardown, no console fallback and no escalation.
+        // A systemctl that answers "inactive" and a systemctl that did not answer in time are
+        // opposite facts, and reading the second as the first would forget a page that is on the
+        // screen. So it is no answer: the tick ends here and the next one asks again.
         var result = ProcessTimeoutException.ThrowIfTimedOut(await _services.Session
             .RunAsync("systemctl", ["--user", "is-active", ChromiumKioskUnitResource.UnitName], cancellationToken)
             .ConfigureAwait(false));
@@ -563,15 +608,15 @@ public sealed class BrowserStage
         // so whichever gets there first, the other finds the terminal already in front.
         await TakeScreenAsync(cancellationToken).ConfigureAwait(false);
 
-        ProcessTimeoutException.ThrowIfTimedOut(await _services.Session
+        // A stop that did not answer in time does not end the teardown halfway: the explanation has
+        // to reach the screen whatever became of it, and stopping the getty takes the browser along.
+        await _services.Session
             .RunAsync("systemctl", ["--user", "stop", ChromiumKioskUnitResource.UnitName], cancellationToken)
-            .ConfigureAwait(false));
+            .ConfigureAwait(false);
 
         var stopped = await _services.SystemControl
             .RunAsync(["stop", GettyUnitName], cancellationToken)
             .ConfigureAwait(false);
-
-        ProcessTimeoutException.ThrowIfTimedOut(stopped);
 
         _services.Channel.Forget();
 
@@ -623,8 +668,6 @@ public sealed class BrowserStage
         var started = await _services.SystemControl
             .RunAsync(["start", GettyUnitName], cancellationToken)
             .ConfigureAwait(false);
-
-        ProcessTimeoutException.ThrowIfTimedOut(started);
 
         _services.Log.Info(
             $"Bringing the screen back up for another try after taking it down {Teardowns} time(s)."

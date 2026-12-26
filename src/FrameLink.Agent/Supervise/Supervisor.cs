@@ -353,19 +353,14 @@ public sealed class Supervisor
             {
                 return;
             }
-            // <b>A timeout is excluded, and it is the third thing on this list for the same
-            // reason as the first two: it is not a fault this tick can recover from by trying
-            // again.</b> The other five behaviours share this tick, so a command that never answers
-            // takes all of them, and retrying it every fifteen seconds for the life of the frame
-            // records nothing anywhere. Leaving the loop hands it to the supervision that already
-            // writes agent.loop.<name> against §2.5's same budget of three.
             catch (Exception exception) when (exception is not OutOfMemoryException
-                and not StackOverflowException
-                and not ProcessTimeoutException)
+                and not StackOverflowException)
             {
                 // A supervisor that dies takes the memory watchdog with it, which is how v1 died
                 // every ninety minutes. §1.2.3 forbids repairing invisibly, not surviving loudly:
-                // the reason is recorded and the next tick happens on schedule.
+                // the reason is recorded and the next tick happens on schedule. A ps that did not
+                // answer in time is no different (decision 107): it measured nothing, so nothing is
+                // concluded from it and it is asked again.
                 _services.Log.Warn($"A supervision tick failed and was skipped: {exception.Message}");
             }
 
@@ -554,9 +549,11 @@ public sealed class Supervisor
 
         Watch(window, CameraResources);
 
-        var result = ProcessTimeoutException.ThrowIfTimedOut(await _services.Session
+        // A restart that did not answer in time is reported like one that was refused. It was asked
+        // for, so it must not go by without a word.
+        var result = await _services.Session
             .RunAsync("systemctl", ["--user", "restart", CameraUnitName], cancellationToken)
-            .ConfigureAwait(false));
+            .ConfigureAwait(false);
 
         await RecordAsync(
             CameraRecycle,
@@ -681,9 +678,12 @@ public sealed class Supervisor
         // would fire again one interval later and again after that.
         _services.Channel.Forget();
 
-        var result = ProcessTimeoutException.ThrowIfTimedOut(await _services.Session
+        // Reported like a refusal when it did not answer in time, and then the cooldown runs: a
+        // slow restart is under way all the same, and asking for another one every fifteen seconds
+        // would keep the browser from ever coming up.
+        var result = await _services.Session
             .RunAsync("systemctl", ["--user", "restart", ChromiumKioskUnitResource.UnitName], cancellationToken)
-            .ConfigureAwait(false));
+            .ConfigureAwait(false);
 
         await RecordAsync(
             behaviour,
