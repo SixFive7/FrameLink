@@ -38,7 +38,10 @@ field says so explicitly and names what makes it different.
 
 **Format.** One block per resource. `dependsOn` lists resource ids that must be `InSync` first;
 **`—` means `agent.version` and nothing else**, and on `agent.version` itself it means nothing
-precedes it at all. Value source is either *fixed by the catalog* or a named Fleet Manager setting
+precedes it at all. Since [decision 95](../version2.md) that is what the graph does and not only what
+this page says: `agent.version` is its root, and every other resource waits for it, whether or not its
+own entry repeats it. The two resources that light the panel are the one exception, and only while the
+Fleet Manager has given no answer at all. Value source is either *fixed by the catalog* or a named Fleet Manager setting
 per [§3.4](../version2.md) (every setting is a fleet default with a per-device override).
 
 **`—` does not imply an adoption edge.** The rule for when one is required, stated once and applied
@@ -68,8 +71,18 @@ writing `—`. Under this definition that is the same thing, and it is kept rath
 because their whole point is running ahead of adoption; see the carve-out at the head of that
 section.
 
-**Counts.** 73 resources come from guides 3–12; 8 more are cross-guide or mandated by v2 itself and
-are listed in their own section. Total **81**. It was 80 until decision 90 took
+**Counts.** 79 resources come from guides 3–12 or belong to a block that does; 14 more are
+cross-guide or mandated by v2 itself and are listed in their own section. Total **93**. The graph
+holds **92** of them: every one except `pkg.git`, which open question 3 settled as not needed.
+
+**Twelve of the 93 were added here on 26 December 2026, after the graph already had them.** Ten had
+been in the code since August with no entry on this page: `agent.device-name`,
+`kiosk.config.albums`, `apt.daily-timers.enabled-and-active`, the four later steps of the microphone
+firmware chain and the three `unit.fl-agent.*` resources. The other two are new with
+[decision 96](../version2.md): `stage.screen-owner` and `stage.page-rendered`. A test now compares this
+page with the graph in both directions, the ordering table included.
+
+**How the total got there.** It was 80 until decision 90 took
 `firmware.xvf3800.version` out of the graph, then 79; what that resource observed is now reported
 beside the loop and is recorded under "Does not become a device resource" below. Decision 91 brought
 the count back to 80 with a different resource: `firmware.xvf3800.image` converges the pinned DFU
@@ -81,23 +94,25 @@ with no Act — so it escalates on the first Observe, costs no attempts and no r
 decision 68 stops the pass around it. That answers decision 90's objection rather than reopening it:
 the objection was that a resource which cannot act spends three attempts and three reboots reaching
 a conclusion it already had, and `IResource.IsGate` is what removes that cost. It is counted under
-guide 4 because it is where the array block begins, though no guide step produces it.
+guide 4 because it is where the array block begins, though no guide step produces it. The four steps
+that follow it are counted there for the same reason, the album selection under guide 9 and the apt
+timers under guide 12.
 
 | Guide | Resources |
 | --- | ---: |
 | 3 — Hardware configuration | 2 |
-| 4 — Audio configuration | 15 |
+| 4 — Audio configuration | 19 |
 | 5 — Kiosk base | 14 |
 | 6 — Camera | 16 |
 | 7 — LiveKit server | 0 |
 | 8 — WebRTC validation | 1 |
-| 9 — Immich Kiosk | 8 |
+| 9 — Immich Kiosk | 9 |
 | 10 — SPA | 6 |
 | 11 — GPIO button | 2 |
-| 12 — systemd & reliability | 9 |
-| **Subtotal (guides 3–12)** | **73** |
-| Cross-guide and v2-mandated | 8 |
-| **Total** | **81** |
+| 12 — systemd & reliability | 10 |
+| **Subtotal (guides 3–12)** | **79** |
+| Cross-guide and v2-mandated | 14 |
+| **Total** | **93** |
 
 ---
 
@@ -163,21 +178,21 @@ attached to them:
 - **Sets** — `fbcon=rotate:1` appended to the single line of `/boot/firmware/cmdline.txt`; exactly one `fbcon=rotate:` token.
 - **Observe** — `grep -o 'fbcon=rotate:[0-9]*' /boot/firmware/cmdline.txt` **and** `grep -o 'fbcon=rotate:[0-9]*' /proc/cmdline`.
 - **Verify** — identical. Both halves are deliberate: the file is the desired state, `/proc/cmdline` proves the bootloader actually handed it to the kernel. [§2.4](../version2.md) records the governor case where `/proc/cmdline` agreed and the effect still did not land, so `/proc/cmdline` alone is not sufficient evidence either — it is necessary, not sufficient.
-- **dependsOn** — `agent.version`
-- **Value source** — fleet setting `display.consoleRotation` (fixed at `1` today; guide names `3` as the upside-down remedy). Applied from the catalog default when no fleet value has been issued, which is the normal case at position 2 — the frame is not adopted yet. A later fleet override is ordinary drift and reconciles like any other. This is the worked example the `dependsOn` rule at the head of this document points at: a fleet setting with a catalog default that is correct before adoption declares no adoption edge.
+- **dependsOn** — `boot.config.dtoverlay-waveshare-panel`
+- **Value source** — fleet setting `display.consoleRotation` (fixed at `1` today; guide names `3` as the upside-down remedy). Applied from the catalog default when no fleet value has been issued, which is the normal case this early — the frame is not adopted yet. A later fleet override is ordinary drift and reconciles like any other. This is the worked example the `dependsOn` rule at the head of this document points at: a fleet setting with a catalog default that is correct before adoption declares no adoption edge.
 - **Risk** — **brick-capable** (`cmdline.txt`; a malformed single line is unbootable). The riskier of the two display writes and the one the write discipline above exists for: `config.txt` tolerates an unknown overlay line, a broken `cmdline.txt` does not boot.
-- **Notes** — Scheduled **2nd**, and ahead of the overlay on purpose: nothing is visible until the overlay lands, so applying the rotation first costs nothing and makes the panel's *first* lit frame legible instead of sideways. That is an ordering preference, not a dependency — `boot.config.dtoverlay-waveshare-panel` deliberately does **not** declare this resource, because a failed cosmetic rotation must never leave the panel dark by marking the overlay `Blocked`. `cmdline.txt` must stay one line. The v1 reference line also carries `cfg80211.ieee80211_regdom=NL`, which is its own resource (`boot.cmdline.wifi-regdom`), and `ds=nocloud;i=rpi-imager-…`, which is **not** owned by any resource: it is Raspberry Pi Imager's datasource pin, present because the v1 card was Imager-flashed and absent on the raw-flashed mule. No resource writes it, and it is worth leaving alone rather than normalising, because it is the one piece of evidence distinguishing an Imager-provisioned card from a raw-written one — see the hypothesis under `identity.hostname`. Any writer that appends here competes with kernel-package postinst hooks from `raspberrypi-sys-mods` — and `boot.cmdline.wifi-regdom` now edits the same single line from position 79, so one line-aware editor must serve both ends of the order.
+- **Notes** — Scheduled **3rd**, directly after the overlay and dependent on it: turning a console nobody can see is not a repair anyone can judge, and with the edge the frame never has two edits to its boot partition under way at once. The price is one restart during which the text is on the panel sideways. (This page used to schedule it first and declare no edge, which is not what the graph does.) The other direction is deliberately absent: `boot.config.dtoverlay-waveshare-panel` does **not** declare this resource, because a failed cosmetic rotation must never leave the panel dark by marking the overlay `Blocked`. It is one of the two resources that may run on a frame whose Fleet Manager has never answered (see `agent.version`). `cmdline.txt` must stay one line. The v1 reference line also carries `cfg80211.ieee80211_regdom=NL`, which is its own resource (`boot.cmdline.wifi-regdom`), and `ds=nocloud;i=rpi-imager-…`, which is **not** owned by any resource: it is Raspberry Pi Imager's datasource pin, present because the v1 card was Imager-flashed and absent on the raw-flashed mule. No resource writes it, and it is worth leaving alone rather than normalising, because it is the one piece of evidence distinguishing an Imager-provisioned card from a raw-written one — see the hypothesis under `identity.hostname`. Any writer that appends here competes with kernel-package postinst hooks from `raspberrypi-sys-mods` — and `boot.cmdline.wifi-regdom` edits the same single line from the last phase, so one line-aware editor must serve both ends of the order.
 
 **`boot.config.dtoverlay-waveshare-panel`**
 
 - **From** — [guide 3 step 1](../docs/3-hardware-configuration.md#1-enable-the-dsi-touch-display-and-rotate-the-console-to-landscape)
 - **Sets** — the exact line `dtoverlay=vc4-kms-dsi-waveshare-panel-v2,10_1_inch_a` present once under `[all]` in `/boot/firmware/config.txt`.
 - **Observe** — `grep -cxF 'dtoverlay=vc4-kms-dsi-waveshare-panel-v2,10_1_inch_a' /boot/firmware/config.txt` (must be exactly `1`).
-- **Verify** — **differs from Observe.** The line check, **plus** the display probe: a connector under `/sys/class/drm/card*-DSI-*/status` reading `connected`, with the presence of `/dev/fb0` and of a `/sys/class/backlight/` entry recorded as supporting evidence. At position 3 that is no longer an optional checkpoint — every resource after this one narrates onto this panel, so "the line is present" cannot be allowed to stand in for "the screen exists". A failing probe with a correct line is a **hardware** diagnosis (ribbon seating, 5 V) and must be reported as `Degraded` carrying the probe's evidence verbatim; it must **not** trigger another `config.txt` write. Repeated boot-partition writes are the risk this carve-out is spending, not a repair.
+- **Verify** — **differs from Observe.** The line check, **plus** the display probe: a connector under `/sys/class/drm/card*-DSI-*/status` reading `connected`, with the presence of `/dev/fb0` and of a `/sys/class/backlight/` entry recorded as supporting evidence. At position 2 that is no longer an optional checkpoint — every resource after this one narrates onto this panel, so "the line is present" cannot be allowed to stand in for "the screen exists". A failing probe with a correct line is a **hardware** diagnosis (ribbon seating, 5 V) and must be reported as `Degraded` carrying the probe's evidence verbatim; it must **not** trigger another `config.txt` write. Repeated boot-partition writes are the risk this carve-out is spending, not a repair.
 - **dependsOn** — `agent.version`
 - **Value source** — fixed by the catalog (panel model is a hardware fact). The `,dsi0` suffix variant applies only if the ribbon is on the LAN-side DSI port.
-- **Risk** — **brick-capable** (`config.txt`), scheduled **3rd** by operator decision — see the carve-out at the head of this section.
-- **Notes** — Duplicate-line detection matters: `grep -c` rather than `grep -q`, because a non-idempotent write history is the failure this guards. **This resource is what the console stage costs.** Until it is `InSync` the agent narrates into the dark and the Fleet Manager is the only surface left, which is exactly the state [§1.2](../version2.md) principle 3 says must be named rather than silent. It also gates diagnostics: the screenshot path allowlisted by [§3.6](../version2.md) reads `/dev/fb0`, so a frame that has not reached this resource cannot be looked at remotely either. `boot.config.camera-auto-detect` and `boot.config.dtoverlay-vc4-kms-v3d-noaudio` write the same file from positions 77 and 78 — different lines, same file, opposite ends of the order.
+- **Risk** — **brick-capable** (`config.txt`), scheduled **2nd** by operator decision — see the carve-out at the head of this section.
+- **Notes** — Duplicate-line detection matters: `grep -c` rather than `grep -q`, because a non-idempotent write history is the failure this guards. **This resource is what the console stage costs.** Until it is `InSync` the agent narrates into the dark and the Fleet Manager is the only surface left, which is exactly the state [§1.2](../version2.md) principle 3 says must be named rather than silent. It also gates diagnostics: the screenshot path allowlisted by [§3.6](../version2.md) reads `/dev/fb0`, so a frame that has not reached this resource cannot be looked at remotely either. `boot.config.camera-auto-detect` and `boot.config.dtoverlay-vc4-kms-v3d-noaudio` write the same file from the last phase — different lines, same file, opposite ends of the order. It is the other of the two resources that may run on a frame whose Fleet Manager has never answered, because without it there is no screen to say so on (see `agent.version`).
 
 ---
 
@@ -259,6 +274,50 @@ attached to them:
 - **Value source** — fixed, in source. Support for a unit arrives as an entry on `ArrayHardwareGate.Allowlist` with the evidence that established it, which is a source edit and a release.
 - **Risk** — — (every reading it takes is non-mutating: `VERSION`, `BLD_MSG`, `BLD_REPO_HASH`, `AEC_MIC_ARRAY_TYPE`, `AEC_MIC_ARRAY_GEO` and sysfs)
 - **Notes** — **The first resource in this catalog with no Act, and the contract says so out loud.** §2.3 is Observe → Compare → Act (only on drift) → Verify, which assumes drift is something a frame can do something about; *is this hardware hardware we know?* has no command behind it. `IResource.IsGate` is the marker, and what it changes is the **cost** rather than the verdict: the loop takes a drifted gate straight to §2.5 rung 2 with the budget declared spent — no Act, no reboot, one escalation — exactly as §2.6's conflict drift already does, because every remaining attempt is known in advance to buy nothing. That was decision 90's whole objection to firmware in the graph, and it was an objection about waste rather than about the verdict. `ActAsync` throws rather than returning a no-op, because a no-op would tell the loop a repair was applied and the verify would then charge a failed attempt for it. **An escalation here stops the frame, and that is the point.** By decision 68 the pass stops around it and the frame stops showing photographs until a person comes — accepted deliberately, because a fleet that quietly declines to flash an unknown board and carries on looking well is a fleet where nobody ever finds out. The screen carries both halves of the refusal: a plain-language half somebody with no computer experience can act on, and a technical block they can photograph and send on. **It depends on the tool rather than escalating without it**, so a frame merely missing `xvf_host` is `Blocked` behind something the reconciler repairs by itself. **A container with no USB bus at all reports in sync**, on the same reasoning `cpu.governor.performance` uses for hardware a virtual agent does not have. **It does not replace the flash's own pre-flight**: this says what was true at the last pass, and `ArrayFirmwareFlash` re-runs the same ladder in the second before `dfu-util` starts, because a unit can be swapped between the two.
+
+**`firmware.xvf3800.authorised`**
+
+- **From** — [decisions 91 and 93](../version2.md); the operator later asked for the write as steps in the graph instead of an operation beside it. No guide step produces it.
+- **Sets** — nothing: a **gate**. It establishes that no firmware write is waiting on this frame except one this build can carry out.
+- **Observe** — the fleet setting that authorises a write, against the digest of the one image the build carries (`XvfFirmwarePin.Current`); the marker an interrupted write leaves on the card; and, when a write is authorised, what the attached unit reports over USB and to the control tool.
+- **Verify** — identical.
+- **dependsOn** — `firmware.xvf3800.image`, `firmware.xvf3800.recognised`
+- **Value source** — fleet setting `audio.arrayFirmwareFlash`; without one there is nothing to check and the gate is open.
+- **Risk** — none of its own. It is what keeps a write that nobody can check from starting.
+- **Notes** — Open on every frame that was not asked to do anything, which is almost every frame almost always, so the whole chain costs one settings lookup and one small file read per pass. The running firmware version is **reported and never converged**: a resource that drifted on the version would be the one [decision 90](../version2.md) removed. An authorisation that names another digest, or a marker left by a write that never finished, needs a person, so it escalates on the first look and spends no restart.
+
+**`firmware.xvf3800.consent`**
+
+- **From** — [decisions 91 and 93](../version2.md)
+- **Sets** — nothing: a **gate**. It establishes that a person standing at the frame has agreed to an authorised write, or that the operator took that decision for this one device.
+- **Observe** — the agreement given on the panel for exactly this authorisation, or the per-device bypass in the authorisation itself, or a unit that already runs what would be written.
+- **Verify** — identical.
+- **dependsOn** — `firmware.xvf3800.authorised`
+- **Value source** — a person, on the touchscreen.
+- **Risk** — losing power during the write can leave the microphone unusable, and the only protection against that is somebody in the room who was told so.
+- **Notes** — The question is put on the screen by the code beside the loop, because it has to leave the panel within seconds when a call starts; this entry only reads the answer. An answer resets the entry, so *yes* starts the write without a second person having to press *retry*.
+
+**`firmware.xvf3800.written`**
+
+- **From** — [decisions 91 and 93](../version2.md)
+- **Sets** — every authorised firmware write has been carried out. The Act is one interlocked run of `ArrayFirmwareFlash`: up to three writes of the embedded image, under one authorisation that is spent before the first of them.
+- **Observe** — whether an authorisation is still unspent. A reason to wait, a call in progress for example, counts as in sync, because an Act that is refused would still be followed by a restart.
+- **Verify** — identical, across the restart.
+- **dependsOn** — `firmware.xvf3800.consent`, `pkg.dfu-util`
+- **Value source** — fixed; the image and its digest are part of the build.
+- **Risk** — **can brick the microphone unit, never the frame.** It is the only write in the catalog that a new card does not undo.
+- **Notes** — It claims that the instruction was carried out, not that it worked. That is the next entry, on purpose: the first is about a record and the second about the unit.
+
+**`firmware.xvf3800.verified`**
+
+- **From** — [decisions 91 and 93](../version2.md)
+- **Sets** — nothing: a **gate**. It establishes that every firmware write this frame ever made produced the firmware it was meant to.
+- **Observe** — nothing to check on a frame that never wrote; otherwise the unit's version over USB, its version to the control tool and its build configuration, all three against the pin.
+- **Verify** — identical.
+- **dependsOn** — `firmware.xvf3800.written`
+- **Value source** — fixed by the build.
+- **Risk** — —
+- **Notes** — A gate because the authorisation is spent and there is no second write to try. It also catches a unit that was swapped after a write, which nothing on the frame may put right by itself.
 
 **`audio.xvf3800.gpo-x0d31-amp-enable`**
 
@@ -687,6 +746,17 @@ The resources below are the v2 shape of what guide 9's Compose file configured.
 - **Risk** — —
 - **Notes** — Its own resource because a wrong key and a wrong URL produce the *same* visible symptom (no photos) with different fixes — the textbook case for the granularity rule. Adoption is declared for the same reason as the URL above, and here it is also what [§3.3](../version2.md) means literally: a pending device receives no token, and this is one.
 
+**`kiosk.config.albums`**
+
+- **From** — not in guide 9: its Compose file never limited the selection, which was a gap and not a choice. Found on the mule on 2026-08-16, where the photo account owned nothing itself and saw photos only through a shared album, so the slideshow asked for a random photo of its own about seven times a second and never got one.
+- **Sets** — which albums the slideshow draws from, as `KIOSK_ALBUMS` in the environment of the Immich Kiosk process.
+- **Observe** — the value recorded under `/var/lib/fl-agent` against the value the Fleet Manager issued, **and** the environment of the running process when there is one. `a, b` and `a,b` are the same selection.
+- **Verify** — identical.
+- **dependsOn** — `kiosk.binary.pinned-release`, `agent.adoption`
+- **Value source** — fleet setting `slideshow.albums`. The same key supplies the `album=` parameters of `app.config.immich-kiosk-url`, so the slideshow and its offline copy cannot hold different albums.
+- **Risk** — —
+- **Notes** — No catalog default is possible: an album id belongs to somebody's photo library. It comes before the two offline settings on purpose, because what goes into a cache comes before how large it is.
+
 **`kiosk.config.offline-mode-enabled`**
 
 - **From** — [guide 9 step 2](../docs/9-immich-kiosk.md#2-create-the-immich-kiosk-configuration) (`KIOSK_OFFLINE_MODE_ENABLED: "true"`)
@@ -697,6 +767,7 @@ The resources below are the v2 shape of what guide 9's Compose file configured.
 - **Value source** — fleet setting `slideshow.offlineMode` (default `true`).
 - **Risk** — —
 - **Notes** — Two settings cooperate for offline operation and only one of them is here: this one makes Kiosk **download and cache**; `use_offline_mode=true` inside `app.config.immich-kiosk-url` makes Kiosk **serve from that cache**. Either alone leaves the frame blank when Immich is unreachable — which [§2.6](../version2.md) says must never happen in someone else's house.
+  **The stored photos are replaced every 24 hours.** The agent starts Kiosk with `KIOSK_OFFLINE_MODE_EXPIRATION_HOURS=24` (`KioskProcess.OfflineRefreshHours`), which is fixed and not a setting. Kiosk refills its store only when that store is empty or expired, and expiry is off by default, so without it a frame kept the first 200 photos it ever downloaded: a new photo never appeared and a change of album changed nothing. When Immich cannot be reached, an expired store is kept until it can. Read in the v0.42.0 source, not yet seen on a frame.
 
 **`kiosk.config.offline-asset-count`**
 
@@ -722,7 +793,7 @@ The resources below are the v2 shape of what guide 9's Compose file configured.
 **`kiosk.process.supervised`**
 
 - **From** — [guide 9 steps 3–4](../docs/9-immich-kiosk.md#3-start-the-immich-kiosk-container) (the `restart: always` policy and the `HTTP 200` check)
-- **Sets** — the kiosk child process running under the agent's supervision and answering `HTTP 200`.
+- **Sets** — the kiosk child process running under the agent's supervision and answering `HTTP 200`, with an environment that also has it replace its stored photos every 24 hours (see `kiosk.config.offline-mode-enabled`).
 - **Observe** — child process alive **and** `curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:3000` → `200`.
 - **Verify** — identical.
 - **dependsOn** — `kiosk.listen-address`, `kiosk.config.immich-url`, `kiosk.config.immich-api-key`
@@ -903,6 +974,17 @@ itself and the group membership that reaches it.
 - **Risk** — —
 - **Notes** — Untouched by the guide (Debian's default is already security-only), but Appendix B item 4 explicitly calls for it to be a visible, centrally changeable resource rather than an inherited default. **Interaction worth flagging:** with auto-upgrades on, `raspi-firmware` and kernel packages can rewrite `/boot/firmware/config.txt` and `cmdline.txt` unattended — the security-update channel is a live drift source pointed straight at the brick-capable resources.
 
+**`apt.daily-timers.enabled-and-active`**
+
+- **From** — not in guide 12, which configures the unattended upgrade and leaves the timers that run it to the stock image. [The review of everything outside the graph](outside-the-dag-review.md), item 39.
+- **Sets** — `apt-daily.timer` and `apt-daily-upgrade.timer` enabled and active.
+- **Observe** — `systemctl is-enabled` and `systemctl is-active` for both.
+- **Verify** — identical.
+- **dependsOn** — —
+- **Value source** — fixed by the catalog. Switching updates off is the setting behind `apt.auto-upgrades-enabled`, and there it stays: with both switches at `0` the timers fire and nothing happens.
+- **Risk** — —
+- **Notes** — Without this entry a frame with a disabled timer had a perfect apt configuration, reported itself healthy and never received another security update. One resource for two timers, because each is useless without the other. A **masked** timer is somebody's decision: the Act leaves it alone, and what reaches the operator names the `systemctl unmask` that a person has to run.
+
 **`unit.cpu-performance.content`**
 
 - **From** — [guide 12 step 7](../docs/12-systemd-and-reliability.md#7-pin-the-cpu-governor-to-performance)
@@ -943,14 +1025,14 @@ Not extracted from guides 3–12, but required for a complete catalog. Provenanc
 
 **`agent.version`**
 
-- **From** — [version2.md §2.8](../version2.md): "The applied version is an ordinary resource — the root of the DAG."
-- **Sets** — the installed `fl-agent` binary matching the version served by the Fleet Manager (upgrade **or** downgrade).
-- **Observe** — `fl-agent --version` against the version reported by the Fleet Manager's versionless update endpoint.
-- **Verify** — identical.
+- **From** — [version2.md §2.8](../version2.md): "The applied version is an ordinary resource — the root of the DAG"; [decision 95](../version2.md): nothing else runs until the two versions are the same.
+- **Sets** — the installed `fl-agent` binary matching the version served by the Fleet Manager (upgrade **or** downgrade). The Act downloads it, checks it and puts it in place; the restart that follows every Act starts it.
+- **Observe** — the version of the running agent against the version the Fleet Manager's versionless update endpoint names. It is asked in the pass itself and waits up to ten seconds for an answer. The live connection is the second source, not the first.
+- **Verify** — identical, by the new process.
 - **dependsOn** — — (root)
 - **Value source** — a function of the Fleet Manager's container version; not operator-settable per device beyond enable/disable of updates.
 - **Risk** — —
-- **Notes** — Reconciled hourly out-of-band, independent of the socket; the handshake only makes it immediate.
+- **Notes** — **Everything else in this catalog waits for it.** While the two versions differ nothing below it is looked at or changed. **When the Fleet Manager does not answer**, the last agreement for the running version stands, for as long as the silence lasts and through any number of power cuts, so a frame at home goes on looking after itself. A frame that was never told it runs the right version waits and says so on its screen; only the two resources that light that screen run meanwhile. After three failed updates the frame stops, like for any other fault. The hourly check beside the loop stays as it was, takes turns with this one, and ends that stop when it succeeds later.
 
 **`agent.keypair`**
 
@@ -969,10 +1051,76 @@ Not extracted from guides 3–12, but required for a complete catalog. Provenanc
 - **Sets** — the device adopted by its Fleet Manager, holding issued identity, room, token and desired values.
 - **Observe** — the adoption record and issued values present in `/var/lib/fl-agent`; last authoritative server answer was `adopted` rather than `pending`/`blocked`/`not-configured`.
 - **Verify** — identical.
-- **dependsOn** — `agent.keypair`
+- **dependsOn** — —. It is walked after `agent.keypair` and does not declare it; this page used to say that it did.
 - **Value source** — Fleet Manager.
 - **Risk** — —
 - **Notes** — Gates every `app.config.*` resource. **Rejection is an answer; silence is not** — an unreachable server does not un-adopt a frame that was green when contact dropped.
+
+**`agent.device-name`**
+
+- **From** — [§3.3](../version2.md): the name the operator gives a frame when adopting it.
+- **Sets** — the display name of the frame, in `device-name` under `/var/lib/fl-agent`.
+- **Observe** — that file against the name the Fleet Manager assigned. A server that has not answered is not an empty name: then there is nothing to compare, and the file is left alone.
+- **Verify** — identical.
+- **dependsOn** — `agent.adoption`
+- **Value source** — Fleet Manager, per device.
+- **Risk** — —
+- **Notes** — A label for people, and not the hostname (`identity.hostname`) or the name in a call (`app.config.identity`).
+
+**`unit.fl-agent.content`**
+
+- **From** — [the review of everything outside the graph](outside-the-dag-review.md), item 1. The unit is installed by `fl-agent install`.
+- **Sets** — `/etc/systemd/system/fl-agent.service` with exactly the text this build carries.
+- **Observe** — SHA-256 of the file against the embedded text.
+- **Verify** — identical.
+- **dependsOn** — —
+- **Value source** — fixed by the build.
+- **Risk** — a broken unit means no agent after the next restart, and then nothing on the frame can repair it. The write goes to a second file first and is renamed over the old one, so a power cut leaves the old unit or the new one.
+- **Notes** — An update replaces the binary and never this file, so without this entry a unit from an old installer lasted as long as the card. The Act writes and runs `daemon-reload`. It never restarts the service, because that would end the process doing the repair.
+
+**`unit.fl-agent.enabled`**
+
+- **From** — as above; added by the operator to the two the review proposed.
+- **Sets** — `fl-agent.service` enabled.
+- **Observe** — `systemctl is-enabled fl-agent.service` answers exactly `enabled`. `enabled-runtime` is not enough, because it is gone after the next restart.
+- **Verify** — identical.
+- **dependsOn** — `unit.fl-agent.content`
+- **Value source** — fixed by the catalog.
+- **Risk** — —
+- **Notes** — A disabled unit looks healthy until the restart that nothing comes back from, and then nothing is left to report it. A masked unit is left alone and named, as with the apt timers.
+
+**`unit.fl-agent.running-matches-content`**
+
+- **From** — as above.
+- **Sets** — the service systemd runs is the one the file describes: loaded from this path, not changed since it was loaded, with this agent as its main process.
+- **Observe** — one `systemctl show` for `MainPID`, `ActiveState`, `SubState`, `NeedDaemonReload` and `FragmentPath`.
+- **Verify** — identical.
+- **dependsOn** — `unit.fl-agent.content`, `unit.fl-agent.enabled`
+- **Value source** — fixed by the catalog.
+- **Risk** — —
+- **Notes** — The Act is `daemon-reload` and can only put the second of the three right. Another file in front of this one, or an agent started by hand, reaches a person with the file or the process named.
+
+**`stage.screen-owner`**
+
+- **From** — [§2.7](../version2.md) item 3 and [decision 96](../version2.md); [the review](outside-the-dag-review.md), items 2 and 3.
+- **Sets** — the right virtual terminal in front on the panel: `tty1` with the desktop on it while a compositor runs and the page is not being held down, `tty8` with the agent's own text otherwise.
+- **Observe** — the terminal the kernel says is in front (`/sys/class/tty/tty0/active`) against the one that should be, decided at that moment by the same rule the fast loop uses (`pgrep -x labwc`, and whether the browser stage is explaining something).
+- **Verify** — identical, across the restart.
+- **dependsOn** — `boot.config.dtoverlay-waveshare-panel`
+- **Value source** — fixed by the catalog.
+- **Risk** — —
+- **Notes** — **A loop beside the graph does the switching and this entry owns the verdict.** The loop looks every two seconds, because a pass every five minutes would leave a blank panel in somebody's living room for that long, and it runs once at start-up so that the first thing painted is on a screen somebody can see. A switch under way is not a fault. The wrong terminal for longer than the loop's own patience is, and so is a kernel that refuses to switch at all. A terminal somebody chose at the keyboard is left to them, and a machine without consoles has nothing to switch.
+
+**`stage.page-rendered`**
+
+- **From** — [§2.7](../version2.md) item 4 and [decision 96](../version2.md); [the review](outside-the-dag-review.md), item 4.
+- **Sets** — the page the browser opened has reported that it is on the screen. The Act keeps the explanation on the panel, and the restart that follows it is the repair: the compositor, the browser, its profile in `/tmp` and the page all start from nothing.
+- **Observe** — what the browser stage knows about the page. Reported in: in sync. Still within its sixty seconds: in sync for now, which proves nothing about a repair just made. Failed twice in a row: drift. No browser running, or the second try under way: no verdict yet.
+- **Verify** — **differs in time from Observe.** Right after a restart there is no page yet, so the verdict on the repair comes when the page has reported in or has failed twice again.
+- **dependsOn** — `pkg.labwc`, `pkg.chromium`, `app.http.local-origin`
+- **Value source** — fixed by the catalog.
+- **Risk** — —
+- **Notes** — **The reflex stays beside the graph.** The browser stage takes an empty page off the screen within seconds, explains why on the text screen and tries once more by itself after two minutes. What it no longer does is try for ever: after the second failure it holds the session down and this entry has the repair, with three restarts and then a frame that stops and says so. It depends on nothing the stage takes down (the login, labwc's start, the output transform, the running browser), because waiting for one of those would block the only entry that brings them back.
 
 **`identity.hostname`**
 
@@ -987,7 +1135,7 @@ Not extracted from guides 3–12, but required for a complete catalog. Provenanc
   **The cloud-init trap this entry used to carry does not reproduce.** [Appendix B item 1](../version2.md) recorded the hostname as cloud-init managed and silently reverted at the next boot, and this catalog acted on that: the Act wrote cloud-init's NoCloud seed and the risk was called brick-adjacent because that write lands on `/boot/firmware`. Measured on the mule 2026-08-15, **the hostname survives a reboot** — `raspberrypi` → `hostnamectl set-hostname framelink-mule` → `framelink-mule` after a real reboot, with `boot_id` moving from `4b668b4f-…` to `fdb32d94-…` — and cloud-init logged nothing about hostnames on that boot. Two independent reasons why. First, **the shipped seed supplies no hostname**: `/boot/firmware/user-data` carries `#hostname: raspberrypi`, commented out, and `/boot/firmware/meta-data` holds only `dsmode: local` and `instance_id: rpios-image` with no `local-hostname`, so there is nothing to re-apply. Second, **cloud-init's `update_hostname` stands down once a human has taken over**: `/var/lib/cloud/data/previous-hostname` still reads `raspberrypi`, so the running hostname differs from the one cloud-init last recorded, and the module treats it as user-maintained and returns without acting. `preserve_hostname: false` in `/etc/cloud/cloud.cfg` does not override that.
   **A difference still to verify — hypothesis, not fact.** The mule was flashed with a raw image write, so its kernel command line carries **no `ds=nocloud;i=rpi-imager-…` parameter**; cloud-init found its seed through `seedfrom: file:///boot/firmware` instead. The v1 frame *was* Imager-flashed and does carry that parameter with an Imager-generated instance id (v1 inventory `KERNEL_CMDLINE`), and an Imager-written `user-data` contains a real, uncommented `hostname:` key. An Imager-flashed card may therefore genuinely re-apply the hostname where a raw-flashed one does not. **That is untested and must not be restated as established.** The honest position: the trap was observed once on a differently-provisioned system and does not hold on the stock image v2 bootstraps from — which is the image that counts.
   **What survives the disproof is [decision 26](../version2.md).** A write-only check would still have been wrong here, only about a different thing: `hostnamectl` returns success while the resource is half-applied at that instant. The reboot proves the whole state, not just the half the tool owns. [Guide 13 step 4](../docs/13-multi-device-deploy.md#4-give-the-clone-its-own-hostname)'s `raspi-config nonint do_hostname` writes `/etc/hostname` and `/etc/hosts` together and is therefore *more* correct than `hostnamectl` alone; it still is not the Act, because it is a competing owner (suspected-revert item 6) rather than because anything reverts it.
-  **Scheduled 37th**, last in the system-configuration phase and ahead of the session and kiosk stack, because everything that binds to the frame's own name comes after it. It sat at 75 while it was believed to be a boot-partition write.
+  **Scheduled near the end of the system-configuration phase** and ahead of the session and kiosk stack, because everything that binds to the frame's own name comes after it. It sat at 75 while it was believed to be a boot-partition write.
 
 **`system.timezone`**
 
@@ -1020,7 +1168,7 @@ Not extracted from guides 3–12, but required for a complete catalog. Provenanc
 - **dependsOn** — `agent.adoption`
 - **Value source** — fleet setting `locale.wifiCountry`. No catalog default: a regulatory domain is a property of the country the frame is standing in, `NL` is the operator's own and not a universal, and the only value that would be safe everywhere (`00`) is the most restrictive one rather than a correct one.
 - **Risk** — **brick-capable** (`cmdline.txt`).
-- **Notes** — Low operational importance on a wired frame, high parity importance: it is part of the single `cmdline.txt` line that `boot.cmdline.fbcon-rotate` also edits, so both resources write the same file and must not fight. Any `cmdline.txt` writer must be a single line-aware editor, not two independent appenders. **The adoption edge is new**, and it is the `locale.*` family being made consistent: `system.timezone` and `system.locale` both declare it, this is the third member and the only one with legal consequences. It costs nothing in the ordering — adoption is position 5 and this resource is 79th — and the two writers of that one line are unaffected, since the early one is the display carve-out and needs no fleet value at all.
+- **Notes** — Low operational importance on a wired frame, high parity importance: it is part of the single `cmdline.txt` line that `boot.cmdline.fbcon-rotate` also edits, so both resources write the same file and must not fight. Any `cmdline.txt` writer must be a single line-aware editor, not two independent appenders. **The adoption edge is new**, and it is the `locale.*` family being made consistent: `system.timezone` and `system.locale` both declare it, this is the third member and the only one with legal consequences. It costs nothing in the ordering — adoption is among the first ten and this resource is second to last — and the two writers of that one line are unaffected, since the early one is the display carve-out and needs no fleet value at all.
 
 **`eeprom.config`**
 
@@ -1116,14 +1264,18 @@ Each line names the guide content excluded and what supersedes it.
 
 ---
 
-## Proposed dependency ordering
+## Dependency ordering
+
+This is the order the agent walks, and a test compares the table below with the graph name by name.
+Until 26 December 2026 it was a proposal that the code had moved away from in several places.
+[The generated diagram](reconcile-dag.md) shows the same order with every edge.
 
 Topological, with brick-capable resources scheduled last per [§5.5](../version2.md) — subject to the
-two named exceptions below. Phase boundaries are for reading; the DAG is what the loop actually
+named exception below. Phase boundaries are for reading; the DAG is what the loop actually
 orders.
 
 **Exception 1 — the display group is scheduled first (operator decision, 2026-08-15).**
-`boot.cmdline.fbcon-rotate` and `boot.config.dtoverlay-waveshare-panel` sit at positions **2 and 3**,
+`boot.config.dtoverlay-waveshare-panel` and `boot.cmdline.fbcon-rotate` sit at positions **2 and 3**,
 immediately after `agent.version` and **ahead of `agent.keypair` and `agent.adoption`**.
 [§2.7](../version2.md)'s console narration and its ban on blank screens are the product's primary
 honesty mechanism, and they are worth nothing without a lit panel: on a stock image there is no DSI
@@ -1148,61 +1300,54 @@ three attempts, three reboots and an escalation, and by decision 68 stops the wh
 91 reversed the product decision and not that reasoning.** The agent now does write firmware, but the
 write is not a resource and is not in this ordering at all: it is a single-use, digest-named,
 interlocked operation beside the loop (`ArrayFirmwareFlash`), so there is nothing to schedule here
-and no exception to carve. What decision 91 *did* add to the graph is `firmware.xvf3800.image` at
-position 23, and it is a verified download — **there is still no brick-capable resource anywhere in
-the array chain**, and §5.5's ordering clause still applies to the boot and EEPROM writes alone.
-Open question 2, which asked where to schedule the flash against the mixer values it was said to
-validate, is answered by the flash not being scheduled by anything.
+and no exception to carve. What decision 91 *did* add to the graph is `firmware.xvf3800.image`, and
+it is a verified download.
+
+**That changed once more when the write itself became a step in the graph.**
+`firmware.xvf3800.written` is an ordinary resource now, behind two gates and a person's agreement, and
+it can brick the microphone unit. It sits with the array and not in the last phase, because §5.5's
+clause is about writes after which nothing remote can reach the frame, and this one leaves the frame
+itself untouched. It runs ahead of the mixer values, which are read on whatever firmware answers.
 
 | # | Phase | Resources (in order) |
 | ---: | --- | --- |
-| 1 | **Agent root** | `agent.version` |
-| 2–3 | **Display — §5.5 carve-out, earliest possible slot** | `boot.cmdline.fbcon-rotate` · `boot.config.dtoverlay-waveshare-panel` |
-| 4–5 | **Agent roots — identity and adoption** | `agent.keypair` · `agent.adoption` |
-| 6–23 | **Package set** | `pkg.labwc` · `pkg.chromium` · `pkg.wireplumber` · `pkg.pipewire-alsa` · `pkg.wlr-randr` · `pkg.xdg-desktop-portal` · `pkg.xdg-desktop-portal-gtk` · `pkg.gstreamer1.0-tools` · `pkg.gstreamer1.0-plugins-base` · `pkg.gstreamer1.0-libcamera` · `pkg.gstreamer1.0-pipewire` · `pkg.libspa-0.2-libcamera.absent` · `pkg.dfu-util` · `pkg.git` · `pkg.grim` · `pkg.unattended-upgrades` · `tool.xvf-host.installed` · `firmware.xvf3800.image` |
-| 24–38 | **System configuration** | `system.timezone` · `system.locale` · `user.framelink.supplementary-groups` · `boot.autologin.getty-tty1` · `mount.tmp.tmpfs` · `journal.storage-persistent` · `swap.zram-active` · `swap.no-file-backed` · `apt.auto-upgrades-enabled` · `apt.unattended-upgrades.allowed-origins` · `audio.modprobe.snd-usb-audio-index` · `unit.cpu-performance.content` · `unit.cpu-performance.enabled` · `cpu.governor.performance` · `identity.hostname` |
-| 39–48 | **Session and kiosk stack** (front-loaded per §2.7) | `session.bash-profile-exec-labwc` · `labwc.autostart.content` · `labwc.autostart.executable` · `labwc.rc-xml.touch-map` · `display.dsi2-transform` · `unit.xdg-desktop-portal.dropin-desktop` · `app.http.local-origin` · `unit.chromium-kiosk.content` · `unit.chromium-kiosk.enabled` · `unit.chromium-kiosk.running-matches-content` |
-| 49–54 | **Camera chain** | `wireplumber.conf.camera-monitors-disabled` · `unit.framelink-camera.content` · `unit.framelink-camera.enabled` · `portal.permission-store.camera` · `portal.camera-interface-published` · `camera.pipewire-node.framelink-cam` |
-| 55–62 | **Audio state** | `audio.xvf3800.gpo-x0d31-amp-enable` · `audio.mixer.pcm0-playback-switch` · `audio.mixer.pcm1-playback-switch` · `audio.wireplumber.playback-volume` · `audio.mixer.pcm0-playback-volume` · `audio.mixer.pcm1-playback-volume` · `audio.mixer.headset-capture-volume` · `audio.alsa.stored-state` |
-| 63–76 | **Product layer** | `kiosk.binary.pinned-release` · `kiosk.offline-cache.dir` · `kiosk.config.immich-url` · `kiosk.config.immich-api-key` · `kiosk.config.offline-mode-enabled` · `kiosk.config.offline-asset-count` · `kiosk.listen-address` · `kiosk.process.supervised` · `app.config.identity` · `app.config.room` · `app.config.livekit-url` · `app.config.livekit-token` · `app.config.immich-kiosk-url` · `gpio.button.line` |
-| 77–80 | **Brick-capable, unbootable risk — last** | `boot.config.camera-auto-detect` · `boot.config.dtoverlay-vc4-kms-v3d-noaudio` · `boot.cmdline.wifi-regdom` · `eeprom.config` |
+| 1 | **The gate** | `agent.version` |
+| 2–4 | **Display — §5.5 carve-out, earliest possible slot** | `boot.config.dtoverlay-waveshare-panel` · `boot.cmdline.fbcon-rotate` · `stage.screen-owner` |
+| 5–11 | **The agent itself: identity, its log, its own service, adoption** | `agent.keypair` · `journal.storage-persistent` · `unit.fl-agent.content` · `unit.fl-agent.enabled` · `unit.fl-agent.running-matches-content` · `agent.adoption` · `agent.device-name` |
+| 12–26 | **Package set** | `pkg.labwc` · `pkg.chromium` · `pkg.wireplumber` · `pkg.pipewire-alsa` · `pkg.wlr-randr` · `pkg.xdg-desktop-portal` · `pkg.xdg-desktop-portal-gtk` · `pkg.gstreamer1.0-tools` · `pkg.gstreamer1.0-plugins-base` · `pkg.gstreamer1.0-libcamera` · `pkg.gstreamer1.0-pipewire` · `pkg.libspa-0.2-libcamera.absent` · `pkg.dfu-util` · `pkg.grim` · `pkg.unattended-upgrades` |
+| 27–41 | **System configuration** | `system.timezone` · `system.locale` · `swap.zram-active` · `swap.no-file-backed` · `user.framelink.supplementary-groups` · `boot.autologin.getty-tty1` · `mount.tmp.tmpfs` · `apt.auto-upgrades-enabled` · `apt.unattended-upgrades.allowed-origins` · `apt.daily-timers.enabled-and-active` · `identity.hostname` · `audio.modprobe.snd-usb-audio-index` · `unit.cpu-performance.content` · `unit.cpu-performance.enabled` · `cpu.governor.performance` |
+| 42–52 | **Session and kiosk stack** (front-loaded per §2.7) | `session.bash-profile-exec-labwc` · `labwc.autostart.content` · `labwc.autostart.executable` · `labwc.rc-xml.touch-map` · `display.dsi2-transform` · `unit.xdg-desktop-portal.dropin-desktop` · `app.http.local-origin` · `unit.chromium-kiosk.content` · `unit.chromium-kiosk.enabled` · `unit.chromium-kiosk.running-matches-content` · `stage.page-rendered` |
+| 53–58 | **Camera chain** | `wireplumber.conf.camera-monitors-disabled` · `unit.framelink-camera.content` · `unit.framelink-camera.enabled` · `portal.permission-store.camera` · `portal.camera-interface-published` · `camera.pipewire-node.framelink-cam` |
+| 59–72 | **Product layer: slideshow and app settings** | `kiosk.binary.pinned-release` · `kiosk.offline-cache.dir` · `kiosk.config.immich-url` · `kiosk.config.immich-api-key` · `kiosk.config.albums` · `kiosk.config.offline-mode-enabled` · `kiosk.config.offline-asset-count` · `kiosk.listen-address` · `kiosk.process.supervised` · `app.config.identity` · `app.config.room` · `app.config.livekit-url` · `app.config.livekit-token` · `app.config.immich-kiosk-url` |
+| 73–79 | **Microphone unit: tool, image and the firmware chain** | `tool.xvf-host.installed` · `firmware.xvf3800.image` · `firmware.xvf3800.recognised` · `firmware.xvf3800.authorised` · `firmware.xvf3800.consent` · `firmware.xvf3800.written` · `firmware.xvf3800.verified` |
+| 80–87 | **Audio state** | `audio.xvf3800.gpo-x0d31-amp-enable` · `audio.mixer.pcm0-playback-switch` · `audio.mixer.pcm1-playback-switch` · `audio.wireplumber.playback-volume` · `audio.mixer.pcm0-playback-volume` · `audio.mixer.pcm1-playback-volume` · `audio.mixer.headset-capture-volume` · `audio.alsa.stored-state` |
+| 88 | **Call button** | `gpio.button.line` |
+| 89–92 | **Brick-capable, unbootable risk — last** | `boot.config.camera-auto-detect` · `boot.config.dtoverlay-vc4-kms-v3d-noaudio` · `boot.cmdline.wifi-regdom` · `eeprom.config` |
 
-**`identity.hostname` moved out of the last phase, from 75 to 37 — 38 since decision 91.** It was scheduled there because
+**Not in the table: `pkg.git`**, the one entry on this page that is not built.
+
+**`stage.page-rendered` stands ahead of the rest of what lives in the login session, on purpose.** When
+the page fails, the session is held down, and that makes some of the entries behind it wrong too.
+Repairing those first would spend the frame's restarts on consequences.
+
+**`identity.hostname` moved out of the last phase.** It was scheduled there because
 the trap made its Act a `/boot/firmware` write; with the trap disproved the Act is `hostnamectl`
-plus an `/etc/hosts` rewrite and the resource is not brick-capable at all. Its new slot is the end
-of system configuration, immediately before the session and kiosk stack, so the frame is answering
-to its own name — and resolving that name to loopback — before anything binds to it. The shift
-cancels out at the tail: removing one resource from the final phase and adding one ahead of it left
-`boot.config.camera-auto-detect`, `boot.config.dtoverlay-vc4-kms-v3d-noaudio` and
-`boot.cmdline.wifi-regdom` where they already were, and the last phase is four resources rather than
-five.
-
-**`audio.wireplumber.playback-volume` then moved everything after the audio phase by one, and the
-row labels above did not follow it.** It was added when the mixer revert was measured (decision 80),
-and it lands inside the audio phase — so the two rows below it each start one later than they used
-to. **Decision 90 then removed `firmware.xvf3800.version` from position 54 and moved everything after
-it back by one again**, and **decision 91 added `firmware.xvf3800.image` at position 23 and moved
-everything after *that* forward by one**, which is where the numbers in the table come from. The
-labels say what the membership says: the product layer is 63–76 and the final phase 77–80, which is
-where `boot.config.camera-auto-detect`, `boot.config.dtoverlay-vc4-kms-v3d-noaudio`,
-`boot.cmdline.wifi-regdom` and `eeprom.config` actually sit, and the positions prose elsewhere in this
-document cites have been moved with them. The arithmetic is checkable rather than asserted: the rows'
-memberships sum to 80 with no gap and no overlap, and 80 is what `CatalogDocument.Parse` counts in
-this file — a test compares the two, so a row label that drifts from its membership fails the
-suite rather than sitting here being wrong.
+plus an `/etc/hosts` rewrite and the resource is not brick-capable at all. Its slot is in system
+configuration, ahead of the session and kiosk stack, so the frame is answering
+to its own name — and resolving that name to loopback — before anything binds to it.
 
 **What moving the display early costs elsewhere.** Three things get worse, and they are worth naming
 rather than smoothing over.
 
 1. **Both boot files now have writers at opposite ends of the order.** `boot.cmdline.fbcon-rotate`
-   runs 2nd and `boot.cmdline.wifi-regdom` 79th, editing the *same single line* of `cmdline.txt`;
-   `boot.config.dtoverlay-waveshare-panel` runs 3rd while `boot.config.camera-auto-detect` and
-   `boot.config.dtoverlay-vc4-kms-v3d-noaudio` run 77th and 78th in `config.txt`. The catalog already
+   runs 3rd and `boot.cmdline.wifi-regdom` 91st, editing the *same single line* of `cmdline.txt`;
+   `boot.config.dtoverlay-waveshare-panel` runs 2nd while `boot.config.camera-auto-detect` and
+   `boot.config.dtoverlay-vc4-kms-v3d-noaudio` run 89th and 90th in `config.txt`. The catalog already
    asked for one line-aware editor shared by every boot-partition resource; that is now a hard
    requirement rather than good practice, because the late writer must merge into a file the early
    writer has already changed and neither may re-serialise from a stale read.
 2. **The display lines are now upstream of every apt operation in the provision.** They land at
-   positions 2–3, while `pkg.*` runs 6–22 and `apt.auto-upgrades-enabled` at 31. `raspi-firmware`,
+   positions 2–3, while `pkg.*` runs 12–26 and `apt.auto-upgrades-enabled` at 34. `raspi-firmware`,
    `raspberrypi-sys-mods` and the kernel packages carry postinst hooks that regenerate `config.txt`
    and `cmdline.txt`, so the display group is exposed to a clobber for the whole remaining provision
    instead of being written after everything that could rewrite it. Level-triggered convergence
@@ -1211,7 +1356,7 @@ rather than smoothing over.
    the one respect in which the literal §5.5 ordering was genuinely safer. It is the same interaction
    already listed as suspected-revert item 7, now with a much longer exposure window.
 3. **The riskiest write happens before persistent logging exists.** `journal.storage-persistent` sits
-   at position 28, so the boot-partition writes at 2–3 run while the journal is still volatile and a
+   at position 6, as early as the display and the frame's identity allow, so the boot-partition writes at 2–3 run while the journal is still volatile and a
    failed boot takes its own evidence with it. What makes that acceptable is the agent's own progress
    journal under `/var/lib/fl-agent` ([§2.1](../version2.md)), which is on disk and survives — but for
    these two resources it is the *only* post-mortem, so it has to be flushed before the reboot rather

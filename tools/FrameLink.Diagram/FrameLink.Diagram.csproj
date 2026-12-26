@@ -5,7 +5,7 @@
 
     A development tool, never shipped and never invoked by a build. It builds the real
     catalog — the same DeviceCatalog.Build the agent runs — and renders
-    reference/reconcile-dag.md from it. A hand-drawn picture of 81 resources is wrong the
+    reference/reconcile-dag.md from it. A hand-drawn picture of this many resources is wrong the
     day after it is drawn; this one cannot be, because nothing in it is typed.
 
     Split the same way tools/FrameLink.Upstream and tools/FrameLink.Parity are split, for

@@ -204,7 +204,7 @@ public sealed class KioskOfflineCacheResource : IResource
 /// <summary>One of the settings the child's environment carries.</summary>
 /// <remarks>
 /// Four of them are guide 9's Compose file, carried across. The fifth,
-/// <c>kiosk.config.albums</c>, is not in guide 9 and not in the resource catalog: guide 9's
+/// <c>kiosk.config.albums</c>, does not come from guide 9: guide 9's
 /// Compose file never scoped selection at all, which is a gap rather than a decision, and the
 /// frame it was measured on could not have worked without it.
 /// </remarks>
@@ -733,7 +733,7 @@ public sealed class KioskSupervisedResource : IResource
 /// the point of the block: step 1 installed Docker Engine, step 2's Compose file and
 /// <c>chown 65532</c> described a container, and step 3 started one. Step 4's <c>HTTP 200</c> check
 /// is the only part that describes device state, and it is <c>kiosk.process.supervised</c>. The
-/// ninth, <c>kiosk.config.albums</c>, comes from neither guide 9 nor the resource catalog — see
+/// ninth, <c>kiosk.config.albums</c>, does not come from guide 9 — see
 /// <see cref="KioskConfigResource"/>.
 /// </remarks>
 public static class KioskCatalog

@@ -133,6 +133,17 @@ public static class DiagramDocument
         text.Append("does, and it is the whole reason the graph exists — `Blocked(dependency)` is a derived\n");
         text.Append("fact rather than a claim somebody maintained by hand.\n\n");
 
+        text.Append("**One arrow is never drawn, because every resource has it.** `");
+        text.Append(model.Root.Name);
+        text.Append("` is the gate:\n");
+        text.Append("until the frame runs exactly the version its Fleet Manager serves, the other ");
+        text.Append(N(model.Count - 1));
+        text.Append(" are not\nlooked at and not acted on ([decision 95](../version2.md)). Where this page says that a\n");
+        text.Append("resource waits for nothing, it means nothing besides the gate. Only\n");
+        text.Append(string.Join(" and ", model.WhileRootIsUnanswered.Select(node => "`" + node.Name + "`")));
+        text.Append(" may run\nwhile the Fleet Manager gives no answer at all, because without them nobody could see the\n");
+        text.Append("frame waiting. When the versions are known to differ, those wait as well.\n\n");
+
         text.Append("**The walk is one sequential `foreach` over the order in §3.** No parallelism, no\n");
         text.Append("re-sorting, no arrival-order tie-break: the sort runs once at construction, ties break on\n");
         text.Append("declaration index, and the result is a `List`. Same build, same hardware, same route\n");
@@ -191,7 +202,7 @@ public static class DiagramDocument
         text.Append("Areas, and which areas they wait on. An edge label is how many resource-level\n");
         text.Append("dependencies it stands for; self-edges are left out because an area waiting on itself is\n");
         text.Append("not a fact about the shape. An area with no arrow at either end holds only resources that\n");
-        text.Append("wait on nothing and that nothing waits on.\n\n");
+        text.Append("wait for the gate alone and that nothing waits for.\n\n");
 
         var pairs = new Dictionary<string, int>(StringComparer.Ordinal);
         var order = new List<(string From, string To)>();
@@ -258,6 +269,16 @@ public static class DiagramDocument
             text.Append(". `");
             text.Append(node.Name);
             text.Append('`');
+
+            if (node == model.Root)
+            {
+                text.Append(" (the gate: everything below waits for it)");
+            }
+
+            if (model.WhileRootIsUnanswered.Contains(node))
+            {
+                text.Append(" (also runs while the gate has no answer)");
+            }
 
             if (node.DependsOn.Count > 0)
             {
@@ -367,20 +388,15 @@ public static class DiagramDocument
         text.Append(string.Join(", ", silent.Select(area => "`" + area + "`")));
         text.Append(". Nothing in them declares a\n");
         text.Append("dependency, so there is no picture to draw — every resource in them is reached at its\n");
-        text.Append("position in §3 with nothing gating it.\n\n");
+        text.Append("position in §3 as soon as the gate is open.\n\n");
 
         text.Append("---\n\n");
     }
 
     private static void WholeGraph(StringBuilder text, CatalogModel model)
     {
-        var connected = model.Nodes
-            .Where(node => node.DependsOn.Count > 0 || node.Dependents.Count > 0)
-            .ToList();
-
-        var isolated = model.Nodes
-            .Where(node => node.DependsOn.Count == 0 && node.Dependents.Count == 0)
-            .ToList();
+        var connected = model.Nodes.Where(CatalogModel.Touches).ToList();
+        var isolated = model.OnlyBehindTheRoot;
 
         text.Append("## 5. The whole graph in one picture\n\n");
 
@@ -388,7 +404,7 @@ public static class DiagramDocument
         text.Append(N(connected.Count));
         text.Append(" of the catalog's\n");
         text.Append(N(model.Count));
-        text.Append(" resources touch an edge; the other ");
+        text.Append(" resources touch an edge besides the gate's; ");
         text.Append(N(isolated.Count));
         text.Append(" are listed underneath rather than drawn, because a\n");
         text.Append("node with no arrows is a row in §3 and not a shape. Boxes group by area. Use §2 and §4\n");
@@ -398,9 +414,7 @@ public static class DiagramDocument
 
         foreach (var area in model.Areas)
         {
-            var members = model.InArea(area)
-                .Where(node => node.DependsOn.Count > 0 || node.Dependents.Count > 0)
-                .ToList();
+            var members = model.InArea(area).Where(CatalogModel.Touches).ToList();
 
             if (members.Count == 0)
             {
@@ -435,8 +449,9 @@ public static class DiagramDocument
 
         text.Append("**Not drawn — ");
         text.Append(Count(isolated.Count, "resource"));
-        text.Append(" with no edge in either direction.** They wait on nothing and\n");
-        text.Append("nothing waits on them, so their position in §3 is the whole of what there is to say:\n\n");
+        text.Append(" with no edge besides the gate's.** They wait for `");
+        text.Append(model.Root.Name);
+        text.Append("` alone\nand nothing waits for them, so their position in §3 is the whole of what there is to say:\n\n");
 
         foreach (var node in isolated)
         {
@@ -455,22 +470,22 @@ public static class DiagramDocument
         var edges = model.Edges.Count();
         var declaring = model.Nodes.Count(node => node.DependsOn.Count > 0);
         var dependedOn = model.Nodes.Count(node => node.Dependents.Count > 0);
-        var isolated = model.Nodes.Count(node => node.DependsOn.Count == 0 && node.Dependents.Count == 0);
+        var isolated = model.OnlyBehindTheRoot.Count;
         var chain = model.LongestChain();
 
         text.Append("## 6. What the shape says\n\n");
 
         text.Append("| | |\n|---|---|\n");
         Row(text, "Resources in the catalog", model.Count);
-        Row(text, "Dependency edges", edges);
+        Row(text, "Dependency edges, the gate's not counted", edges);
         Row(text, "Resources that declare at least one dependency", declaring);
-        Row(text, "Resources something else waits on", dependedOn);
-        Row(text, "Resources with no edge in either direction", isolated);
+        Row(text, "Resources something else waits on, the gate not counted", dependedOn);
+        Row(text, "Resources that wait for the gate alone and that nothing waits for", isolated);
         Row(text, "Areas", model.Areas.Count);
         Row(text, "Longest chain, in resources", chain.Count);
         text.Append('\n');
 
-        text.Append("**The graph is wide, not deep.** The longest chain in it is ");
+        text.Append("**Behind the gate the graph is wide, not deep.** The longest chain in it is ");
         text.Append(Count(chain.Count, "resource"));
         text.Append(" long:\n\n");
 
@@ -487,12 +502,12 @@ public static class DiagramDocument
         text.Append("**What most things wait on.** *Waiting on it directly* counts the resources that name it\n");
         text.Append("in `dependsOn`; *blocked behind it* counts everything that can never be attempted while it\n");
         text.Append("is not `InSync`, which is the number that matters when one has escalated and the frame has\n");
-        text.Append("stopped acting.\n\n");
+        text.Append("stopped acting. The first row is the gate, which nobody has to name.\n\n");
 
         text.Append("| Position | Resource | Waiting on it directly | Blocked behind it |\n|---|---|---|---|\n");
 
         foreach (var node in model.Nodes
-            .Where(node => node.Dependents.Count > 0)
+            .Where(node => node == model.Root || node.Dependents.Count > 0)
             .OrderByDescending(model.BlockedBehind)
             .ThenBy(node => node.Position)
             .Take(BlockerRows))
@@ -502,7 +517,7 @@ public static class DiagramDocument
             text.Append(" | `");
             text.Append(node.Name);
             text.Append("` | ");
-            text.Append(N(node.Dependents.Count));
+            text.Append(N(node == model.Root ? model.Count - 1 : node.Dependents.Count));
             text.Append(" | ");
             text.Append(N(model.BlockedBehind(node)));
             text.Append(" |\n");

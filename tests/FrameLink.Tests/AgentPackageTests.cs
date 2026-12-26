@@ -7,7 +7,7 @@ using FrameLink.Protocol;
 namespace FrameLink.Tests;
 
 /// <summary>
-/// The catalog's package block — <c>pkg.*</c>, positions 6–22.
+/// The catalog's package block — <c>pkg.*</c>.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -55,8 +55,8 @@ public sealed class AgentPackageTests
     [Fact]
     public void The_block_is_exactly_the_packages_the_catalog_lists_in_the_order_it_lists_them()
     {
-        // The count is the acceptance criterion for this migration: positions 6–22 are seventeen
-        // entries, of which `pkg.git` is superseded by the pinned-fetch pattern (open question 3)
+        // The count is the acceptance criterion for this migration: the guides named seventeen
+        // programs, of which `pkg.git` is superseded by the pinned-fetch pattern (open question 3)
         // and `tool.xvf-host.installed` is not an apt package at all.
         var built = PackageCatalog.Build(new AptPackages(new FakeDebian()));
 

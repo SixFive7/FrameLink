@@ -401,31 +401,16 @@ def _derive_next_actions(data: dict[str, Any], facts: dict[str, Any]) -> list[st
     implemented, total = ledger.get("implemented"), ledger.get("catalogTotal")
     verified = ledger.get("hardwareVerifiedCount")
     if implemented is not None and total is not None:
-        # The agent's graph is allowed to exceed the catalog - kiosk.config.albums is in the
-        # graph and deliberately not in reference/resource-catalog.md - so this says which
-        # number is which rather than subtracting one from the other and printing "80 of 79".
-        #
-        # It also stops short of saying "all N catalog resources are implemented", which was
-        # false: pkg.git is in the catalog and deliberately not in the graph, so the excess is a
-        # net of two-not-in-the-catalog less one-not-in-the-graph. The two numbers are stated and
-        # the reader is sent to the assertion that names the memberships, rather than being given
-        # a subtraction dressed up as a census.
-        scope = (
-            f"the agent's graph carries {implemented} resources against the catalog's {total} "
-            f"({implemented - total} net beyond it; AgentResourceGraphTests names which)"
-            if implemented > total
-            else f"{implemented} of {total} catalog resources are implemented"
-        )
         actions.append(
-            f"THE FRONTIER (M3): {scope}, and {verified} of {implemented} can still be shown to "
-            "have been reboot-verified on hardware. That is a floor, not a census - the mule has "
-            "reached full convergence, and what is thin is the evidence retained for each row, "
-            "not the convergence. Re-establish it against a freshly flashed card, and watch it "
-            "on the panel."
+            f"THE FRONTIER (M3): {progress.describe_scope(ledger)}, and {verified} of "
+            f"{implemented} can still be shown to have been reboot-verified on hardware. That is "
+            "a floor, not a census - the mule has reached full convergence, and what is thin is "
+            "the evidence retained for each row, not the convergence. Re-establish it against a "
+            "freshly flashed card, and watch it on the panel."
         )
-        if implemented < total:
+        if ledger.get("remaining"):
             actions.append(
-                f"Finish the catalog: {total - implemented} resources are still unimplemented. "
+                f"Finish the catalog: {ledger['remaining']} resources are still unimplemented. "
                 "reference/resource-catalog.md is the spec; the count above is read from the "
                 "assertion in tests/FrameLink.Tests/AgentResourceGraphTests.cs, which goes red "
                 "when the graph and the catalog disagree."

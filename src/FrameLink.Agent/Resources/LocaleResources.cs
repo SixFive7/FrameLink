@@ -570,7 +570,7 @@ public sealed class WifiRegulatoryDomainResource : IResource
         }
 
         // Read here and not at Observe time. The rotation resource writes this same single line
-        // from position 2, so re-serialising from an earlier read is precisely how the late writer
+        // much earlier, so re-serialising from an earlier read is precisely how the late writer
         // would delete the early writer's parameter.
         var current = _files.ReadText(BootConfigText.CmdlinePath);
         var token = TokenPrefix + desired;

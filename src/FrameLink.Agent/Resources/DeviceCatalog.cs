@@ -199,54 +199,34 @@ public sealed record DeviceCatalogContext
 /// </summary>
 /// <remarks>
 /// <para>
-/// <b>M3 is complete: this is the whole catalog, and then some.</b>
-/// <c>reference/resource-catalog.md</c> enumerates <b>81</b> resources, of which <b>80 are
-/// implementable</b> and all 80 are here. <c>pkg.git</c> is the one that is not, and it is an
-/// exclusion rather than a gap — open question 3's adopted reading obtains <c>xvf_host</c> as a
-/// pinned, checksum-verified upstream artifact rather than a clone, and the catalog says outright
-/// that "if it does not, this resource disappears". <b>Ten</b> resources here are <i>not</i> in
-/// the catalog: <c>agent.device-name</c>, the display name the Fleet Manager assigns at adoption,
-/// which the cross-guide section never enumerated; <c>kiosk.config.albums</c>, which scopes what
-/// the slideshow selects from and which neither guide 9 nor the catalog ever had — a gap the frame
-/// proved by finding no photographs at all; <c>apt.daily-timers.enabled-and-active</c>, the timers
-/// that run the unattended upgrade the catalog only ever configured; the four
-/// <c>firmware.xvf3800.flash.*</c> rungs, which are the operator's later decision to make the
-/// array write steps in the DAG rather than an operation beside it; and the three
-/// <c>unit.fl-agent.*</c> resources, which reconcile the unit that starts the reconciler.
-/// <b>So the shipped count is 90</b>, and the arithmetic is 80 catalog entries plus those ten.
+/// <b>This is the whole of <c>reference/resource-catalog.md</c>, less one entry.</b>
+/// <c>pkg.git</c> is the one that is not here, and it is an exclusion rather than a gap — open
+/// question 3's adopted reading obtains <c>xvf_host</c> as a pinned, checksum-verified upstream
+/// artifact rather than a clone, and the catalog says outright that "if it does not, this resource
+/// disappears". Nothing here is missing from that page. It is a rule and not an observation:
+/// <c>AgentResourceGraphTests</c> compares the two in both directions, so a resource added below
+/// needs its entry in the page on the same commit, and the other way round.
 /// </para>
 /// <para>
-/// <b>The two totals are read, never typed.</b> 81 is what <c>CatalogDocument.Parse</c> counts in
-/// the catalog file and what <c>ParityHarnessTests</c> asserts; 90 is <c>graph.Count</c> in
-/// <c>AgentResourceGraphTests</c>, and the harness's progress ledger reads both back out of those
-/// two files rather than carrying its own copy. The graph exceeding the catalog is legitimate and
-/// is the reason the ledger reports a <c>beyondCatalog</c> figure at all: it is the <i>net</i> —
-/// ten resources the catalog does not carry, less the one it carries and this does not — and not a
-/// count of either set.
+/// <b>No count and no position is written down in this file.</b> Both used to be, and both were
+/// wrong within weeks. The counts are asserted in <c>AgentResourceGraphTests</c> and
+/// <c>ParityHarnessTests</c>, where the harness's progress ledger reads them, and the positions are
+/// in <c>reference/reconcile-dag.md</c>, which is rendered from this list.
 /// </para>
 /// <para>
 /// <b>Declaration order is the tie-break</b> in <see cref="ResourceGraph"/>, so the order below
-/// is the order a bare frame converges in, and it follows the catalog's own proposed ordering
-/// wherever the two can agree. One place it deliberately does not.
+/// is the order a bare frame converges in. The catalog's ordering table states the same order, name
+/// by name, and a test holds it to that.
 /// </para>
 /// <para>
-/// It is <c>journal.storage-persistent</c>, which the catalog schedules 28th and which runs here
-/// as early as it can instead. A volatile journal is what made the August 2026 failure chain
-/// invisible for days, and everything below it is worth having a record of.
-/// </para>
-/// <para>
-/// <b>The display used to be the second, and is not one any more.</b> §5.5 would schedule a
-/// <c>/boot/firmware</c> write last, and this code put the two display resources at positions 2–3
-/// against that — because a frame that provisions with a dark panel has no honesty mechanism at
-/// all, measured on the mule 2026-08-15, where a stock image has no framebuffer and every console
-/// write succeeds invisibly. The catalog has since adopted the same carve-out as Exception 1 of
-/// its ordering table (decision 46), which schedules
-/// <c>boot.config.dtoverlay-waveshare-panel</c> <b>3rd of 80</b> and
-/// <c>boot.cmdline.fbcon-rotate</c> 2nd, ahead of <c>agent.keypair</c> and <c>agent.adoption</c>.
-/// So the two now agree and the deviation is against §5.5 alone, whose other three mitigations pay
-/// for it (<see cref="BootPartitionGuard"/>). The two display resources depend on nothing else,
-/// which is the point: lighting the panel needs no package, no session and no adoption, and a
-/// pending frame has to be able to show its own fingerprint (§3.3).
+/// <b>The display comes before everything a frame can do without it.</b> §5.5 would schedule a
+/// <c>/boot/firmware</c> write last, and the two display resources are written first against that —
+/// because a frame that provisions with a dark panel has no honesty mechanism at all, measured on
+/// the mule 2026-08-15, where a stock image has no framebuffer and every console write succeeds
+/// invisibly (decision 46). §5.5's other three mitigations pay for it
+/// (<see cref="BootPartitionGuard"/>). The two name no dependency, which is the point: lighting the
+/// panel needs no package, no session and no adoption, and a pending frame has to be able to show
+/// its own fingerprint (§3.3).
 /// </para>
 /// <para>
 /// <b>Everything waits for <c>agent.version</c>, and nothing here says so resource by resource</b>
@@ -275,12 +255,12 @@ public static class DeviceCatalog
 
         return
         [
-            // Position 1, and the root of the graph (§2.8, decision 95). No resource below names
+            // The root of the graph (§2.8, decision 95). No resource below names
             // it: BuildGraph makes every one of them wait for it, so a resource added here later
             // cannot forget to.
             new AgentVersionResource(context.RunningVersion, context.Version),
 
-            // Positions 2–3, so that everything after them can be watched happening.
+            // As early as anything can be, so that everything after them can be watched happening.
             new DisplayPanelOverlayResource(context.Files, guard, context.Display, context.Log),
             new ConsoleRotationResource(context.Files, guard, context.Log),
 
@@ -289,16 +269,15 @@ public static class DeviceCatalog
             // Everything below reports to somebody through this screen.
             new ScreenOwnerResource(context.Screen),
 
-            // Position 5. The identity everything the Fleet Manager knows about this frame hangs
+            // The identity everything the Fleet Manager knows about this frame hangs
             // off, and the one resource whose failure a person has to resolve rather than the
             // agent — a regenerated keypair is a new device wearing the old frame's name (§3.3).
             new AgentKeypairResource(context.Store, context.Files, context.DeviceId),
 
-            // Ahead of its catalog slot, so that if anything below goes wrong there is a record of
-            // it. A volatile journal is what made the August 2026 failures invisible for days.
+            // This early so that if anything below goes wrong there is a record of it. A volatile
+            // journal is what made the August 2026 failures invisible for days.
             new JournalStorageResource(context.Files, context.Processes, context.SystemControl, context.Values),
 
-            // No position in the catalog document, which never carried these three:
             // `fl-agent.service` is written once by `fl-agent install` — or by `fl.py deploy` — and
             // never looked at again, which made it the one systemd unit this product installs that
             // nothing reconciled, and the one that starts the reconciler.
@@ -320,24 +299,23 @@ public static class DeviceCatalog
             new AgentUnitEnabledResource(context.SystemControl),
             new AgentUnitRunningResource(context.SystemControl),
 
-            // Position 5, the root of everything the Fleet Manager supplies a value for
-            // (decision 34).
+            // What everything the Fleet Manager supplies a value for waits for (decision 34).
             new AdoptionResource(context.Store, context.FleetAnswer),
             new DeviceNameResource(context.Store, context.DesiredDeviceName),
 
-            // Positions 6–22 of the catalog's own ordering: the package block, after the agent
-            // roots and ahead of system configuration. None of these depends on adoption, so a
+            // The package block, after the agent's own entries and ahead of system
+            // configuration. None of these depends on adoption, so a
             // pending frame still builds its kiosk stack — which is what §2.7's browser stage
             // needs in order to render the repair screen the pending frame is showing.
             .. PackageCatalog.Build(new AptPackages(context.Processes)),
 
-            // Positions 23–37, the system-configuration phase. `swap.zram-active` is a guide 5
-            // resource that the catalog's ordering places here rather than with the session, and
+            // The system-configuration phase. `swap.zram-active` is a guide 5 resource that
+            // belongs here rather than with the session, and
             // `boot.autologin.getty-tty1` has to precede everything user-scoped: the whole
             // user-unit layer hangs off that one drop-in, because there is no `enable-linger`
             // anywhere in this build.
 
-            // Positions 23–24, the head of the phase. Both are `locale.*` values the Fleet Manager
+            // The head of the phase. Both are `locale.*` values the Fleet Manager
             // owns and neither has a catalog default — a time zone and a keyboard belong to the
             // room the frame stands in — so both declare adoption and both leave the frame alone
             // until a value arrives.
@@ -346,13 +324,13 @@ public static class DeviceCatalog
 
             new SwapZramResource(context.Processes, context.SystemControl),
 
-            // Position 30, and the negative half of the resource above it. Separate because "there
+            // The negative half of the resource above it. Separate because "there
             // is no swap" and "swap is eating the card" are different diagnoses with different
             // fixes; dependent because asserting that nothing swaps to the card is only meaningful
             // once something else is providing the swap.
             new NoFileSwapResource(context.Processes, context.SystemControl),
 
-            // Position 25, and ahead of the autologin drop-in on purpose: a supplementary group
+            // Ahead of the autologin drop-in on purpose: a supplementary group
             // only reaches a process through a *new login session*, so the membership has to be
             // right before the session that will carry it is created.
             new UserGroupsResource(context.Processes, context.Session),
@@ -363,20 +341,19 @@ public static class DeviceCatalog
                 context.Processes,
                 context.Session),
 
-            // Position 27. Ahead of the session and the browser, because Chromium's whole working
+            // Ahead of the session and the browser, because Chromium's whole working
             // profile lives under /tmp and a frame that mounts it at the guide's 100 MB fallback
             // is a frame the browser fails on in ways nothing explains.
             new TmpfsMountResource(context.Files, context.Processes, context.SystemControl),
 
-            // Positions 31–32. Both hang off `pkg.unattended-upgrades`, which the package block
+            // Both hang off `pkg.unattended-upgrades`, which the package block
             // already installed: the machinery, then the switch that turns it on, then the policy
             // that says what it is allowed to install.
             new AptAutoUpgradesResource(context.Files, context.Processes, context.Values),
             new UnattendedUpgradesPolicyResource(context.Files, context.Processes, context.Values),
 
-            // No position of its own in the catalog document, which never had this entry: the two
-            // resources above reconcile apt's *configuration*, and nothing asserted that the timers
-            // which consume it are still running. A frame whose apt-daily.timer had been disabled or
+            // The two resources above reconcile apt's *configuration*, and nothing asserted that
+            // the timers which consume it are still running. A frame whose apt-daily.timer had been disabled or
             // masked reported a fully green apt block and silently stopped receiving security
             // updates — `reference/outside-the-dag-review.md` item 39, which the operator approved
             // closing. Declared here because it is read beside the two it completes; it takes no
@@ -386,7 +363,7 @@ public static class DeviceCatalog
 
             new HostnameResource(context.Files, context.Processes, context.Values, context.FallbackHostname),
 
-            // Guide 4 step 1, which the catalog schedules here rather than with the rest of the
+            // Guide 4 step 1, which is scheduled here rather than with the rest of the
             // audio block: it is a modprobe option, it takes effect only when the module loads,
             // and everything downstream — every `amixer -c 0`, `alsactl store`, the app's capture
             // device — is written against the array being card 0.
@@ -399,41 +376,41 @@ public static class DeviceCatalog
             new CpuGovernorUnitEnabledResource(context.SystemControl),
             new CpuGovernorResource(context.Files, context.Values),
 
-            // Positions 38–47: the session and kiosk stack, front-loaded per §2.7 so that the
+            // The session and kiosk stack, front-loaded per §2.7 so that the
             // browser stage exists as early as the DAG allows. Everything from here to the
             // Chromium unit lives in the login user's session.
             new BashProfileLabwcResource(context.Files, context.Processes, context.Session),
             .. KioskStack(context),
 
-            // Positions 54–61: the array firmware and then the audio state it validates. After
+            // The array firmware and then the audio state it validates. After
             // the session, deliberately — WirePlumber is the mixer's second owner and applies its
             // own stored device volume once the session starts, so a reading taken before that is
             // a reading of a value something else may still change (see SessionAudio).
             .. AudioCatalog.Build(context),
 
-            // Position 76, the last of the product layer. Guide 11 keeps only two resources and
+            // The last of the product layer. Guide 11 keeps only two resources and
             // this is the second of them; the daemon that used to hold this line is inside the
             // agent now (see ButtonWatch), so what is left on the device is the claim itself.
             new GpioButtonLineResource(context.Processes, context.Values, context.Button),
 
-            // Position 77, first of §5.5's last phase. Guide 6's, and it stays here rather than
+            // First of §5.5's last phase. Guide 6's, and it stays here rather than
             // moving up beside the rest of the camera chain: the display group is the only
             // carve-out from "brick-capable last", and a camera that appears twenty minutes later
             // costs nothing, where a dark panel costs §2.7's whole honesty mechanism.
             new CameraAutoDetectResource(context.Files, guard, context.Session, context.Log),
 
-            // Position 78, in §5.5's last phase with the other brick-capable boot-partition
+            // In §5.5's last phase with the other brick-capable boot-partition
             // writes. It is guide 4's, and it is here rather than beside its siblings because a
             // `/boot/firmware` write is scheduled by risk rather than by subject.
             new HdmiAudioOffResource(context.Files, guard, context.Log),
 
-            // Position 79. The second writer of `cmdline.txt`'s single line — the first is the
-            // console rotation, seventy-five positions earlier — so it goes through the same
+            // The second writer of `cmdline.txt`'s single line — the first is the console
+            // rotation, almost the whole list earlier — so it goes through the same
             // line-aware editor and reads the file at Act time rather than re-serialising from
             // anything older.
             new WifiRegulatoryDomainResource(context.Files, guard, context.Processes, context.Values, context.Log),
 
-            // Position 80, and last of everything by recovery cost: a bad EEPROM write is the one
+            // Last of everything by recovery cost: a bad EEPROM write is the one
             // change on this frame that no software can put back.
             new EepromConfigResource(context.Processes, context.Files, context.Store, guard, context.Log),
         ];
@@ -460,7 +437,7 @@ public static class DeviceCatalog
             new LabwcTouchMapResource(context.Files, context.Session),
             new DisplayTransformResource(context.Session, autostart),
 
-            // Position 43. A guide 6 resource that the catalog schedules with the session rather
+            // A guide 6 resource that is scheduled with the session rather
             // than with the camera chain, because it is a user-unit drop-in like everything else
             // here and because the interface it unlocks is what the chain below is for. The kiosk
             // workstream left it for the camera block deliberately.
@@ -480,14 +457,14 @@ public static class DeviceCatalog
             // would spend this frame's reboots on consequences.
             new PageRenderedResource(context.Page),
 
-            // Positions 48–53, the camera chain. It sits after the browser and before the product
+            // The camera chain. It sits after the browser and before the product
             // layer, and its own order is the catalog's: switch WirePlumber's camera hunting off
             // first, then create the one node, then the portal that hands it to Chromium, and only
             // then assert that the node is actually there — which is the assertion that exists
             // because the unit reports `active` while the camera is dead.
             .. CameraChain(context),
 
-            // Positions 62–69, the head of the product layer: guide 9's whole block. This is where
+            // The head of the product layer: guide 9's whole block. This is where
             // Docker leaves the frame — the Engine, the Compose plugin, containerd, the docker0
             // bridge and docker-selfheal existed to keep one process running, and the agent is that
             // process's parent instead. Ahead of app.config.* because app.config.immich-kiosk-url
@@ -586,8 +563,14 @@ public static class DeviceCatalog
     /// <summary>
     /// Builds the set, roots it at <c>agent.version</c> and validates its ordering (§2.2).
     /// </summary>
-    public static ResourceGraph BuildGraph(DeviceCatalogContext context) => new(
-        Build(context),
+    public static ResourceGraph BuildGraph(DeviceCatalogContext context) => Graph(Build(context));
+
+    /// <summary>
+    /// The same, for a set that was already built. The diagram uses it, so that what it draws and
+    /// what it compares with come from one build.
+    /// </summary>
+    public static ResourceGraph Graph(IReadOnlyList<IResource> declared) => new(
+        declared,
         AgentVersionResource.ResourceName,
         WhileVersionIsUnanswered);
 }

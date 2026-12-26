@@ -235,15 +235,10 @@ public sealed class AgentResourceGraphTests
         using var files = new TemporaryFiles();
         var graph = DeviceCatalog.BuildGraph(Context(files));
 
-        // <b>The whole catalog.</b> `reference/resource-catalog.md` enumerates 80 resources, one of
-        // which — `pkg.git` — open question 3's adopted reading deletes, because `xvf_host` arrives
-        // as a pinned checksum-verified artifact rather than a clone and guide 10's other use of
-        // git went with the embedded app. That leaves 79 implementable entries, all of them here.
-        // Two shipped resources are *not* in the catalog: `agent.device-name`, the display name the
-        // Fleet Manager assigns at adoption, which the cross-guide section never enumerated; and
-        // `kiosk.config.albums`, which scopes what the slideshow selects from and which neither
-        // guide 9's Compose file nor the catalog ever had — a gap the frame proved by finding no
-        // photos at all. 79 catalog entries plus those two is the arithmetic.
+        // <b>The whole catalog, less `pkg.git`</b>, which open question 3's adopted reading deletes:
+        // `xvf_host` arrives as a pinned checksum-verified artifact rather than a clone, and guide
+        // 10's other use of git went with the embedded app. What follows is how the number got here,
+        // and the harness's progress ledger reads it out of the assertion below.
         //
         // It was 80 until decision 90 removed `firmware.xvf3800.version`: a firmware version has no
         // Act that can succeed, because the only one is a DFU write, and a resource that cannot act
@@ -399,7 +394,9 @@ public sealed class AgentResourceGraphTests
     /// parses <c>reference/resource-catalog.md</c> — the same headings a reader counts — so a
     /// resource added to the document and not to the code, or dropped from the code and left in
     /// the document, fails here rather than being noticed by somebody diffing two lists by eye.
-    /// The one exclusion and the one addition are named individually, so neither can widen quietly.
+    /// The one exclusion is named, so it cannot widen quietly, and there is no list of additions:
+    /// twelve resources once shipped without an entry, each with a good reason written down here,
+    /// and the page people read said nothing about any of them.
     /// </remarks>
     [Fact]
     public void The_shipped_catalog_is_exactly_the_catalog_document_minus_its_one_exclusion()
@@ -409,53 +406,8 @@ public sealed class AgentResourceGraphTests
         // resource disappears". Guide 10's other use of git went with the embedded app.
         var excluded = new[] { PackageResource.Prefix + "git" };
 
-        // Not in the document, and both named individually so neither can widen quietly.
-        //
-        // `agent.device-name` — the display name the Fleet Manager assigns at adoption. The
-        // cross-guide section enumerates the keypair, the version and the adoption record, and
-        // never enumerated this one.
-        //
-        // `kiosk.config.albums` — which albums the slideshow draws from. The document's guide 9
-        // block is the v2 shape of guide 9's Compose file, and that file scoped selection not at
-        // all, so there was nothing to carry across. It is a gap in the document rather than a
-        // decision it took: measured on the mule 2026-08-16, a frame whose Immich account owns no
-        // assets and sees photos only through a shared album selected nothing, for ever, and said
-        // so about seven times a second.
-        //
-        // `apt.daily-timers.enabled-and-active` — the two systemd timers that run the unattended
-        // upgrade. The document enumerates the apt *configuration* it inherited from guide 12 and
-        // stops there; the timers were left to the stock image, which is exactly the gap
-        // `reference/outside-the-dag-review.md` item 39 found and the operator approved closing.
-        //
-        // The four firmware-chain rungs — `firmware.xvf3800.authorised`, `.consent`, `.written` and
-        // `.verified`. The document enumerates the flash as an operation beside the loop, because
-        // that is what decision 91 built and what decision 93 simplified; the operator has since
-        // asked for it as steps in the DAG, and these are those steps. Like the apt timers above,
-        // they are a decision taken after the document rather than a gap in it.
-        var extra = new[]
-        {
-            ScreenOwnerResource.ResourceName,
-            PageRenderedResource.ResourceName,
-            "agent.device-name",
-            "kiosk.config.albums",
-            AptDailyTimersResource.ResourceName,
-            ArrayFlashAuthorisationResource.ResourceName,
-            ArrayFlashConsentResource.ResourceName,
-            ArrayFlashWriteResource.ResourceName,
-            ArrayFlashVerifiedResource.ResourceName,
-
-            // The agent's own unit: its content, its enablement, and whether the service systemd
-            // is running is the one that file describes. The document enumerates every unit this
-            // product installs except the one that starts the agent, which is the gap
-            // `reference/outside-the-dag-review.md` item 1 found and the operator approved
-            // closing.
-            AgentUnitResource.ResourceName,
-            AgentUnitEnabledResource.ResourceName,
-            AgentUnitRunningResource.ResourceName,
-        };
-
         var document = ResourceCatalogDocument.Ids();
-        Assert.Equal(81, document.Count);
+        Assert.Equal(93, document.Count);
 
         using var files = new TemporaryFiles();
         var shipped = DeviceCatalog.BuildGraph(Context(files))
@@ -470,14 +422,39 @@ public sealed class AgentResourceGraphTests
 
         var unexpected = shipped
             .Except(document, StringComparer.Ordinal)
-            .Except(extra, StringComparer.Ordinal)
             .Order(StringComparer.Ordinal)
             .ToList();
 
         Assert.Empty(missing);
         Assert.Empty(unexpected);
         Assert.DoesNotContain(excluded[0], shipped);
-        Assert.Equal(document.Count - excluded.Length + extra.Length, shipped.Count);
+        Assert.Equal(document.Count - excluded.Length, shipped.Count);
+    }
+
+    /// <summary>
+    /// The catalog's ordering table against the order the agent walks, name by name.
+    /// </summary>
+    /// <remarks>
+    /// It was a proposal for months, and the code had moved away from it in several places while the
+    /// page went on reading like a description. The row numbers are checked too, because they are
+    /// what somebody quotes.
+    /// </remarks>
+    [Fact]
+    public void The_ordering_table_in_the_catalog_document_is_the_order_the_agent_walks()
+    {
+        using var files = new TemporaryFiles();
+        var walked = DeviceCatalog.BuildGraph(Context(files)).Ordered.Select(resource => resource.Name).ToList();
+        var rows = ResourceCatalogDocument.OrderingRows();
+        var position = 1;
+
+        foreach (var (label, names) in rows)
+        {
+            var last = position + names.Count - 1;
+            Assert.Equal(names.Count == 1 ? $"{position}" : $"{position}–{last}", label);
+            position = last + 1;
+        }
+
+        Assert.Equal(walked, rows.SelectMany(row => row.Names));
     }
 
     internal static DeviceCatalogContext Context(TemporaryFiles files)
@@ -551,6 +528,27 @@ internal static class ResourceCatalogDocument
         }
 
         return ids;
+    }
+
+    /// <summary>The rows of the "Dependency ordering" table: the numbers in front, and the ids.</summary>
+    public static IReadOnlyList<(string Label, IReadOnlyList<string> Names)> OrderingRows()
+    {
+        var path = Path.Combine(GuiFreshnessTests.RepositoryRoot(), "reference", "resource-catalog.md");
+        var rows = new List<(string, IReadOnlyList<string>)>();
+
+        foreach (var line in File.ReadAllLines(path)
+            .SkipWhile(line => !line.StartsWith("## Dependency ordering", StringComparison.Ordinal))
+            .Skip(1)
+            .TakeWhile(line => !line.StartsWith("## ", StringComparison.Ordinal)))
+        {
+            var cells = line.Split('|', StringSplitOptions.TrimEntries);
+            if (cells.Length == 5 && cells[1].Length > 0 && char.IsAsciiDigit(cells[1][0]))
+            {
+                rows.Add((cells[1], [.. cells[3].Split('`').Where((_, index) => index % 2 == 1)]));
+            }
+        }
+
+        return rows;
     }
 }
 

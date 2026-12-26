@@ -85,11 +85,36 @@ public sealed class CatalogModel
         Nodes = nodes;
         Areas = areas;
         _byName = nodes.ToDictionary(node => node.Name, StringComparer.Ordinal);
+        Root = _byName[graph.Root ?? throw new InvalidOperationException(
+            "The shipped catalog has no root, and this document says on every page that it has one.")];
+        WhileRootIsUnanswered = [.. nodes.Where(node => graph.MayRunWhileRootIsUnanswered(node.Name))];
         _depth = Depths(nodes, _byName);
     }
 
     /// <summary>Every resource, in walk order.</summary>
     public IReadOnlyList<CatalogNode> Nodes { get; }
+
+    /// <summary>The one resource everything else waits for without saying so.</summary>
+    /// <remarks>
+    /// <see cref="Edges"/> and <see cref="CatalogNode.Dependents"/> hold declared edges only, so
+    /// that edge is in neither. Drawing it would add an arrow to every node in every picture and
+    /// tell the reader one thing, which is why the document says it once in words.
+    /// </remarks>
+    public CatalogNode Root { get; }
+
+    /// <summary>The resources that may run while <see cref="Root"/> has no answer, in walk order.</summary>
+    public IReadOnlyList<CatalogNode> WhileRootIsUnanswered { get; }
+
+    /// <summary>Whether <paramref name="node"/> has an edge worth drawing in either direction.</summary>
+    public static bool Touches(CatalogNode node)
+    {
+        ArgumentNullException.ThrowIfNull(node);
+        return node.DependsOn.Count > 0 || node.Dependents.Count > 0;
+    }
+
+    /// <summary>The resources that wait for nothing but the root, and that nothing waits for.</summary>
+    public IReadOnlyList<CatalogNode> OnlyBehindTheRoot =>
+        [.. Nodes.Where(node => node != Root && !Touches(node))];
 
     /// <summary>Every resource id, in the order <c>DeviceCatalog.Build</c> declares them.</summary>
     public IReadOnlyList<string> Declared { get; }
@@ -205,6 +230,11 @@ public sealed class CatalogModel
     public int BlockedBehind(CatalogNode node)
     {
         ArgumentNullException.ThrowIfNull(node);
+
+        if (node == Root)
+        {
+            return Count - 1;
+        }
 
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var pending = new Queue<string>();

@@ -33,6 +33,14 @@ nor acted on, so it spends no attempt and takes no reboot. That is the only thin
 does, and it is the whole reason the graph exists — `Blocked(dependency)` is a derived
 fact rather than a claim somebody maintained by hand.
 
+**One arrow is never drawn, because every resource has it.** `agent.version` is the gate:
+until the frame runs exactly the version its Fleet Manager serves, the other 91 are not
+looked at and not acted on ([decision 95](../version2.md)). Where this page says that a
+resource waits for nothing, it means nothing besides the gate. Only
+`boot.config.dtoverlay-waveshare-panel` and `boot.cmdline.fbcon-rotate` may run
+while the Fleet Manager gives no answer at all, because without them nobody could see the
+frame waiting. When the versions are known to differ, those wait as well.
+
 **The walk is one sequential `foreach` over the order in §3.** No parallelism, no
 re-sorting, no arrival-order tie-break: the sort runs once at construction, ties break on
 declaration index, and the result is a `List`. Same build, same hardware, same route
@@ -63,7 +71,7 @@ it is dense; it is last because it is the least useful of the three, not the mos
 Areas, and which areas they wait on. An edge label is how many resource-level
 dependencies it stands for; self-edges are left out because an area waiting on itself is
 not a fact about the shape. An area with no arrow at either end holds only resources that
-wait on nothing and that nothing waits on.
+wait for the gate alone and that nothing waits for.
 
 ```mermaid
 flowchart TD
@@ -136,9 +144,9 @@ list of things that happen at once. Dependencies are shown by position, sorted a
 which makes the property worth checking by eye visible: **every number after "waits for"
 is smaller than the one it sits beside.**
 
-1. `agent.version`
-2. `boot.config.dtoverlay-waveshare-panel`
-3. `boot.cmdline.fbcon-rotate` — waits for #2 `boot.config.dtoverlay-waveshare-panel`
+1. `agent.version` (the gate: everything below waits for it)
+2. `boot.config.dtoverlay-waveshare-panel` (also runs while the gate has no answer)
+3. `boot.cmdline.fbcon-rotate` (also runs while the gate has no answer) — waits for #2 `boot.config.dtoverlay-waveshare-panel`
 4. `stage.screen-owner` — waits for #2 `boot.config.dtoverlay-waveshare-panel`
 5. `agent.keypair`
 6. `journal.storage-persistent`
@@ -563,14 +571,14 @@ flowchart LR
 
 **No diagram for 6 areas:** `journal`, `pkg`, `user`, `mount`, `tool`, `eeprom`. Nothing in them declares a
 dependency, so there is no picture to draw — every resource in them is reached at its
-position in §3 with nothing gating it.
+position in §3 as soon as the gate is open.
 
 ---
 
 ## 5. The whole graph in one picture
 
 **This one is dense, and that is the honest description of it.** 81 of the catalog's
-92 resources touch an edge; the other 11 are listed underneath rather than drawn, because a
+92 resources touch an edge besides the gate's; 10 are listed underneath rather than drawn, because a
 node with no arrows is a row in §3 and not a shape. Boxes group by area. Use §2 and §4
 first — this is here for the times somebody needs the whole thing at once.
 
@@ -798,10 +806,9 @@ flowchart TD
   r10 --> r91
 ```
 
-**Not drawn — 11 resources with no edge in either direction.** They wait on nothing and
-nothing waits on them, so their position in §3 is the whole of what there is to say:
+**Not drawn — 10 resources with no edge besides the gate's.** They wait for `agent.version` alone
+and nothing waits for them, so their position in §3 is the whole of what there is to say:
 
-- #1 `agent.version`
 - #5 `agent.keypair`
 - #6 `journal.storage-persistent`
 - #15 `pkg.pipewire-alsa`
@@ -820,14 +827,14 @@ nothing waits on them, so their position in §3 is the whole of what there is to
 | | |
 |---|---|
 | Resources in the catalog | **92** |
-| Dependency edges | **93** |
+| Dependency edges, the gate's not counted | **93** |
 | Resources that declare at least one dependency | **57** |
-| Resources something else waits on | **52** |
-| Resources with no edge in either direction | **11** |
+| Resources something else waits on, the gate not counted | **52** |
+| Resources that wait for the gate alone and that nothing waits for | **10** |
 | Areas | **26** |
 | Longest chain, in resources | **6** |
 
-**The graph is wide, not deep.** The longest chain in it is 6 resources long:
+**Behind the gate the graph is wide, not deep.** The longest chain in it is 6 resources long:
 
 #73 `tool.xvf-host.installed` → #75 `firmware.xvf3800.recognised` → #76 `firmware.xvf3800.authorised` → #77 `firmware.xvf3800.consent` → #78 `firmware.xvf3800.written` → #79 `firmware.xvf3800.verified`
 
@@ -837,10 +844,11 @@ Depth is not what the DAG is for here; refusing to attempt doomed work is.
 **What most things wait on.** *Waiting on it directly* counts the resources that name it
 in `dependsOn`; *blocked behind it* counts everything that can never be attempted while it
 is not `InSync`, which is the number that matters when one has escalated and the frame has
-stopped acting.
+stopped acting. The first row is the gate, which nobody has to name.
 
 | Position | Resource | Waiting on it directly | Blocked behind it |
 |---|---|---|---|
+| 1 | `agent.version` | 91 | 91 |
 | 32 | `boot.autologin.getty-tty1` | 7 | 15 |
 | 10 | `agent.adoption` | 11 | 13 |
 | 59 | `kiosk.binary.pinned-release` | 6 | 9 |
@@ -850,5 +858,4 @@ stopped acting.
 | 14 | `pkg.wireplumber` | 2 | 5 |
 | 13 | `pkg.chromium` | 2 | 4 |
 | 74 | `firmware.xvf3800.image` | 1 | 4 |
-| 75 | `firmware.xvf3800.recognised` | 1 | 4 |
 

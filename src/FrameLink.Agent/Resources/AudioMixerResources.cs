@@ -1451,8 +1451,8 @@ public sealed class AlsaStoredStateResource : IResource
 /// </summary>
 /// <remarks>
 /// <para>
-/// Positions 54–61 of the proposed ordering, plus the tool that serves them and the card pin that
-/// precedes them. The DFU flash sits immediately ahead of the mixer values because open question
+/// The audio state, plus the tool that serves it and the card pin that
+/// precedes it. The DFU flash sits immediately ahead of the mixer values because open question
 /// 2 resolved the collision between §5.5's "brick-capable last" and guide 4's statement that the
 /// levels are validated against firmware 2.0.10: brick-capable is split by <i>recovery cost</i>,
 /// and a bricked mic array leaves the Pi bootable and is recoverable by hand at the frame.
@@ -1620,12 +1620,12 @@ public static class AudioCatalog
 
         return
         [
-            // Position 22 of the catalog's ordering, but declared here rather than with the
+            // Declared here rather than with the
             // package block: it is not an apt package, and it exists only to serve the two
             // resources below it.
             new XvfHostToolResource(tool, context.Files, installer),
 
-            // Position 23, beside the tool and for the same reason: it is a verified download, it
+            // Beside the tool and for the same reason: it is a verified download, it
             // depends on nothing, and it wants to be on the card as early as possible. Decision 91
             // put it here rather than in the audio block below because it is not an array
             // operation at all — it is three files, and a frame with no array attached still wants
@@ -1679,7 +1679,7 @@ public static class AudioCatalog
             new Firmware.ArrayFlashWriteResource(context.Store, context.Values, context.ArrayFlash),
             new Firmware.ArrayFlashVerifiedResource(context.Files, tool, context.Store),
 
-            // Positions 55–62. `firmware.xvf3800.version` used to sit at the head of this block,
+            // The audio state itself. `firmware.xvf3800.version` used to sit at the head of it,
             // and decision 90 took it out of the graph entirely: a DFU flash is the only Act that
             // could ever converge it, this product will never perform one unattended, and a
             // resource with no Act that can succeed halts the pass instead of reporting. What it

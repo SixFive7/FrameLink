@@ -10,7 +10,7 @@ namespace FrameLink.Agent.Resources;
 /// <para>
 /// <b>Scheduled early by explicit decision, against §5.5's default.</b> §5.5 schedules
 /// brick-capable resources last and writing <c>config.txt</c> is brick-capable, so the literal
-/// rule would have put this in the final phase — 77th to 80th of 80, where every other
+/// rule would have put this in the final phase, the last four entries, where every other
 /// <c>/boot/firmware</c> writer still sits. Measured on the mule 2026-08-15, that ordering has a
 /// cost the catalog had already flagged and this makes concrete: on a stock image there is no
 /// framebuffer at all — <c>config.txt</c> carries only <c>dtoverlay=vc4-kms-v3d</c>, both HDMI
@@ -25,9 +25,9 @@ namespace FrameLink.Agent.Resources;
 /// <para>
 /// The user weighed that against the brick risk and chose §2.7, and the catalog has since adopted
 /// the same carve-out as Exception 1 of its ordering table (decision 46): this resource is
-/// scheduled <b>3rd of 80</b> there, with <c>boot.cmdline.fbcon-rotate</c> 2nd, so the dark window
-/// is three cycles and that is the floor rather than a shortfall — nothing can be shown before
-/// this lands. What makes the early slot affordable is §5.5's other three mitigations, which are
+/// scheduled there directly after <c>agent.version</c>, with <c>boot.cmdline.fbcon-rotate</c>
+/// behind it, so the dark window is a cycle or two and that is the floor rather than a shortfall —
+/// nothing can be shown before this lands. What makes the early slot affordable is §5.5's other three mitigations, which are
 /// implemented here rather than
 /// assumed: the content is a known-good literal, the edit is validated as
 /// minimal before it is written (<see cref="BootConfigText.ValidateConfig"/>), the previous

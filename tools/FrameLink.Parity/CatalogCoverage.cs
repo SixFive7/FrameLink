@@ -213,6 +213,10 @@ public static class CatalogEvidenceMap
             "HOME_TREE records that ~/.bash_profile exists and is 118 bytes; nothing captured its "
             + "content. Verified by the resource's own content Observe."),
 
+        new("stage.", true, null,
+            "v2-only. Both entries judge what the agent puts on the panel, its own text or the product "
+            + "page, and v1 had no agent and one picture. Verified by their own Observe on every pass."),
+
         new("swap.", true, "system.governor-zram-tmpfs",
             "The swap lines of the block — and the block carries none, which is why the facet's "
             + "limitation says an observed zram device is an extra rather than a match."),
@@ -225,6 +229,23 @@ public static class CatalogEvidenceMap
         new("system.timezone", false, null,
             "The capture never read /etc/timezone or /etc/localtime. Same reasoning as the locale: a "
             + "per-room fleet setting with no catalog default."),
+
+        new("firmware.xvf3800.authorised", false, null,
+            "v2-only. An order to write the microphone unit's firmware comes from the Fleet Manager, "
+            + "and v1 had none. Verified by the resource's own Observe."),
+
+        new("firmware.xvf3800.consent", false, null,
+            "v2-only. Somebody in the room agreeing to that order on the frame's own screen is not a "
+            + "setting v1 could have held. Verified by the resource's own Observe."),
+
+        new("firmware.xvf3800.written", false, null,
+            "v2-only. It says whether an order has been carried out, not which firmware is on the unit; "
+            + "v1 was written by hand and kept no record of it. Verified by the resource's own Observe."),
+
+        new("firmware.xvf3800.verified", false, null,
+            "The capture did read the array's firmware version, and this entry is not that number. It "
+            + "says that the write this frame carried out produced what was ordered, which v1 never "
+            + "did. Verified by the resource's own Observe, which asks the unit itself."),
 
         new("firmware.xvf3800.recognised", false, null,
             "There is nothing to capture: it is a gate rather than a setting, so it has no state on "
@@ -253,6 +274,10 @@ public static class CatalogEvidenceMap
 
         new("unit.framelink-camera.content", false, "units.user.files",
             "The unit file, captured whole."),
+
+        new("unit.fl-agent.", true, null,
+            "v2-only. The agent's own service did not exist on the v1 frame, so the capture holds no "
+            + "file, no enablement and no running process to compare with. Verified by their own Observe."),
 
         new("unit.cpu-performance.content", false, "units.system.files",
             "The unit file, captured whole."),

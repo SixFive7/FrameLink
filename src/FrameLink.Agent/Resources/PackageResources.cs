@@ -214,8 +214,8 @@ public sealed class PackageResource : IResource
 /// </summary>
 /// <remarks>
 /// <para>
-/// <b>Fifteen resources, positions 6–22 of the proposed ordering, minus two.</b> That table lists
-/// seventeen. <c>pkg.git</c> is dropped because open question 3's adopted reading obtains
+/// <b>Fifteen resources, where the guides named seventeen.</b>
+/// <c>pkg.git</c> is dropped because open question 3's adopted reading obtains
 /// <c>xvf_host</c> as a pinned, checksum-verified upstream artifact rather than a clone — the
 /// catalog says outright that "if it does not, this resource disappears" — and guide 10's other
 /// use of git went with the embedded app. <c>tool.xvf-host.installed</c> is in that phase but is

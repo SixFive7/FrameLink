@@ -236,7 +236,7 @@ public sealed class SndUsbAudioIndexResource : IResource
 /// <remarks>
 /// <para>
 /// From guide 4 step 1, and brick-capable: it edits <c>/boot/firmware/config.txt</c>, which is
-/// why the catalog schedules it 78th of 80 and why it runs behind
+/// why it is scheduled in the last phase and why it runs behind
 /// <see cref="BootPartitionGuard"/> like every other writer of that partition. The frame's
 /// display is DSI and it never uses HDMI audio, so removing the competitor for card 0 costs
 /// nothing and closes the cold-boot race described under <see cref="SndUsbAudioIndexResource"/>.
@@ -256,7 +256,7 @@ public sealed class SndUsbAudioIndexResource : IResource
 /// </para>
 /// <para>
 /// <b>One consequence of sharing the file is worth stating.</b>
-/// <see cref="DisplayPanelOverlayResource"/> writes the same <c>config.txt</c> from position 3,
+/// <see cref="DisplayPanelOverlayResource"/> writes the same <c>config.txt</c> at the very start,
 /// and <see cref="BootPartitionGuard"/> keeps one backup per file. A rollback of this change
 /// therefore restores a <c>config.txt</c> from before the panel line as well, and the display
 /// resource repairs itself on the following pass at the cost of one more reboot. That is stated

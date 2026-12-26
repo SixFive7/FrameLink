@@ -78,7 +78,7 @@ public static class CatalogGraph
 
         return new CatalogSnapshot(
             [.. declared.Select(resource => resource.Name)],
-            new ResourceGraph(declared));
+            DeviceCatalog.Graph(declared));
     }
 
     /// <summary>Builds the catalog against a fresh temporary directory, and removes it again.</summary>

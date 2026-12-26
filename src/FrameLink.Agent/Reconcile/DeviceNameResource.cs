@@ -33,8 +33,8 @@ namespace FrameLink.Agent.Reconcile;
 public sealed class DeviceNameResource : IResource
 {
     /// <summary>
-    /// The resource id. <b>Not from the catalog</b> — this is a Fleet Manager display name, not a
-    /// device setting the guides ever produced.
+    /// The resource id. A Fleet Manager display name, not a device setting the guides ever
+    /// produced.
     /// </summary>
     public const string ResourceName = "agent.device-name";
 

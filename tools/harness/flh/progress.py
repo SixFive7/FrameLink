@@ -1164,6 +1164,10 @@ def _read_number(path: str, pattern: str) -> tuple[int | None, str]:
     return int(match.group(1)), path
 
 
+# In the catalog and deliberately not in the agent. AgentResourceGraphTests holds the same list.
+_DELIBERATELY_NOT_BUILT = ("pkg.git",)
+
+
 def _resource_ledger() -> dict[str, Any]:
     """The M3 ledger, measured from the repository rather than recorded.
 
@@ -1178,25 +1182,14 @@ def _resource_ledger() -> dict[str, Any]:
     it would keep claiming less progress than exists, and nobody re-checks a number that only
     ever understates.
 
-    **The graph is no longer a subset of the catalog, and the arithmetic used to assume it
-    was.** ``kiosk.config.albums`` was added to the agent deliberately without being added to
-    ``reference/resource-catalog.md`` (see c855027): it comes from neither guide 9 nor the
-    catalog, it exists because a frame whose account owns no photographs can only reach any
-    through a shared album. So implemented legitimately exceeded the catalog total and
-    ``remaining`` went to -1, which the frontier line then rendered as "80 of 79 catalog
-    resources are implemented" - a sentence that reads as a bug in the counting rather than as
-    the real thing it was describing. Both numbers were right the whole time; the subtraction
-    was not. ``remaining`` is now floored at zero and the excess is reported as
-    ``beyondCatalog``, so an agent that carries more than the catalog is visible as itself
-    rather than as a negative.
+    **The catalog holds one entry the agent leaves out on purpose**, so the two totals differ by
+    one when everything is in order. ``pkg.git`` is excluded by the catalog's open question 3 and
+    ``AgentResourceGraphTests`` asserts exactly that. Without ``_DELIBERATELY_NOT_BUILT`` the
+    ledger would report one resource still to build for ever, and M3 could never be done.
 
-    **``beyondCatalog`` is a net and not a membership count**, and it is worth saying so where
-    it is computed. It is ``implemented - catalogTotal``. Today that is 81 - 80 = 1, while the
-    memberships behind it are *two* resources the catalog does not carry
-    (``agent.device-name``, ``kiosk.config.albums``) less *one* the catalog carries and the
-    agent deliberately does not (``pkg.git``, excluded by the catalog's open question 3). The
-    two sets are named in ``AgentResourceGraphTests`` and asserted there; this number cannot
-    see them and must not be read as though it could.
+    ``beyondCatalog`` is what the graph holds and the catalog does not say. A test compares the
+    two by name in both directions since December 2026, so it is 0 on any commit that passes.
+    Before that it was a net of two sets and could not be read as either.
     """
     total, total_source = _read_number(
         "reference/resource-catalog.md",
@@ -1207,13 +1200,16 @@ def _resource_ledger() -> dict[str, Any]:
         r"Assert\.Equal\(\s*(\d+)\s*,\s*graph\.Count\s*\)",
     )
     verified = list(_HARDWARE_VERIFIED_RESOURCES)
+    wanted = None if total is None else total - len(_DELIBERATELY_NOT_BUILT)
+    known = wanted is not None and implemented is not None
     ledger: dict[str, Any] = {
         "catalogTotal": total,
         "catalogTotalReadFrom": total_source,
+        "deliberatelyNotBuilt": list(_DELIBERATELY_NOT_BUILT),
         "implemented": implemented,
         "implementedReadFrom": implemented_source,
-        "remaining": max(0, total - implemented) if (total is not None and implemented is not None) else None,
-        "beyondCatalog": max(0, implemented - total) if (total is not None and implemented is not None) else None,
+        "remaining": max(0, wanted - implemented) if known else None,
+        "beyondCatalog": max(0, implemented - wanted) if known else None,
         "hardwareVerifiedCount": len(verified),
         "hardwareVerified": verified,
         "meaning": {
@@ -1681,6 +1677,17 @@ def _milestone_state_from_capabilities(data: dict[str, Any]) -> str:
     return "not-started"
 
 
+def describe_scope(ledger: dict[str, Any]) -> str:
+    """How far the agent's graph is, in one clause. Shared with ``fl.py status``."""
+    left_out = ", ".join(ledger.get("deliberatelyNotBuilt", []))
+    scope = (
+        f"the agent's graph carries {ledger.get('implemented')} of the catalog's "
+        f"{ledger.get('catalogTotal')} resources ({left_out} is left out on purpose)"
+    )
+    beyond = ledger.get("beyondCatalog")
+    return f"{scope}, and {beyond} the catalog does not describe" if beyond else scope
+
+
 def _milestone_state_from_resources(ledger: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     """M3's state, derived from the measured ledger. Returns the state and its evidence."""
     total = ledger.get("catalogTotal")
@@ -1696,7 +1703,7 @@ def _milestone_state_from_resources(ledger: dict[str, Any]) -> tuple[str, dict[s
             ),
         }
 
-    if implemented >= total and verified >= total:
+    if ledger.get("remaining") == 0 and verified >= implemented:
         state = "done"
     else:
         state = "in-progress" if implemented else "not-started"
@@ -1704,15 +1711,9 @@ def _milestone_state_from_resources(ledger: dict[str, Any]) -> tuple[str, dict[s
     return state, {
         "how": "derived-from-the-repository",
         "what": (
-            (
-                f"The agent's graph carries {implemented} resources against the catalog's "
-                f"{total}, {implemented - total} net beyond it; "
-                if implemented > total
-                else f"{implemented} of {total} catalog resources are implemented in the agent; "
-            )
-            + f"{verified} of {implemented} can still be shown to have been reboot-verified on "
-            "real hardware, which is a floor and not a census. Both numbers are measured on "
-            "every write, not recorded."
+            f"T{describe_scope(ledger)[1:]}; {verified} of {implemented} can still be shown to "
+            "have been reboot-verified on real hardware, which is a floor and not a census. Both "
+            "numbers are measured on every write, not recorded."
         ),
         "notWitnessed": (
             "The triple bar this milestone is graded on - state-diff against the frozen v1 "
