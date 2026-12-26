@@ -862,12 +862,19 @@ firmware write stands, `firmware.xvf3800.written` and everything it depends on a
 the rest follows. Both parts keep the declaration order inside, so nothing comes before what it
 depends on, and the same frame in the same state still makes the same walk.
 
-**Four more bounds came with that decision.** The 10 s of `DefaultAnswerDeadline` above now hold for
-each address of the Fleet Manager.
+**Four more bounds came with that decision**, the first four below, and the fifth with
+[decision 106](../version2.md). The 10 s of `DefaultAnswerDeadline` above now hold for each address of
+the Fleet Manager.
 
 | Value | Where | What fires | Kind |
 |---|---|---|---|
 | 15 min | `VerifiedFetch.DefaultDeadline`, for the slideshow program and the microphone's control program | The download counts as failed, and the attempt counts | M |
-| 24 h | `KioskPhotoRefresh.MaximumAge` | The stored photos are replaced, if a new one can be fetched | C |
-| 1 h | `KioskPhotoRefresh.Interval` | The age of the stored photos is looked at again | C |
+| 24 h | `KioskPhotoRefresh.MaximumAge` | New photos are fetched beside the stored ones, if one can be had | C |
+| 1 h | `KioskPhotoRefresh.Interval` | The age of the stored photos is looked at again, and whether new ones have taken their place | C |
 | 2 min | `KioskPhotoRefresh.AnswerDeadline` | Immich has not given a photo: the stored ones stay | M |
+| 10 s | `KioskPhotoRefresh.HiddenAtMost` | The slideshow program has not answered while the photos are hidden from it: they are shown again | M |
+
+**A repair can say that it only waited** ([decision 106](../version2.md)). `ResourceAction.Waited` is set
+by `firmware.xvf3800.written` when a call or an update holds the write up. The loop then writes nothing
+in the ledger, counts no attempt and does not restart the frame, and looks again after the 30 s of
+`UnevaluableRecheck`.

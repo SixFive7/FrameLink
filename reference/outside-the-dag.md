@@ -573,9 +573,10 @@ supervised behaviour either.
 in produces the non-converging loop the remark describes.
 
 **Since then (2026-12-26): a loop of its own replaces the stored photos once a day**
-([decision 104](../version2.md)). `KioskPhotoRefresh` looks every hour and removes the photos in
-Kiosk's store when they are a day old and Kiosk has just fetched a new one from Immich. It is outside
-the graph because a photo that is a day old is no fault of the frame: there is nothing to repair and
+([decisions 104 and 106](../version2.md)). `KioskPhotoRefresh` looks every hour. When the photos in
+Kiosk's store are a day old and Kiosk has just fetched a new one from Immich, it has Kiosk fetch a new
+set beside them, and at a later look it removes the old ones. Its start comes before that of the
+slideshow program, because it shows again what a power cut left hidden. It is outside the graph because a photo that is a day old is no fault of the frame: there is nothing to repair and
 nothing to restart for. The list of loops holds sixteen since then.
 
 ---
