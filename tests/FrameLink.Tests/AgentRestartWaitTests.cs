@@ -46,7 +46,7 @@ public sealed class AgentRestartWaitTests
     [Fact]
     public async Task A_missed_connection_does_not_take_the_reason_of_the_wait_off_the_screen()
     {
-        var clock = new ManualClock();
+        var clock = Bounded();
         var hub = new AgentStatusHub(AgentStatusFactory.Green() with
         {
             Drifted = true,
@@ -233,7 +233,7 @@ public sealed class AgentRestartWaitTests
     public async Task A_refused_restart_gives_back_its_own_place_on_the_count_and_no_other()
     {
         using var store = new TemporaryStore();
-        var clock = new ManualClock();
+        var clock = Bounded();
         var journal = new ReconcileJournal(store.Store, new RecordingLog());
         journal.Update(state => state with { Reboots = [clock.UtcNow, clock.UtcNow.AddHours(-1)] });
 
@@ -252,7 +252,7 @@ public sealed class AgentRestartWaitTests
     [Fact]
     public async Task Behind_a_firmware_write_that_never_ends_a_repair_goes_on_too_and_nobody_is_told_to_unplug()
     {
-        var clock = new ManualClock();
+        var clock = Bounded();
         var said = new List<RebootWait?>();
         var hold = new RebootHold(
             new Answers(RebootCrossing.Restarting),
@@ -280,7 +280,7 @@ public sealed class AgentRestartWaitTests
     [Fact]
     public async Task A_second_repair_behind_the_same_lock_says_at_once_that_it_has_got_stuck()
     {
-        var clock = new ManualClock();
+        var clock = Bounded();
         var apt = new LogindLocks { Pid = 1234 };
         var shutdownLock = new ShutdownLock(apt, clock);
         var said = new List<RebootWait?>();
@@ -311,7 +311,7 @@ public sealed class AgentRestartWaitTests
     [Fact]
     public async Task The_age_of_a_lock_counts_from_the_first_look_that_found_it()
     {
-        var clock = new ManualClock();
+        var clock = Bounded();
         var logind = new LogindLocks { Pid = 1234 };
         var shutdownLock = new ShutdownLock(logind, clock);
 
@@ -343,7 +343,7 @@ public sealed class AgentRestartWaitTests
     [Fact]
     public async Task A_restart_that_systemd_refuses_without_a_reason_counts_its_own_hour_for_a_press_as_well()
     {
-        var patience = new RebootPatience(new ManualClock(), new RecordingLog());
+        var patience = new RebootPatience(Bounded(), new RecordingLog());
         var asking = patience.For(EndedLoop);
 
         await asking.WaitAsync("the system of this frame refuses", Token);
@@ -358,6 +358,15 @@ public sealed class AgentRestartWaitTests
         asking.Over();
         Assert.False(patience.TooLong);
     }
+
+    /// <summary>
+    /// A clock that stops a wait without an end. Its delays take no time, so such a wait would not hang
+    /// but fill the memory of the machine that runs this.
+    /// </summary>
+    private static ManualClock Bounded() => new()
+    {
+        OnDelay = clock => Assert.True(clock.Delays.Count < 5_000, "This waits for ever."),
+    };
 
     /// <summary>The patience, wired to the screen as the host wires it.</summary>
     private static RebootPatience Patience(AgentStatusHub hub, ManualClock clock) => new(
@@ -408,7 +417,7 @@ public sealed class AgentRestartWaitTests
 
         public StubbornSystem System { get; } = new(int.MaxValue);
 
-        public ManualClock Clock { get; } = new();
+        public ManualClock Clock { get; } = Bounded();
 
         public ReconcileJournal Journal { get; }
 
