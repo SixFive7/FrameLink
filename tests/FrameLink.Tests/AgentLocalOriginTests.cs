@@ -253,6 +253,55 @@ public sealed class AgentLocalOriginTests : IAsyncLifetime
         Assert.Equal(1, Volatile.Read(ref rebootAsked));
     }
 
+    [Theory]
+    [InlineData("http://127.0.0.1:3000")]
+    [InlineData("https://example.org")]
+    [InlineData("null")]
+    public async Task A_page_from_anywhere_else_cannot_open_the_channel(string page)
+    {
+        // Over this channel a yes to a firmware write and a power-off come in. A browser lets every
+        // page connect to every address, the slideshow's page on port 3000 included, and says in this
+        // header which page it is.
+        var pressed = 0;
+        _channel.ShutdownRequested += () => Interlocked.Increment(ref pressed);
+
+        using var stranger = new ClientWebSocket();
+        stranger.Options.SetRequestHeader("Origin", page);
+
+        await Assert.ThrowsAsync<WebSocketException>(() =>
+            stranger.ConnectAsync(new Uri($"ws://127.0.0.1:{_origin.Port}{LocalOrigin.ChannelPath}"), None));
+
+        Assert.Equal(System.Net.HttpStatusCode.Forbidden, await AnswerToAsync(page));
+        Assert.Equal(0, Volatile.Read(ref pressed));
+        Assert.Single(_log.Lines, line => line.Contains(page, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task This_frames_own_page_opens_the_channel_as_the_browser_does()
+    {
+        using var socket = new ClientWebSocket();
+        socket.Options.SetRequestHeader("Origin", $"http://127.0.0.1:{_origin.Port}");
+
+        await socket.ConnectAsync(new Uri($"ws://127.0.0.1:{_origin.Port}{LocalOrigin.ChannelPath}"), None);
+
+        Assert.Equal(WebSocketState.Open, socket.State);
+    }
+
+    /// <summary>What a page with this origin is answered when it asks for the channel.</summary>
+    private async Task<System.Net.HttpStatusCode> AnswerToAsync(string page)
+    {
+        using var client = new HttpClient();
+        using var request = new HttpRequestMessage(
+            HttpMethod.Get,
+            new Uri($"http://127.0.0.1:{_origin.Port}{LocalOrigin.ChannelPath}"));
+
+        request.Headers.TryAddWithoutValidation("Origin", page);
+        request.Headers.TryAddWithoutValidation("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==");
+
+        using var response = await client.SendAsync(request, None);
+        return response.StatusCode;
+    }
+
     [Fact]
     public async Task A_disconnected_page_is_dropped_rather_than_retried()
     {

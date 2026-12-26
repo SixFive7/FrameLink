@@ -56,6 +56,7 @@ public sealed class LocalOrigin : IAsyncDisposable
     private readonly LocalChannel _channel;
     private readonly IAgentClock _clock;
     private readonly IAgentLog _log;
+    private bool _strangerTurnedAway;
     private readonly Func<AppConfigDocument?> _configuration;
     private readonly Func<StageMessage>? _greeting;
     private readonly CancellationTokenSource _stopping = new();
@@ -163,7 +164,7 @@ public sealed class LocalOrigin : IAsyncDisposable
     }
 
     /// <summary>
-    /// Runs until the agent stops — the fifteenth loop, and the one nothing was watching.
+    /// Runs until the agent stops — the last loop in the host's list, and the one nothing was watching.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -407,6 +408,24 @@ public sealed class LocalOrigin : IAsyncDisposable
             return;
         }
 
+        // Only this server's own page may open the channel: what comes in over it can agree to a
+        // firmware write or switch the frame off (decision 104). A browser lets any page, the
+        // slideshow's too, connect to any address, but it always names the page's own origin, and no
+        // page can change that. A caller that names none is a program on this machine.
+        if (head.Header("origin") is { } page
+            && !string.Equals(page, $"http://127.0.0.1:{Port}", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!_strangerTurnedAway)
+            {
+                _strangerTurnedAway = true;
+                _log.Warn($"A page from '{page}' asked for this frame's own channel and was turned away. Said once.");
+            }
+
+            await WriteAsync(stream, 403, "text/plain; charset=utf-8", "Not this frame's own page.\n", cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
         var response = "HTTP/1.1 101 Switching Protocols\r\n"
             + "Upgrade: websocket\r\n"
             + "Connection: Upgrade\r\n"
@@ -541,6 +560,7 @@ public sealed class LocalOrigin : IAsyncDisposable
     {
         200 => "OK",
         400 => "Bad Request",
+        403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
         503 => "Service Unavailable",
