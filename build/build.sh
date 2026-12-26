@@ -1,26 +1,30 @@
 #!/usr/bin/env bash
 #
-# Container-side build of the FrameLink Agent. Runs INSIDE an emulated linux/arm64
-# container (version2.md section 5.2 - Native AOT cannot cross-compile from Windows, and building
-# on the mule pollutes the target that gets wiped repeatedly).
+# Container-side build of one program for the frames, by default the FrameLink Agent. Runs
+# INSIDE the amd64 container that build/Dockerfile describes and cross-compiles to linux/arm64
+# (version2.md section 5.2 - Native AOT cannot build for Linux from Windows, and building on the
+# mule pollutes the target that gets wiped repeatedly).
 #
 # Invoked by tools/harness/fl.py build, which mounts the repository at /src and an output
 # directory at /out:
 #
-#   docker run --rm --platform linux/arm64 \
+#   wslc run --rm \
 #     -v <repo>:/src -v <repo>/build/out:/out \
-#     framelink-build:arm64 bash /src/build/build.sh
+#     framelink-build:cross-amd64 bash /src/build/build.sh
 #
-# It is also runnable by hand against the stock SDK image, which is the form recorded as
-# proven in section 5.2; in that case the apt guard below installs the AOT toolchain first.
+# A SECOND PROGRAM beside the agent is a second run of this script, with FL_PROJECT,
+# FL_BINARY_NAME and FL_RELEASE_JSON set. It lands beside the agent in /out/<rid>/ with a
+# .version sidecar of its own, and from there the FRAME_PROGRAMS list in
+# deploy/fleet-manager/Dockerfile takes it into the Fleet Manager image.
 #
 # Inputs (all environment variables, all optional):
 #   FL_PROJECT      project directory relative to /src   (default src/FrameLink.Agent)
 #   FL_RID          runtime identifier                   (default linux-arm64)
 #   FL_CONFIG       build configuration                  (default Release)
 #   FL_BINARY_NAME  name of the deployed binary          (default fl-agent)
-#   FL_VERSION      version string for agent-release.json (default 0.0.0-local)
-#   FL_RELEASE_URL  url field for agent-release.json     (default /agent/binary/<rid>)
+#   FL_VERSION      version string for the metadata file (default 0.0.0-local)
+#   FL_RELEASE_JSON name of the metadata file            (default agent-release.json)
+#   FL_RELEASE_URL  url field in the metadata file       (default /agent/binary/<rid>)
 #
 # Outputs in /out:
 #   fl-agent            the Native AOT ELF
@@ -34,12 +38,13 @@
 #
 # Exit codes are meaningful, because fl.py turns them into progress-file states:
 #   0  success
-#   3  the project directory does not exist (the agent is not written yet)
+#   3  the project directory does not exist
 #   4  no .csproj found in the project directory
 #   5  dotnet publish failed
-#   6  publish succeeded but produced no ELF where one was expected
-#   7  the ELF does not report the version agent-release.json advertises
+#   6  publish succeeded but produced no ELF for the architecture that was asked for
+#   7  the ELF does not report the version the metadata file advertises
 #   8  the ELF still carries debug symbols, so the strip step did not run
+#   9  this container has no arm64 cross toolchain
 
 set -euo pipefail
 
@@ -51,6 +56,7 @@ FL_RID="${FL_RID:-linux-arm64}"
 FL_CONFIG="${FL_CONFIG:-Release}"
 FL_BINARY_NAME="${FL_BINARY_NAME:-fl-agent}"
 FL_VERSION="${FL_VERSION:-0.0.0-local}"
+FL_RELEASE_JSON="${FL_RELEASE_JSON:-agent-release.json}"
 FL_RELEASE_URL="${FL_RELEASE_URL:-/agent/binary/${FL_RID}}"
 
 say() { printf '[build] %s\n' "$*"; }
@@ -59,25 +65,21 @@ die() { printf '[build] ERROR: %s\n' "$1" >&2; exit "${2:-1}"; }
 say "arch=$(uname -m) sdk=$(dotnet --version) project=${FL_PROJECT} rid=${FL_RID} config=${FL_CONFIG}"
 
 # ---------------------------------------------------------------------------
-# 1. Native AOT toolchain. Idempotent: a no-op in framelink-build:arm64, an apt
-#    install in the stock SDK image. Guarded so a second run costs nothing.
+# 1. The cross toolchain. Asked before the publish, because without it the compiler works for
+#    a minute and the linker then names start files nobody has heard of.
 # ---------------------------------------------------------------------------
-if ! command -v clang >/dev/null 2>&1 || [ ! -f /usr/include/zlib.h ]; then
-    say "AOT toolchain missing (clang/zlib headers) - installing. Build the framelink-build image to skip this."
-    apt-get update
-    apt-get install -y --no-install-recommends clang zlib1g-dev binutils ca-certificates
-    rm -rf /var/lib/apt/lists/*
+if [ "${FL_RID}" = "linux-arm64" ] && [ ! -f /usr/aarch64-linux-gnu/lib/Scrt1.o ]; then
+    die "this container has no arm64 C library to link against. Build the image from build/Dockerfile and run this script in it." 9
 fi
 say "clang=$(clang --version 2>/dev/null | head -1)"
 
 # ---------------------------------------------------------------------------
-# 2. Locate the project. It is being written concurrently and may not exist yet,
-#    so this must fail with a diagnosis rather than a stack trace.
+# 2. Locate the project. A wrong name or an incomplete checkout must fail with a
+#    diagnosis rather than a stack trace.
 # ---------------------------------------------------------------------------
 PROJECT_DIR="${SRC}/${FL_PROJECT}"
 if [ ! -d "${PROJECT_DIR}" ]; then
     printf '[build] ERROR: project directory %s does not exist.\n' "${FL_PROJECT}" >&2
-    printf '[build] The agent project is not present in this checkout yet.\n' >&2
     printf '[build] What /src/src currently holds:\n' >&2
     ls -1 "${SRC}/src" 2>/dev/null | sed 's/^/[build]   /' >&2 || printf '[build]   (no /src/src directory at all)\n' >&2
     exit 3
@@ -103,7 +105,7 @@ say "csproj=${CSPROJ#"${SRC}"/}"
 #    Visual Studio. Redirecting every intermediate and per-project output under /out
 #    gives each toolchain its own tree; /out is build/out, which is gitignored, and
 #    keeping it there (rather than in the container's /tmp) preserves the incremental
-#    cache across runs, which is what makes the emulated loop tolerable.
+#    cache across runs: 29 s for a repeated build instead of 86 s.
 # ---------------------------------------------------------------------------
 PUBLISH_DIR="${OUT}/publish"
 ARTIFACTS_DIR="${OUT}/artifacts"
@@ -140,6 +142,19 @@ for candidate in "${PUBLISH_DIR}"/*; do
 done
 [ -n "${ELF}" ] || die "publish produced no ELF in ${PUBLISH_DIR} (contents: $(ls -1 "${PUBLISH_DIR}" | tr '\n' ' '))" 6
 
+# Cross-compiling makes the wrong architecture possible: an ELF for this container runs here,
+# passes every check below and does not start on a single frame.
+case "${FL_RID}" in
+    linux-arm64) WANT_MACHINE="AArch64" ;;
+    linux-x64)   WANT_MACHINE="X86-64" ;;
+    *)           WANT_MACHINE="" ;;
+esac
+MACHINE="$(readelf -h "${ELF}" | sed -n 's/^ *Machine: *//p')"
+case "${MACHINE}" in
+    *"${WANT_MACHINE}"*) say "machine=${MACHINE}" ;;
+    *) die "asked for ${FL_RID} and publish produced an ELF for ${MACHINE}" 6 ;;
+esac
+
 install -m 0755 "${ELF}" "${OUT}/${FL_BINARY_NAME}"
 if [ -f "${ELF}.dbg" ]; then
     install -m 0644 "${ELF}.dbg" "${OUT}/${FL_BINARY_NAME}.dbg"
@@ -166,8 +181,8 @@ fi
 #    referenced project that still decorates its own version puts the decorated string right
 #    here, one refactor away from becoming the version the agent reports.
 #
-#    Grepping the binary rather than running it is deliberate: the ELF is arm64 and this check
-#    has to work wherever the build runs, including a cross-compiling x64 image.
+#    Grepping the binary rather than running it is deliberate: the ELF is arm64 and this
+#    container is amd64, so it cannot run here.
 # ---------------------------------------------------------------------------
 if ! grep -q -a -F -- "${FL_VERSION}" "${OUT}/${FL_BINARY_NAME}"; then
     printf '[build] ERROR: the binary does not carry version %s at all.\n' "${FL_VERSION}" >&2
@@ -265,7 +280,7 @@ printf '%s' "${FL_VERSION}" > "${OUT}/${FL_RID}/${FL_BINARY_NAME}.version"
 SHA256="$(sha256sum "${OUT}/${FL_BINARY_NAME}" | cut -d' ' -f1)"
 SIZE="$(stat -c %s "${OUT}/${FL_BINARY_NAME}")"
 
-cat > "${OUT}/agent-release.json" << JSON
+cat > "${OUT}/${FL_RELEASE_JSON}" << JSON
 {
   "version": "${FL_VERSION}",
   "runtimeIdentifier": "${FL_RID}",
@@ -276,6 +291,6 @@ cat > "${OUT}/agent-release.json" << JSON
 JSON
 
 say "binary=${FL_BINARY_NAME} sizeBytes=${SIZE} sha256=${SHA256}"
-say "ldd:"
-ldd "${OUT}/${FL_BINARY_NAME}" 2>&1 | sed 's/^/[build]   /' || true
+say "shared libraries it needs on the frame:"
+readelf -d "${OUT}/${FL_BINARY_NAME}" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/[build]   \1/p'
 say "done"

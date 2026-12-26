@@ -1,46 +1,42 @@
-# FrameLink Agent build image - emulated linux/arm64.
+# FrameLink frame-program build image - an amd64 container that produces linux/arm64 programs.
 #
 # WHY THIS FILE EXISTS
 # --------------------
-# version2.md section 5.2 records the proven build path as "an emulated linux/arm64 container on
-# the workstation", running the stock `mcr.microsoft.com/dotnet/sdk:10.0` image. That is
-# accurate but incomplete: the stock SDK image does NOT carry the Native AOT prerequisites.
-# Verified 2026-08-15 inside `--platform linux/arm64 mcr.microsoft.com/dotnet/sdk:10.0`:
+# Native AOT cannot build for Linux from Windows, so the agent is compiled in a Linux container on
+# the workstation. That container is amd64, like the workstation, and carries an arm64
+# cross-compiler. Until 2026-12-26 it was an arm64 container that ran under QEMU emulation in
+# Docker Desktop. WSL containers, `wslc`, have no --platform option, and a build that needs no
+# emulator also has none to lose.
 #
-#     uname -m  -> aarch64
-#     clang     -> MISSING
-#     objcopy   -> MISSING
-#     zlib.h    -> MISSING
+# The cross-built agent is the same program. Measured 2026-12-26 on commit 4efec9f, against the
+# emulated build of the same agent: 11,521,808 bytes both, the same three shared libraries (libc,
+# libm, ld-linux-aarch64), and a clean build in 86 s with a filled package cache.
 #
-# Native AOT on Linux shells out to clang for the final link and to objcopy for symbol
-# extraction, and links against zlib. So any `docker run ... sdk:10.0 build.sh` that
-# produced an ELF must have apt-installed that toolchain inside build.sh. That works, but
-# it re-pays a full apt-get install under QEMU emulation on *every* build - minutes of
-# wall clock, repeated forever, plus a network dependency on every build.
+# The base is Microsoft's own Native AOT image, which already holds clang, zlib and the rest of the
+# ordinary toolchain. What it lacks for this job is listed below. .NET picks the target from
+# --runtime linux-arm64 and passes it to clang by itself; nothing here selects an architecture.
 #
-# This image pays that cost once and caches it in the Docker layer store. `fl.py build`
-# builds it on demand (idempotent - a no-op once the layer is cached) and runs the same
-# /src + /out mount pattern inside it. `fl.py build --stock-image` bypasses this file and
-# uses the stock image verbatim, where build.sh installs the toolchain at runtime instead;
-# that path is kept precisely because it is the one recorded as proven.
+# `fl.py build` builds this image on demand, once, and runs build/build.sh inside it with the
+# checkout mounted at /src and build/out at /out. The context is this directory, and nothing in it
+# is copied.
 #
 # section 7.1 "everything floats, the build freezes it": the base tag is the floating `10.0`
 # band, never a pinned patch. Override with --build-arg SDK_IMAGE=... if a specific SDK
 # is ever needed for a bisect.
 
-ARG SDK_IMAGE=mcr.microsoft.com/dotnet/sdk:10.0
+ARG SDK_IMAGE=mcr.microsoft.com/dotnet/sdk:10.0-noble-aot
 FROM ${SDK_IMAGE}
 
-# clang        - Native AOT's linker driver on Linux.
-# zlib1g-dev   - libz headers; the AOT runtime links zlib statically.
-# binutils     - objcopy, used to split debug symbols out of the ELF.
-# ca-certificates - NuGet over HTTPS from inside the container.
+# gcc-aarch64-linux-gnu      - the arm64 libgcc and start files clang links against.
+# binutils-aarch64-linux-gnu - objcopy for arm64, which splits the debug symbols out of the ELF.
+# libc6-dev-arm64-cross      - the arm64 C library to link against. It is only a recommendation of
+#                              the first package, so --no-install-recommends leaves it out and the
+#                              link then fails with "cannot find Scrt1.o" and "cannot find -ldl".
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        clang \
-        zlib1g-dev \
-        binutils \
-        ca-certificates \
+        gcc-aarch64-linux-gnu \
+        binutils-aarch64-linux-gnu \
+        libc6-dev-arm64-cross \
     && rm -rf /var/lib/apt/lists/*
 
 # Governing principle section 1.2.1 is "no phone-home". A build container that reports usage to

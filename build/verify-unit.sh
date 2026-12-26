@@ -31,34 +31,35 @@
 # ---------------------------------
 # `dotnet run --project tests/FrameLink.Tests` is ~290 tests in ~11 seconds, hermetic, and needs
 # nothing but the checkout. Pulling a Debian image and apt-installing systemd costs minutes on a
-# cold cache and needs both Docker and the network, which is a poor trade for every run of every
+# cold cache and needs both wslc and the network, which is a poor trade for every run of every
 # test. The always-on half of the guard is in AgentSystemdUnitTests instead: it asserts that every
 # directive in the unit sits in a section systemd accepts it in, using a table transcribed from
-# systemd's own parser. That catches the next misplaced key on a laptop with no Docker at all.
+# systemd's own parser. That catches the next misplaced key on a laptop with no containers at all.
 # This script is the ground truth the table was checked against, kept runnable so the next person
 # can re-derive it rather than trust a transcription.
 #
 # ARCHITECTURE
 # ------------
-# amd64 deliberately, unlike build/build.sh. The unit parser is architecture-independent - it reads
-# text - so there is nothing for an emulated linux/arm64 container to tell us that a native one
-# does not, and the native one costs seconds instead of minutes. Override with FL_PLATFORM if you
-# want to prove that for yourself.
+# The workstation's own, amd64. The unit parser is architecture-independent - it reads text - so an
+# arm64 systemd would say nothing that this one does not.
 #
 # USAGE
 #   bash build/verify-unit.sh
 #
-# Requires Docker. Idempotent, read-only with respect to the repository, and leaves no container
-# behind (--rm).
+# Requires WSL containers, `wslc`, and runs from Git Bash on Windows. Idempotent, read-only with
+# respect to the repository, and leaves no container behind (--rm).
 
 set -euo pipefail
+
+# Git Bash rewrites arguments that start with a slash into Windows paths before wslc.exe sees
+# them; the one Windows path below goes through cygpath instead.
+export MSYS_NO_PATHCONV=1
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 # Debian 13 is Raspberry Pi OS Trixie's base, and carries the systemd the frames run
 # (version2.md 7.2 records systemd 257).
 FL_IMAGE="${FL_IMAGE:-debian:trixie}"
-FL_PLATFORM="${FL_PLATFORM:-linux/amd64}"
 
 UNITS=(
     "tools/harness/assets/fl-agent.service"
@@ -74,18 +75,18 @@ if ! cmp -s "${REPO_ROOT}/${UNITS[0]}" "${REPO_ROOT}/${UNITS[1]}"; then
     exit 2
 fi
 
-printf 'verify-unit: %s on %s\n' "${FL_IMAGE}" "${FL_PLATFORM}"
+printf 'verify-unit: %s\n' "${FL_IMAGE}"
 
 # The heredoc runs inside the container. /repo is mounted read-only, so the units are copied out
 # before verification; the copy also lets us drop the 0755 the Windows bind mount reports, which
 # systemd-analyze would otherwise complain about ("marked executable") on every run.
 #
-# `-i` is load-bearing and was missing on the first draft of this script. Without it Docker does
-# not attach stdin to the container, so `bash -s` reads an immediately-closed stream, runs nothing,
+# `-i` is load-bearing and was missing on the first draft of this script. Without it stdin is not
+# attached to the container, so `bash -s` reads an immediately-closed stream, runs nothing,
 # and exits 0 - a green gate that verified precisely nothing. It was caught by reintroducing the
 # StartLimitIntervalSec defect on purpose and noticing the script still said OK, which is the only
 # reason to ever test that a guard fails.
-OUTPUT="$(docker run --rm -i --platform "${FL_PLATFORM}" -v "${REPO_ROOT}:/repo:ro" "${FL_IMAGE}" bash -s -- "${UNITS[@]}" <<'CONTAINER'
+OUTPUT="$(wslc run --rm -i -v "$(cygpath -m "${REPO_ROOT}"):/repo:ro" "${FL_IMAGE}" bash -s -- "${UNITS[@]}" <<'CONTAINER'
 set -euo pipefail
 
 export DEBIAN_FRONTEND=noninteractive
