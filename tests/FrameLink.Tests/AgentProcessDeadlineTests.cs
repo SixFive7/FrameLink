@@ -180,8 +180,8 @@ public sealed class AgentProcessDeadlineTests
         await clock.WaitForTimerAsync(Short);
         clock.Advance(Short);
 
-        // Whether the kill still finds the orphan differs per platform. Where it does not, the pipe
-        // stays open and the moment the runner gives it has to run out as well.
+        // The kill does not find the orphan, so the pipe stays open and the moment the runner gives it
+        // has to run out as well. On a platform where the kill does find it, the call is over by then.
         var grace = clock.WaitForTimerAsync(ProcessDeadline.KillGrace);
         if (await Task.WhenAny(run, grace) == grace)
         {
@@ -901,10 +901,16 @@ public sealed class AgentProcessDeadlineTests
                 ? (Shell, ["/c", Line])
                 : (Shell, ["-c", $"{Line} & wait"]);
 
-        /// <summary>A command that exits at once, leaving a child holding the pipe.</summary>
+        /// <summary>A command that exits at once, leaving a process holding the pipe.</summary>
+        /// <remarks>
+        /// One generation further away on Windows. There the kill still finds the children of a
+        /// process that has exited, and with the orphan killed the pipe closes by itself: nothing
+        /// would be left of what the test is about. Behind a second shell that has exited as well it
+        /// is out of reach.
+        /// </remarks>
         public (string Executable, string[] Arguments) OrphanedGrandchild() =>
             OperatingSystem.IsWindows()
-                ? (Shell, ["/c", "start /b " + Line])
+                ? (Shell, ["/c", "start /b cmd /c start /b " + Line])
                 : (Shell, ["-c", $"{Line} &"]);
 
         /// <summary>Waits for the sleeper to be running, and says which process it is.</summary>
