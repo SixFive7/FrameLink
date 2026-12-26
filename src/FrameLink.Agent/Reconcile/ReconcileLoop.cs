@@ -1328,9 +1328,10 @@ public sealed class ReconcileLoop
 
             case RebootCrossing.Refused:
             {
-                // The change is written and cannot be proven. That consumes an attempt: a frame
-                // that can never reboot must reach a human rather than sit forever claiming to
-                // be mid-apply.
+                // The change is written and cannot be proven, because this frame has decided to
+                // restart no more until somebody comes (decision 79). That consumes an attempt: it
+                // must reach a human rather than sit forever claiming to be mid-apply. A restart that
+                // only has to wait for something never comes back here (decision 107).
                 var delta = $"expected a reboot to prove '{change}', observed: {crossing.Detail ?? "the reboot was refused"}";
                 _services.Journal.Update(state => state with { Pending = null });
                 var failed = await RecordFailureAsync(resource, attempt, delta, change, cancellationToken, gloss)

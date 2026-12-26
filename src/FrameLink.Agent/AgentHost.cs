@@ -473,16 +473,36 @@ public sealed class AgentHost
         // for every caller of the boundary and needs to know nothing about resources, attempts or
         // escalations — which is the whole requirement, because the livelock it exists for is one
         // where nothing is failing. Decision 91 wraps that again, outermost, so a firmware write in
-        // progress refuses the reboot before the floor even counts it. Not an exception to §2.4: the
-        // resource still has no say and still reboots for every change, and a refusal is an outcome
-        // §2.4 already has a first-class answer for — the change is written, it cannot be proven, it
-        // spends an attempt and reaches a person.
+        // progress holds the reboot off before the floor even counts it. Not an exception to §2.4: the
+        // resource still has no say and still reboots for every change, only a little later.
         //
         // A local rather than an initialiser expression because the loop is no longer the only
         // caller: a supervised loop that ends restarts the frame through this same chain, so a
         // firmware write holds it off and the floor counts it, exactly as they do for a resource.
+        //
+        // Decision 107. A write and an installation both pass, so the restart waits for them on either
+        // side of the floor, says on the screen what it waits for, and tells the Fleet Manager when it
+        // takes too long. The reason stands where the frame says what it is doing, because waiting is
+        // what it is doing.
+        var shutdownLock = new ShutdownLock(HostProcessRunner.Instance);
+        var patience = new RebootPatience(
+            _clock,
+            _log,
+            wait =>
+            {
+                hub.Publish(status => status with
+                {
+                    Narration = status.Narration with { ActionGloss = wait.Line },
+                });
+
+                if (wait.NeedsSomebody)
+                {
+                    _ = outbox.EventAsync(wait.ToEvent(identity.DeviceId, _clock.UtcNow), shutdown.Token).AsTask();
+                }
+            });
+
         var rebootFloor = new RebootFloor(
-            new SystemRebootBoundary(new SystemdControl(), _log),
+            new SystemRebootBoundary(new SystemdControl(), _log, patience, shutdownLock.ReasonAsync),
             journal,
             _clock,
             _log,
@@ -492,7 +512,7 @@ public sealed class AgentHost
         var reboots = new RebootHold(
             rebootFloor,
             () => flashWindow.GoDown("This frame is about to restart"),
-            _log,
+            patience,
             flashWindow.StayUp);
 
         // The backstop under the ladder, and the only protection here that does not read the
@@ -1164,18 +1184,29 @@ public sealed class AgentHost
         // function of its own rather than a block here, because it is the one behaviour on this path
         // that a test can drive end to end — wipe the journal before every boot and assert that the
         // cascade still stops after three, which is the whole of what the operator asked for.
-        var decided = await AgentLoopFailures
-            .RestartOrStopAsync(
-                journal,
-                reconcileOptions,
-                allowance,
-                reboots,
-                verdict,
-                uptime.TakeMinutes(),
-                why,
-                _log,
-                CancellationToken.None)
-            .ConfigureAwait(false);
+        AgentLoopOutcome decided;
+
+        try
+        {
+            decided = await AgentLoopFailures
+                .RestartOrStopAsync(
+                    journal,
+                    reconcileOptions,
+                    allowance,
+                    reboots,
+                    verdict,
+                    uptime.TakeMinutes(),
+                    why,
+                    _log,
+                    shutdown.Token)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (shutdown.IsCancellationRequested)
+        {
+            // The restart was still waiting for an installation or a write when the agent was asked to
+            // stop, or when somebody restarted the frame by hand. Either is a new beginning too.
+            return await StandByAsync(ExitCodes.Unrecoverable).ConfigureAwait(false);
+        }
 
         if (decided.Refusal is { Length: > 0 })
         {

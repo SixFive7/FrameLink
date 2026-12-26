@@ -37,7 +37,7 @@ public sealed partial class AgentHostWiringTests
         "an update can cut off a firmware write")]
     [InlineData("Updating = () => hub.Current.UpdateProgress is not null,", "a write begins under an update that ends in a restart")]
     [InlineData(
-        "new RebootHold( rebootFloor, () => flashWindow.GoDown(\"This frame is about to restart\"), _log, flashWindow.StayUp);",
+        "new RebootHold( rebootFloor, () => flashWindow.GoDown(\"This frame is about to restart\"), patience, flashWindow.StayUp);",
         "a write begins while the loop is restarting the frame")]
     [InlineData(
         "GoDown = verb => flashWindow.GoDown($\"Somebody asked this frame to {PowerVerbs.Describe(verb)}\"),",
@@ -52,6 +52,18 @@ public sealed partial class AgentHostWiringTests
     [InlineData(
         "photos.RunAsync(shutdown.Token)), new(\"immich-kiosk\",",
         "the same, or Kiosk starts before the photos that a power cut left hidden are back")]
+
+    // Decision 107, the same.
+    [InlineData(
+        "new SystemRebootBoundary(new SystemdControl(), _log, patience, shutdownLock.ReasonAsync),",
+        "a restart that apt holds up is not asked for again, or nobody hears why")]
+    [InlineData(
+        "Narration = status.Narration with { ActionGloss = wait.Line },",
+        "the screen of a frame that waits for its restart does not say so")]
+    [InlineData(
+        "_ = outbox.EventAsync(wait.ToEvent(identity.DeviceId, _clock.UtcNow), shutdown.Token).AsTask();",
+        "a restart that never comes reaches nobody")]
+    [InlineData("why, _log, shutdown.Token)", "an agent whose restart has to wait cannot be stopped")]
     public void The_host_makes_this_connection(string line, string without) =>
         Assert.True(
             Host.Contains(line, StringComparison.Ordinal),

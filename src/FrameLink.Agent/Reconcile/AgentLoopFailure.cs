@@ -85,12 +85,17 @@ public static class AgentLoopFailures
     /// <para>
     /// <b>Why a refusal has to be terminal rather than merely logged.</b> Attempts one and two are
     /// "restart the frame and try again". When the restart is refused — the allowance is spent, the
-    /// card cannot record the spend, decision 79's floor has closed, or a firmware write is holding
-    /// the machine still — there is no automatic retry left to wait for: this process is parked, the
+    /// card cannot record the spend, or decision 79's floor has closed — there is no automatic retry
+    /// left to wait for: this process is parked, the
     /// loop that died is not coming back, and nothing is scheduled. A frame in that state that went
     /// on reporting <c>attempt 1 of 3, reconciling</c> would be a frame whose screen offered a
     /// countdown that will never end instead of the two buttons that would fix it, which is
     /// decision 75's failure exactly.
+    /// </para>
+    /// <para>
+    /// <b>Something that only stands in the way for a while is not a refusal.</b> While a firmware
+    /// write runs, or <c>apt</c> keeps the machine up, the boundary waits and asks again
+    /// (<see cref="RebootPatience"/>, decision 107), and nothing is written here.
     /// </para>
     /// <para>
     /// <b>It is the same row every other give-up writes, and that is what makes it need no new
@@ -182,9 +187,9 @@ public static class AgentLoopFailures
     /// and the reason there is no third behaviour here.
     /// </para>
     /// <para>
-    /// <b>It crosses the same boundary a resource's reboot crosses</b>, so a firmware write in
-    /// flight holds it off (decision 91) and decision 79's floor counts it, with no new vocabulary
-    /// anywhere. What the change does <i>not</i> inherit is systemd's start limit:
+    /// <b>It crosses the same boundary a resource's reboot crosses</b>, so it waits for a firmware
+    /// write or an installation (decisions 91 and 107) and decision 79's floor counts it, with no new
+    /// vocabulary anywhere. What the change does <i>not</i> inherit is systemd's start limit:
     /// <c>StartLimitBurst</c> counts process starts inside <c>StartLimitIntervalSec</c> and that
     /// count is in the running <c>systemd</c>, so it does not survive the reboot it would be
     /// bounding. Moving this path from a process restart to a machine restart therefore removes the
@@ -232,7 +237,10 @@ public static class AgentLoopFailures
     /// </param>
     /// <param name="why">What happened to the loop, verbatim, for the boundary's own log line.</param>
     /// <param name="log">Where the decision is recorded.</param>
-    /// <param name="cancellationToken">Cancellation.</param>
+    /// <param name="cancellationToken">
+    /// The agent's own shutdown. The restart may have to wait, and an agent that is asked to stop
+    /// meanwhile must be able to.
+    /// </param>
     public static async Task<AgentLoopOutcome> RestartOrStopAsync(
         ReconcileJournal journal,
         ReconcileOptions options,

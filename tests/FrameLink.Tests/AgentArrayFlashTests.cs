@@ -811,29 +811,35 @@ public sealed class AgentArrayFlashTests
     }
 
     [Fact]
-    public async Task A_reboot_is_refused_while_a_firmware_write_is_in_flight()
+    public async Task A_reboot_waits_while_a_firmware_write_is_in_flight()
     {
-        // §2.4 keeps its "every resource reboots, no exceptions" rule untouched: this is a refusal,
-        // which the loop already treats as first-class — the change is written, cannot be proven,
-        // spends an attempt and reaches a person.
+        // §2.4 keeps its "every resource reboots, no exceptions" rule untouched: the reboot comes, only
+        // after the write. Refusing it outright cost the repair an attempt (decision 107).
         using var store = new TemporaryStore();
-        var window = new ArrayFlashWindow(store.Store, new ManualClock());
+        var clock = new ManualClock { Hold = true };
+        var said = new List<RebootWait>();
+        var window = new ArrayFlashWindow(store.Store, clock);
         var inner = new InProcessRebootBoundary(new MutableBootIdentity("boot-1"));
-        var boundary = new RebootHold(inner, () => window.Reason, new RecordingLog());
+        var boundary = new RebootHold(
+            inner,
+            () => window.Reason,
+            new RebootPatience(clock, new RecordingLog(), said.Add));
         var request = new RebootRequest { Resource = "some.other.resource", Change = "wrote a file", Attempt = 1 };
+
+        Task<RebootOutcome> crossing;
 
         using (window.Open("writing firmware"))
         {
-            var refused = await boundary.CrossAsync(request, TestContext.Current.CancellationToken);
+            crossing = boundary.CrossAsync(request, TestContext.Current.CancellationToken);
 
-            Assert.Equal(RebootCrossing.Refused, refused.Crossing);
-            Assert.Contains("cannot be undone", refused.Detail!, StringComparison.Ordinal);
+            Assert.False(crossing.IsCompleted);
+            Assert.Contains("cannot be undone", Assert.Single(said).Why, StringComparison.Ordinal);
             Assert.Empty(inner.Crossings);
         }
 
-        var crossed = await boundary.CrossAsync(request, TestContext.Current.CancellationToken);
+        Assert.True(clock.ReleaseOne());
 
-        Assert.Equal(RebootCrossing.Crossed, crossed.Crossing);
+        Assert.Equal(RebootCrossing.Crossed, (await crossing).Crossing);
         Assert.Single(inner.Crossings);
     }
 
@@ -844,24 +850,31 @@ public sealed class AgentArrayFlashTests
         // spend one of the floor's reboots on a crossing that never happened.
         using var store = new TemporaryStore();
         using var files = new TemporaryFiles();
-        var clock = new ManualClock();
+        var clock = new ManualClock { Hold = true };
         var window = new ArrayFlashWindow(store.Store, clock);
         var journal = new ReconcileJournal(files.Store, new RecordingLog());
         var inner = new InProcessRebootBoundary(new MutableBootIdentity("boot-1"));
         var boundary = new RebootHold(
             new RebootFloor(inner, journal, clock, new RecordingLog(), limit: 2, window: TimeSpan.FromHours(6)),
             () => window.Reason,
-            new RecordingLog());
+            new RebootPatience(clock, new RecordingLog()));
         var request = new RebootRequest { Resource = "some.other.resource", Change = "wrote a file", Attempt = 1 };
+
+        Task<RebootOutcome> crossing;
 
         using (window.Open("writing firmware"))
         {
-            await boundary.CrossAsync(request, TestContext.Current.CancellationToken);
+            crossing = boundary.CrossAsync(request, TestContext.Current.CancellationToken);
+
+            // The held crossing spends none of the floor's budget while it waits.
+            Assert.False(crossing.IsCompleted);
+            Assert.Empty(journal.Read().Reboots);
         }
 
-        // The held crossing spent none of the floor's budget, so both of its reboots are still there.
-        Assert.Empty(journal.Read().Reboots);
-        Assert.Equal(RebootCrossing.Crossed, (await boundary.CrossAsync(request, TestContext.Current.CancellationToken)).Crossing);
+        // And one when it goes through, however long it had to wait.
+        clock.ReleaseOne();
+        Assert.Equal(RebootCrossing.Crossed, (await crossing).Crossing);
+        Assert.Single(journal.Read().Reboots);
         Assert.Equal(RebootCrossing.Crossed, (await boundary.CrossAsync(request, TestContext.Current.CancellationToken)).Crossing);
         Assert.Equal(RebootCrossing.Refused, (await boundary.CrossAsync(request, TestContext.Current.CancellationToken)).Crossing);
     }

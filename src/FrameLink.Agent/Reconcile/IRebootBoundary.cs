@@ -21,7 +21,11 @@ public enum RebootCrossing
     /// </summary>
     Restarting,
 
-    /// <summary>The reboot could not be requested at all.</summary>
+    /// <summary>
+    /// This frame has decided not to restart any more until a person comes: it has restarted too often,
+    /// or it cannot read how often. What only stands in the way for a while never gets here, because
+    /// <see cref="RebootPatience"/> waits for that.
+    /// </summary>
     Refused,
 }
 
@@ -83,26 +87,50 @@ public interface IRebootBoundary
     Task<RebootOutcome> CrossAsync(RebootRequest request, CancellationToken cancellationToken);
 }
 
-/// <summary>Asks systemd to reboot the frame.</summary>
+/// <summary>Asks systemd to reboot the frame, and asks again for as long as it says no.</summary>
 /// <remarks>
-/// Returns rather than blocking forever. <c>systemctl reboot</c> is asynchronous — it returns
+/// <para>
+/// Returns as soon as the restart is accepted. <c>systemctl reboot</c> is asynchronous — it returns
 /// as soon as the job is queued — and the loop has to be able to stop cleanly in the seconds
 /// between the request and the machine actually going down, or the last thing on the screen
 /// before the panel dies is a frame mid-repaint.
+/// </para>
+/// <para>
+/// <b>A no is waited out, whatever its reason</b> (decision 107). While <c>apt</c> installs something
+/// systemd refuses every restart, also the agent's (<see cref="ShutdownLock"/>), and that is over in
+/// a while. The lock is not gone past.
+/// </para>
 /// </remarks>
 public sealed class SystemRebootBoundary : IRebootBoundary
 {
     private readonly ISystemControl _systemControl;
     private readonly IAgentLog _log;
+    private readonly RebootPatience _patience;
+    private readonly Func<CancellationToken, Task<string?>> _locked;
 
     /// <summary>Creates the boundary over <paramref name="systemControl"/>.</summary>
-    public SystemRebootBoundary(ISystemControl systemControl, IAgentLog log)
+    /// <param name="systemControl">What restarts the machine.</param>
+    /// <param name="log">Where the restart is written down.</param>
+    /// <param name="patience">What waits between two times of asking.</param>
+    /// <param name="locked">
+    /// Who keeps the machine up, as a clause, from <see cref="ShutdownLock.ReasonAsync"/>. Asked after
+    /// a refusal only, because systemd's own answer does not name it.
+    /// </param>
+    public SystemRebootBoundary(
+        ISystemControl systemControl,
+        IAgentLog log,
+        RebootPatience patience,
+        Func<CancellationToken, Task<string?>> locked)
     {
         ArgumentNullException.ThrowIfNull(systemControl);
         ArgumentNullException.ThrowIfNull(log);
+        ArgumentNullException.ThrowIfNull(patience);
+        ArgumentNullException.ThrowIfNull(locked);
 
         _systemControl = systemControl;
         _log = log;
+        _patience = patience;
+        _locked = locked;
     }
 
     /// <inheritdoc/>
@@ -112,19 +140,29 @@ public sealed class SystemRebootBoundary : IRebootBoundary
 
         _log.Info($"{request.Resource}: rebooting to prove '{request.Change}' stuck (attempt {request.Attempt}).");
 
-        var result = await _systemControl.RunAsync(["reboot"], cancellationToken).ConfigureAwait(false);
-        if (result.Succeeded)
-        {
-            return new RebootOutcome(RebootCrossing.Restarting);
-        }
+        var asking = _patience.For(request);
 
-        // A refused reboot is a first-class failure, not an exception. The frame carries on
-        // running and the resource stays AwaitingReboot with a reason on screen — which is the
-        // honest picture, because the change really has been written and really has not been
-        // proven.
-        _log.Fail($"{request.Resource}: the reboot was refused — {result.Output}");
-        return new RebootOutcome(RebootCrossing.Refused, result.Output);
+        while (true)
+        {
+            var result = await _systemControl.RunAsync(["reboot"], cancellationToken).ConfigureAwait(false);
+
+            if (result.Succeeded)
+            {
+                return new RebootOutcome(RebootCrossing.Restarting);
+            }
+
+            // The resource stays AwaitingReboot meanwhile, with the reason on the screen, which is the
+            // honest picture: the change really has been written and really has not been proven.
+            var why = await _locked(cancellationToken).ConfigureAwait(false) ?? Refusal(result.Output);
+
+            await asking.WaitAsync(why, cancellationToken).ConfigureAwait(false);
+        }
     }
+
+    /// <summary>systemd's own words for a no, as a clause.</summary>
+    public static string Refusal(string output) => string.IsNullOrWhiteSpace(output)
+        ? "the system of this frame refuses, without a reason"
+        : $"the system of this frame refuses ({output.ReplaceLineEndings(" ").Trim()})";
 }
 
 /// <summary>
@@ -151,7 +189,7 @@ public sealed class SystemRebootBoundary : IRebootBoundary
 /// </para>
 /// <para>
 /// <b>A refusal reaches a person through the ladder, which is the one thing it does borrow.</b>
-/// <see cref="RebootCrossing.Refused"/> is already a first-class outcome — the change is written and
+/// <see cref="RebootCrossing.Refused"/> is a first-class outcome — the change is written and
 /// cannot be proven — so the resource spends an attempt and escalates on the ordinary schedule, at
 /// no cost in reboots because none of them happen. What travels with it is
 /// <see cref="RebootOutcome.Detail"/>, and it is written as a whole sentence because that string
@@ -295,7 +333,7 @@ public sealed class RebootFloor : IRebootBoundary
 }
 
 /// <summary>
-/// <b>A boundary that refuses while something on this frame must not be interrupted.</b>
+/// <b>A boundary that waits while something on this frame must not be interrupted.</b>
 /// </summary>
 /// <remarks>
 /// <para>
@@ -303,11 +341,10 @@ public sealed class RebootFloor : IRebootBoundary
 /// reboots, no exceptions, no per-resource cleverness" is about a resource deciding whether
 /// <i>its own</i> change needs proving, and that decision stays exactly where it is —
 /// <see cref="IResource"/> has no reboot member and still never will. What this adds is a
-/// device-level condition under which the machine cannot be restarted at all, which §2.4 already
-/// has a first-class answer for: <see cref="RebootCrossing.Refused"/>. The change is written and
-/// cannot be proven, so it spends an attempt and reaches a person on §2.5's ordinary schedule. That
-/// is the identical shape decision 79's reboot floor uses, and it is why a firmware flash needed no
-/// new vocabulary anywhere in the loop.
+/// device-level condition under which the machine cannot be restarted at all, and it always passes:
+/// a write ends, well or badly. So the restart waits for it (<see cref="RebootPatience"/>) and the
+/// repair behind it spends no attempt (decision 107). It used to be refused outright, which cost the
+/// repair a try and stopped the frame when it was a loop of the agent that had asked.
 /// </para>
 /// <para>
 /// <b>What it exists for</b> (decision 91): a DFU write to the microphone array takes about thirty
@@ -328,27 +365,27 @@ public sealed class RebootHold : IRebootBoundary
 {
     private readonly IRebootBoundary _inner;
     private readonly Func<string?> _held;
-    private readonly IAgentLog _log;
+    private readonly RebootPatience _patience;
     private readonly Action? _stayUp;
 
-    /// <summary>Wraps <paramref name="inner"/>, refusing whenever <paramref name="held"/> answers.</summary>
+    /// <summary>Wraps <paramref name="inner"/>, waiting for as long as <paramref name="held"/> answers.</summary>
     /// <param name="inner">The boundary that actually restarts the machine.</param>
     /// <param name="held">
     /// A whole sentence saying why the machine must stay up, or null when it may go down. On a frame
     /// a null answer also takes the frame for the reboot, so that nothing which must not be
     /// interrupted begins between the question and the reboot itself (decision 104).
     /// </param>
-    /// <param name="log">Where a refusal is recorded.</param>
+    /// <param name="patience">What waits between two times of asking.</param>
     /// <param name="stayUp">Gives that back when the machine is not going down after all.</param>
-    public RebootHold(IRebootBoundary inner, Func<string?> held, IAgentLog log, Action? stayUp = null)
+    public RebootHold(IRebootBoundary inner, Func<string?> held, RebootPatience patience, Action? stayUp = null)
     {
         ArgumentNullException.ThrowIfNull(inner);
         ArgumentNullException.ThrowIfNull(held);
-        ArgumentNullException.ThrowIfNull(log);
+        ArgumentNullException.ThrowIfNull(patience);
 
         _inner = inner;
         _held = held;
-        _log = log;
+        _patience = patience;
         _stayUp = stayUp;
     }
 
@@ -357,10 +394,11 @@ public sealed class RebootHold : IRebootBoundary
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        if (_held() is { Length: > 0 } reason)
+        var asking = _patience.For(request);
+
+        while (_held() is { Length: > 0 } reason)
         {
-            _log.Fail($"{request.Resource}: the reboot was refused — {reason}.");
-            return new RebootOutcome(RebootCrossing.Refused, reason);
+            await asking.WaitAsync(reason, cancellationToken).ConfigureAwait(false);
         }
 
         var restarting = false;

@@ -223,7 +223,7 @@ public sealed class AgentGoingDownTests
         var hold = new RebootHold(
             boundary,
             () => window.GoDown("This frame is about to restart"),
-            new RecordingLog(),
+            new RebootPatience(new ManualClock(), new RecordingLog()),
             window.StayUp);
 
         var outcome = await hold.CrossAsync(
