@@ -925,6 +925,10 @@ past 120 reboots in a rolling 6 h; then the real `systemctl reboot`.
 **Blocking: it is the only thing that can refuse a resource's reboot.** A refusal is an ordinary
 outcome — the change is written, cannot be proven, spends an attempt and reaches a person.
 
+*Since then:* only the floor refuses. A firmware write, and a system that says no because `apt` is
+installing something, are waited for, and the wait spends nothing
+([decision 107](../version2.md)).
+
 **Why outside — (ii), recorded** (`IRebootBoundary.cs:285`): the floor *"is deliberately not a
 resource, and can therefore never be the thing that triggers a"* reboot. Its own argument is in
 §2.4: the ladder counts failures, and the cycle this bounds is made of successes.
@@ -1098,6 +1102,9 @@ the one exception and it is argued in place: a `dfu-util` timeout must run the i
 latch and the outcome report, and leaving the loop would skip both. D3's semaphore, whose unbounded
 wait this defect justified, is bounded with it. See `reference/reconcile-ordering-and-timeouts.md`
 §"Third correction" for the numbers and for what was not verified on a frame.
+
+*Since then:* a look that times out ends that look and no longer the loop. Ending the loop cost the
+frame a restart for one slow answer ([decision 107](../version2.md)).
 
 ### 7.2 The console stage demotes itself permanently on one failed write
 

@@ -25,8 +25,8 @@ namespace FrameLink.Agent.Firmware;
 /// <b>The reconcile loop's reboot.</b> §2.4 crosses a reboot after every Act, with no per-resource
 /// opt-out and no intention of ever having one. The flash is deliberately not a resource, so no Act
 /// of its own can trigger that — but some <i>other</i> resource's Act, on a pass that happens to be
-/// running, would take the machine down mid-write. <c>RebootHold</c> refuses on the boundary
-/// instead, which is an outcome §2.4 already has a first-class answer for.
+/// running, would take the machine down mid-write. <c>RebootHold</c> makes that reboot wait on the
+/// boundary (decision 107).
 /// </description></item>
 /// <item><description>
 /// <b>The bench harness's power switch.</b> <c>fl.py power</c> can cut the frame's mains, and mains
@@ -115,9 +115,8 @@ public sealed class ArrayFlashWindow
     /// Why nothing may restart, reboot or cut power right now, or null when the window is shut.
     /// </summary>
     /// <remarks>
-    /// A whole sentence, because it becomes a refused-reboot detail on the frame's own screen and
-    /// in the operator's notification — the same requirement decision 79 puts on the reboot floor's
-    /// refusal string.
+    /// Worded for a person, because it stands on the frame's own screen and in the Fleet Manager as
+    /// what a restart waits for or why a button did nothing.
     /// </remarks>
     public string? Reason
     {

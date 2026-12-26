@@ -60,7 +60,9 @@ namespace FrameLink.Agent.Link;
 /// self-report happens at all is the write's own doing: <c>ArrayFlashProgressPump</c> publishes to
 /// the hub about once a second for the whole of a write and once more with the outcome after it, and
 /// each of those wakes the loop below. So a refusal appears within a beat of the press and is gone
-/// within a beat of the write finishing, and there is no latch anywhere that could be left set.
+/// within a beat of the write finishing, and there is no latch anywhere that could be left set. A
+/// refusal over an installation is published to the hub by <c>FrameRecovery</c> itself, when it is
+/// given and when it is over (decision 107).
 /// </para>
 /// <para>
 /// <b>It is also the last link in the chain that must not reach the write.</b> Nothing here is on

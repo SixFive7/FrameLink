@@ -653,7 +653,7 @@ cancellation instead of returning, so the rule has no exceptions rather than one
 ends no longer stands the agent down for `Restart=always` to bring back; attempts one and two
 **reboot the machine**, through the same `IRebootBoundary` chain a resource's reboot crosses
 (`AgentLoopFailures.RestartOrStopAsync`, called from `AgentHost.cs`). So a firmware write in flight
-refuses it (decision 91) and decision 79's floor counts it, with no new vocabulary at the boundary.
+holds it up (decision 91) and decision 79's floor counts it, with no new vocabulary at the boundary.
 The third attempt is unchanged: no automatic reboot, the stopped screen, no timer.
 
 **The inventory stays at 86 numeric constants.** The new backstop's size is `AttemptBudget` itself
@@ -723,10 +723,12 @@ parsed. `reboot-allowance-earned` holds the minutes towards the next restart.
 `reboot-allowance-unproven` holds the checks that are still to be proven, which is the mark upside
 down, so that a lost byte makes progress harder to claim and never easier.
 
-**A refused restart ends the ladder where it stands.** Whichever layer refuses, nothing is
+**A refused restart ends the ladder where it stands.** Whichever of these layers refuses, nothing is
 scheduled and the process is parked, so the ledger is written as an ordinary give-up
 (`AgentLoopFailures.Refused`) and every surface downstream behaves as it does on the third attempt.
 The delta carries both halves: which loop stopped, and why the frame did not restart over it.
+A firmware write and a lock that another program holds on the machine are not such a refusal since
+[decision 107](../version2.md): the restart waits for them and nothing is written.
 
 **The one reset in the agent now clears all three durable layers.** `RebootFloor.Forget()` had no
 caller at all, so decision 79's promise that "a retry grants a fresh window" was not implemented and
@@ -791,9 +793,12 @@ whether the pipes actually closed instead of assuming they did.
 **Two failure paths, one model.** On the resource path a timeout is data — `ProcessResult.TimedOut`,
 a non-zero exit, and a sentence in `StandardError` naming the command and the deadline — so it
 travels every path a failed command already travels and fails the resource, spending one of #1's
-three attempts. In the six loops beside the pass it is converted to a `ProcessTimeoutException` that
-leaves the loop, because those loops have no ledger of their own and would otherwise retry a wedged
-`systemctl` for ever; `AgentHost` then records it as `agent.loop.<name>` against the same budget.
+three attempts. In the loops beside the pass a look that times out is converted to a
+`ProcessTimeoutException`, so that silence is never read as an answer. Until
+[decision 107](../version2.md) that exception ended the loop, which `AgentHost` records as
+`agent.loop.<name>` and answers with a restart. Now it ends that one look: the loop says so in the
+journal and asks again at its next tick. A program that stays silent is found by the checks of the
+pass, which ask the same ones and do keep a count.
 The array flash is deliberately excluded from that conversion: a `dfu-util` timeout has to run the
 interrupted-flash latch and the outcome report, and throwing past those would lose the state that
 says a frame's microphone unit may be half-written.
@@ -879,3 +884,15 @@ the Fleet Manager.
 by `firmware.xvf3800.written` when a call or an update holds the write up. The loop then writes nothing
 in the ledger, counts no attempt and does not restart the frame, and looks again after the 30 s of
 `UnevaluableRecheck`.
+
+**A restart that is refused waits** ([decision 107](../version2.md)), at both ends of the boundary:
+`RebootHold` for a firmware write, and `SystemRebootBoundary` for a system that says no, which it does
+to everybody while `apt` runs `dpkg`. The floor stands between the two and counts one restart. The wait
+is the one thing here without an end, because every end would be the frame stopping over something that
+is not wrong with it. Three bounds came with it.
+
+| Value | Where | What fires | Kind |
+|---|---|---|---|
+| 10 s | `RebootPatience.AskAgain` | The restart is asked for again | C |
+| 60 min | `RebootPatience.TellAfter`, which is `ProcessDeadline.PackageChange` | The Fleet Manager is told, once, that the frame cannot restart. It goes on asking | C |
+| 30 s | `FrameRecovery.LookAgain` | Whether the reason for which a press was refused is gone, so that the sentence can go | C |
