@@ -1,5 +1,6 @@
 using FrameLink.Agent.Hosting;
 using FrameLink.Agent.Reconcile;
+using FrameLink.Agent.Resources;
 using FrameLink.Agent.State;
 using FrameLink.Protocol;
 
@@ -231,6 +232,126 @@ public sealed class AgentRefusedRestartTests
     public void The_lock_is_read_from_what_logind_lists(string printed, string? reason) =>
         Assert.Equal(reason, ShutdownLock.ReasonIn(printed));
 
+    // -----------------------------------------------------------------------------------------
+    // The two buttons
+    // -----------------------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData(PowerVerbs.Restart)]
+    [InlineData(PowerVerbs.Shutdown)]
+    public async Task A_press_while_software_is_being_installed_is_answered_and_changes_nothing(string verb)
+    {
+        var press = new Press { Lock = Installing };
+
+        Assert.False(await press.AskAsync(verb));
+
+        // Neither verb reaches systemd, no budget is reset, and the frame is free for a write again.
+        Assert.Empty(press.System.Asked);
+        Assert.Equal(0, press.Resets);
+        Assert.Equal(1, press.StayedUp);
+
+        var line = $"Not now — {Installing}. Nothing has been queued and nothing is waiting its turn: "
+            + "ask again in a few minutes. Do not unplug it in the meantime.";
+
+        // On the screen the button is on, above everything that was already there.
+        Assert.Equal(line, press.Hub.Current.PressRefused);
+        Assert.Equal(line, ReconcileVoice.SupportPlain(press.Hub.Current)[0]);
+
+        // And to the Fleet Manager, as what happened and as what is the case now.
+        var filed = Assert.Single(press.Filed);
+        Assert.Equal($"expected '{verb}', observed 'refused: shutdown-lock'", filed.ToEvent("X", default).Delta);
+        Assert.Equal(line, press.Recovery.Refusal?.Wire.Why);
+    }
+
+    [Fact]
+    public async Task The_answer_goes_away_by_itself_when_the_installation_is_over()
+    {
+        var press = new Press { Lock = Installing };
+        Assert.False(await press.AskAsync(PowerVerbs.Shutdown));
+
+        // The first look finds the lock still there.
+        await press.LookAsync();
+        Assert.NotNull(press.Recovery.Refusal);
+        Assert.NotNull(press.Hub.Current.PressRefused);
+
+        press.Lock = null;
+        await press.LookAsync();
+
+        Assert.Null(press.Recovery.Refusal);
+        Assert.Null(press.Hub.Current.PressRefused);
+
+        // Only the answer. The frame does not switch itself off when nobody is waiting for it any more.
+        Assert.Empty(press.System.Asked);
+        Assert.All(press.Clock.Delays, delay => Assert.Equal(FrameRecovery.LookAgain, delay));
+
+        Assert.True(await press.AskAsync(PowerVerbs.Shutdown));
+        Assert.Equal(["poweroff"], press.System.Asked);
+    }
+
+    [Theory]
+    [InlineData(null, "refused-by-system", "the system of this frame refuses (" + AccessDenied + ")")]
+    [InlineData(Installing, "shutdown-lock", Installing)]
+    public async Task A_press_that_systemd_turns_down_is_answered_too(string? found, string heldBy, string why)
+    {
+        // The lock came between the look and the request, or there is a reason nobody can name.
+        var press = new Press { Refusals = 1, LockAfterRefusal = found };
+
+        Assert.False(await press.AskAsync(PowerVerbs.Shutdown));
+
+        Assert.Equal(["poweroff"], press.System.Asked);
+        Assert.Equal(1, press.StayedUp);
+        Assert.Equal(heldBy, Assert.Single(press.Filed).HeldBy);
+        Assert.Contains(why, press.Hub.Current.PressRefused, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_press_that_goes_through_takes_the_answer_to_the_one_before_it_away()
+    {
+        var press = new Press { Lock = Installing };
+        Assert.False(await press.AskAsync(PowerVerbs.Restart));
+
+        // Sooner than the next look.
+        press.Lock = null;
+        Assert.True(await press.AskAsync(PowerVerbs.Restart));
+
+        Assert.Null(press.Hub.Current.PressRefused);
+        Assert.Null(press.Recovery.Refusal);
+        Assert.Equal(1, press.Resets);
+        Assert.Equal(["reboot"], press.System.Asked);
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // The restart into a new version
+    // -----------------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task The_agent_knows_for_exactly_as_long_as_it_lasts_that_it_is_changing_a_package()
+    {
+        // The new version starts by ending this process, and apt-get is a child of it.
+        AptPackages? packages = null;
+        var during = new List<string?>();
+        packages = new AptPackages(new Watching(() => during.Add(packages!.Changing)));
+
+        Assert.Null(packages.Changing);
+
+        await packages.InstallAsync("labwc", Token);
+        Assert.Null(packages.Changing);
+        Assert.All(during, changing => Assert.Equal("labwc is being installed", changing));
+        Assert.NotEmpty(during);
+
+        during.Clear();
+        await packages.PurgeAsync("cloud-init", Token);
+        Assert.Null(packages.Changing);
+        Assert.All(during, changing => Assert.Equal("cloud-init is being removed", changing));
+        Assert.NotEmpty(during);
+
+        // Also when it goes wrong, or no update would ever come in again.
+        packages = new AptPackages(new Watching(() => throw new InvalidOperationException("no such program")));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => packages.InstallAsync("labwc", Token));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => packages.PurgeAsync("labwc", Token));
+        Assert.Null(packages.Changing);
+    }
+
     /// <summary>The way a restart of the frame goes, without the firmware hold in front of it.</summary>
     private static RebootFloor Floor(
         StubbornSystem system,
@@ -262,6 +383,104 @@ public sealed class AgentRefusedRestartTests
             return Task.FromResult(Asked.Count <= refusals
                 ? new SystemControlResult(false, AccessDenied)
                 : new SystemControlResult(true, string.Empty));
+        }
+    }
+
+    /// <summary>The two buttons of a stopped frame, wired as the host wires them.</summary>
+    private sealed class Press
+    {
+        private readonly Lazy<StubbornSystem> _system;
+        private readonly Lazy<FrameRecovery> _recovery;
+
+        public Press()
+        {
+            _system = new(() => new StubbornSystem(Refusals));
+            _recovery = new(() => new FrameRecovery(new FrameRecoveryServices
+            {
+                ResetBudgets = () =>
+                {
+                    Resets++;
+                    return [];
+                },
+                SystemControl = System,
+                Log = new RecordingLog(),
+                GoDown = _ => null,
+                StayUp = () => StayedUp++,
+                Locked = _ => Task.FromResult(System.Asked.Count > 0 ? LockAfterRefusal : Lock),
+                Clock = Clock,
+                Standing = refusal => Hub.Publish(status => status with { PressRefused = refusal?.Line }),
+                OnRefused = (refusal, _) =>
+                {
+                    Filed.Add(refusal);
+                    return ValueTask.CompletedTask;
+                },
+            }));
+        }
+
+        /// <summary>How many times systemd says no.</summary>
+        public int Refusals { get; init; }
+
+        /// <summary>What holds the machine up before systemd is asked for anything.</summary>
+        public string? Lock { get; set; }
+
+        /// <summary>What holds it up once systemd has been asked.</summary>
+        public string? LockAfterRefusal { get; init; }
+
+        public ManualClock Clock { get; } = new() { Hold = true };
+
+        public AgentStatusHub Hub { get; } = new(AgentStatusFactory.Starting() with
+        {
+            Resources =
+            [
+                new ResourceStatus
+                {
+                    Name = "agent.loop.screen-handover",
+                    Kind = ResourceStatusKind.Escalated,
+                    Delta = "expected hand over the screen, observed: it ended",
+                    Attempts = 3,
+                    AttemptBudget = 3,
+                    Escalations = 1,
+                },
+            ],
+        });
+
+        public List<FrameRefusal> Filed { get; } = [];
+
+        public int Resets { get; private set; }
+
+        public int StayedUp { get; private set; }
+
+        public StubbornSystem System => _system.Value;
+
+        public FrameRecovery Recovery => _recovery.Value;
+
+        public Task<bool> AskAsync(string verb) => verb == PowerVerbs.Restart
+            ? Recovery.RestartAsync("Somebody at the frame", Token)
+            : Recovery.ShutdownAsync("Somebody at the frame", Token);
+
+        /// <summary>Lets the time to the next look go by, and waits until it has looked.</summary>
+        public async Task LookAsync()
+        {
+            Assert.True(Clock.ReleaseOne());
+
+            // Either it waits for its next look or it is done, and then it takes the answer away.
+            while (Clock.HeldCount == 0 && Hub.Current.PressRefused is not null)
+            {
+                await Task.Delay(5, Token);
+            }
+        }
+    }
+
+    /// <summary>A machine on which every program succeeds, and somebody looks at each start.</summary>
+    private sealed class Watching(Action onRun) : IProcessRunner
+    {
+        public Task<ProcessResult> RunAsync(
+            string executable,
+            IReadOnlyList<string> arguments,
+            CancellationToken cancellationToken)
+        {
+            onRun();
+            return Task.FromResult(new ProcessResult(0, string.Empty, string.Empty));
         }
     }
 }

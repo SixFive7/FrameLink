@@ -267,6 +267,10 @@ public sealed class AgentHost
                 + store.PathOf(ArrayFlashWindow.MarkerFileName) + ".");
         }
 
+        // One window onto apt for the whole agent, because the restart into a new version has to know
+        // when the reconcile loop is installing something.
+        var apt = new AptPackages(HostProcessRunner.Instance);
+
         using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(5) };
         using var updates = new UpdateService(
             new HttpReleaseSource(http, _log),
@@ -291,7 +295,10 @@ public sealed class AgentHost
 
             // Decision 104, the same interlock at the last instant and in one step with the write's own
             // start: from here no write begins, so neither of the two can slip in behind the other.
-            TakeDown = () => flashWindow.GoDown("This frame is about to restart into new software"),
+            // Decision 107 adds the agent's own apt-get, which is a child too. The new version is on the
+            // card by then, and the restart that follows every installation starts it.
+            TakeDown = () => apt.Changing
+                ?? flashWindow.GoDown("This frame is about to restart into new software"),
 
             // Decision 104. The same bytes under another name are not a different version.
             RunningSha256 = AgentBuild.ExecutableSha256,
@@ -318,7 +325,7 @@ public sealed class AgentHost
         // the only thing that moves a package on a converged frame is the overnight security
         // update the tick is sized for.
         var packages = new PackageInventoryReporter(
-            new AptPackages(HostProcessRunner.Instance),
+            apt,
             outbox,
             store,
             _clock,
@@ -532,6 +539,7 @@ public sealed class AgentHost
             Files = systemFiles,
             Store = store,
             Processes = HostProcessRunner.Instance,
+            Packages = apt,
             SystemControl = new SystemdControl(),
             Display = display,
             Session = session,
@@ -674,6 +682,13 @@ public sealed class AgentHost
             // Decision 104, the other direction: from the press on, no write begins either.
             GoDown = verb => flashWindow.GoDown($"Somebody asked this frame to {PowerVerbs.Describe(verb)}"),
             StayUp = flashWindow.StayUp,
+
+            // Decision 107. While something is being installed systemd refuses both verbs, on every
+            // frame and at any speed, with no more than "Access denied". The person who pressed is told
+            // what is going on, on the screen they pressed on and in the Fleet Manager, until it is over.
+            Locked = shutdownLock.ReasonAsync,
+            Clock = _clock,
+            Standing = refusal => hub.Publish(status => status with { PressRefused = refusal?.Line }),
 
             // The refusal's half that is history. The other half — what this frame is refusing right
             // now — is FrameRecovery.Refusal, read live by the status reporter below, and both are

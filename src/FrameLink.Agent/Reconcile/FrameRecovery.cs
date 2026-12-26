@@ -26,18 +26,26 @@ namespace FrameLink.Agent.Reconcile;
 /// </remarks>
 public sealed record FrameRefusal
 {
+    /// <summary>A firmware write to the microphone unit is under way (decision 91).</summary>
+    public const string FirmwareWrite = "firmware-write-in-flight";
+
     /// <summary>
-    /// What the event's delta names as the interlock that turned the press down.
+    /// A program asked the system to keep the machine up, in practice <c>apt</c> (decision 107).
+    /// </summary>
+    public const string PackageLock = "shutdown-lock";
+
+    /// <summary>systemd said no, and nothing says why.</summary>
+    public const string Unexplained = "refused-by-system";
+
+    /// <summary>
+    /// What the event's delta names as the thing that turned the press down: one of the three above.
     /// </summary>
     /// <remarks>
-    /// <b>There is exactly one thing that holds a frame's power state, so it is spelled once.</b>
     /// <see cref="FrameRecoveryServices.Held"/> takes a clause rather than a name because the clause
     /// is what a person reads and it names the image being written; this is the machine-readable
     /// other half, in the same <c>expected … observed …</c> shape the firmware refusal's delta uses.
-    /// A second kind of hold would need its own name here, and adding one without it would file two
-    /// different reasons under one token.
     /// </remarks>
-    public const string HeldBy = "firmware-write-in-flight";
+    public required string HeldBy { get; init; }
 
     /// <summary>Which button was refused: one of <see cref="PowerVerbs"/>.</summary>
     public required string Verb { get; init; }
@@ -137,6 +145,26 @@ public sealed record FrameRecoveryServices
     public Action? StayUp { get; init; }
 
     /// <summary>
+    /// Who else keeps the machine up, as a clause, or null: <see cref="ShutdownLock.ReasonAsync"/>.
+    /// </summary>
+    /// <remarks>
+    /// Asked before anything is done, because <see cref="ResetBudgets"/> comes before the restart and a
+    /// press that is refused must have changed nothing. Asked again when systemd refuses all the same.
+    /// </remarks>
+    public Func<CancellationToken, Task<string?>>? Locked { get; init; }
+
+    /// <summary>What the wait for the end of such a refusal is measured with.</summary>
+    public IAgentClock? Clock { get; init; }
+
+    /// <summary>
+    /// Handed a refusal that this frame's own screen has to show, and null when it is over.
+    /// </summary>
+    /// <remarks>
+    /// Not for a firmware write, which has the whole screen to itself and says there what is going on.
+    /// </remarks>
+    public Action<FrameRefusal?>? Standing { get; init; }
+
+    /// <summary>
     /// Where a refusal goes besides the journal — one call, at the moment of the press.
     /// </summary>
     /// <remarks>
@@ -176,13 +204,17 @@ public sealed record FrameRecoveryServices
 /// counts automatic reboots so a livelock cannot wear the card out. A person standing in front of a
 /// stopped frame pressing a button is the recovery the floor exists to preserve, not the loop the
 /// floor exists to stop — and the reset above has already cleared the floor's history in any case.
-/// What is <i>not</i> bypassed is the firmware hold: a write in flight refuses both verbs.
+/// What is <i>not</i> bypassed is the firmware hold: a write in flight refuses both verbs. Nor is
+/// the lock that <c>apt</c> takes while it installs something (<see cref="ShutdownLock"/>).
 /// </para>
 /// <para>
-/// <b>Nothing here is on a timer and nothing here retries.</b> The stopped screen sits until
+/// <b>Nothing here retries.</b> The stopped screen sits until
 /// somebody acts, locally or from the Fleet Manager. A refusal is recorded and reported rather than
 /// re-attempted, because the only thing that should ever produce a second attempt is a second
-/// press.
+/// press. That is where a press differs from a restart the agent wants for itself, which waits
+/// (<see cref="RebootPatience"/>): a frame that switched itself off ten minutes after somebody had
+/// walked away from it, or that restarted while they were trying something else, would be doing what
+/// nobody asked for at that moment.
 /// </para>
 /// <para>
 /// <b>A refused press reaches the operator, and it does so twice on purpose.</b>
@@ -230,14 +262,27 @@ public sealed class FrameRecovery
     /// </para>
     /// </remarks>
     /// <param name="held">Why the power state must not change, already worded as a clause.</param>
-    public static string RefusalLine(string held)
+    /// <param name="heldBy">Which of the three it is, because each is over at another moment.</param>
+    public static string RefusalLine(string held, string heldBy = FrameRefusal.FirmwareWrite)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(held);
 
         return $"Not now — {held}. Nothing has been queued and nothing is waiting its turn: "
-            + "wait until this frame's own screen says the microphone update has finished, then ask "
-            + "again. Do not unplug it in the meantime.";
+            + heldBy switch
+            {
+                FrameRefusal.FirmwareWrite =>
+                    "wait until this frame's own screen says the microphone update has finished, then ask "
+                    + "again. Do not unplug it in the meantime.",
+                FrameRefusal.PackageLock => "ask again in a few minutes. Do not unplug it in the meantime.",
+                _ => "ask again in a few minutes.",
+            };
     }
+
+    /// <summary>
+    /// How long a refusal stands before it is looked at again, and how often after that.
+    /// </summary>
+    /// <remarks>Long enough to read the sentence, also when the lock is gone a second after the press.</remarks>
+    public static readonly TimeSpan LookAgain = TimeSpan.FromSeconds(30);
 
     private readonly FrameRecoveryServices _services;
 
@@ -258,11 +303,9 @@ public sealed class FrameRecovery
 
     /// <summary>Why the last press did nothing, or null when the last one was carried out.</summary>
     /// <remarks>
-    /// Every way a press can come to nothing lands here — the firmware hold, a <c>systemctl</c> that
-    /// answered no, an exception — because it is the frame's own "what happened when I pressed it".
-    /// <see cref="Refusal"/> is the narrower one, and the two are deliberately not the same field:
-    /// only the hold is a <i>state</i> that clears itself, and only the hold has a sentence written
-    /// for somebody who is not standing at the frame.
+    /// Every way a press can come to nothing lands here — the firmware hold, the lock of an
+    /// installation, a <c>systemctl</c> that answered no, an exception. <see cref="Refusal"/> is the
+    /// same sentence for as long as it is still true.
     /// </remarks>
     public string? LastRefusal { get; private set; }
 
@@ -280,6 +323,11 @@ public sealed class FrameRecovery
     /// that is happily rebooting on request still reports that it refused to.
     /// </para>
     /// <para>
+    /// <b>The other two are looked at every <see cref="LookAgain"/>.</b> Who holds the machine up is a
+    /// question to another program, which cannot be put on every read. So a refusal over a lock stands
+    /// until a look finds none, and one that systemd gave without a reason until the first look.
+    /// </para>
+    /// <para>
     /// <b>The refusal that is shown is the one that was composed, not a fresh one.</b> The held
     /// clause names the image being written and the attempt it is on, so re-composing the sentence
     /// on every read would let the words drift under a reader while the same write ran. The gate is
@@ -291,23 +339,18 @@ public sealed class FrameRecovery
     /// operator authorises one — and a refusal that was only hidden would come back the moment the
     /// next window opened, reporting a press nobody had made about a write it does not name.
     /// </para>
-    /// <para>
-    /// A refusal from <c>systemctl</c> or an exception never appears here. Those are not held
-    /// states — nothing is going to stop being true about them — and the honest thing to show for
-    /// one is the journal, which is where they go.
-    /// </para>
     /// </remarks>
     public FrameRefusal? Refusal
     {
         get
         {
-            if (_services.Held?.Invoke() is { Length: > 0 })
+            if (_refusal is { HeldBy: FrameRefusal.FirmwareWrite }
+                && _services.Held?.Invoke() is not { Length: > 0 })
             {
-                return _refusal;
+                _refusal = null;
             }
 
-            _refusal = null;
-            return null;
+            return _refusal;
         }
     }
 
@@ -321,9 +364,8 @@ public sealed class FrameRecovery
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(who);
 
-        if (Refused(who, PowerVerbs.Restart) is { } refusal)
+        if (await RefusedAsync(who, PowerVerbs.Restart, cancellationToken).ConfigureAwait(false))
         {
-            await ReportAsync(refusal, cancellationToken).ConfigureAwait(false);
             return false;
         }
 
@@ -348,7 +390,7 @@ public sealed class FrameRecovery
 
         Restarts++;
 
-        return await RunAsync(RestartVerb, who, cancellationToken).ConfigureAwait(false);
+        return await RunAsync(RestartVerb, who, PowerVerbs.Restart, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary><b>Shut down</b> — stops everything, and nothing brings it back but a person.</summary>
@@ -359,9 +401,8 @@ public sealed class FrameRecovery
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(who);
 
-        if (Refused(who, PowerVerbs.Shutdown) is { } refusal)
+        if (await RefusedAsync(who, PowerVerbs.Shutdown, cancellationToken).ConfigureAwait(false))
         {
-            await ReportAsync(refusal, cancellationToken).ConfigureAwait(false);
             return false;
         }
 
@@ -372,23 +413,42 @@ public sealed class FrameRecovery
 
         Shutdowns++;
 
-        return await RunAsync(ShutdownVerb, who, cancellationToken).ConfigureAwait(false);
+        return await RunAsync(ShutdownVerb, who, PowerVerbs.Shutdown, cancellationToken).ConfigureAwait(false);
     }
 
-    private FrameRefusal? Refused(string who, string verb)
+    /// <summary>Takes the frame for the press, or turns the press down and says why.</summary>
+    private async Task<bool> RefusedAsync(string who, string verb, CancellationToken cancellationToken)
     {
-        var held = _services.GoDown is { } goDown ? goDown(verb) : _services.Held?.Invoke();
-
-        if (held is not { Length: > 0 })
+        if ((_services.GoDown is { } goDown ? goDown(verb) : _services.Held?.Invoke()) is { Length: > 0 } held)
         {
-            // Only LastRefusal is cleared here. The held refusal is dropped by the one thing that
-            // can decide it: the Refusal property asks the same delegate this line just asked, so
-            // clearing it a second time here would be a second clearing rule to keep in step with
-            // the first — and there is no interleaving in which the two could answer differently.
-            LastRefusal = null;
-            return null;
+            await RefuseAsync(who, verb, held, FrameRefusal.FirmwareWrite, cancellationToken).ConfigureAwait(false);
+            return true;
         }
 
+        if (await LockedAsync(cancellationToken).ConfigureAwait(false) is { } locked)
+        {
+            _services.StayUp?.Invoke();
+            await RefuseAsync(who, verb, locked, FrameRefusal.PackageLock, cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+
+        // A refusal over a write is dropped by the Refusal property, which asks what this just asked.
+        // One over a lock is over now, whatever its own look would still have said.
+        LastRefusal = null;
+        Forget(_refusal);
+        return false;
+    }
+
+    private async Task<string?> LockedAsync(CancellationToken cancellationToken) =>
+        _services.Locked is { } locked ? await locked(cancellationToken).ConfigureAwait(false) : null;
+
+    private async Task RefuseAsync(
+        string who,
+        string verb,
+        string held,
+        string heldBy,
+        CancellationToken cancellationToken)
+    {
         // <b>Composed once, here, and this object is what every surface reads.</b> The journal line
         // below, the event the Fleet Manager files and the token the self-report carries are all
         // projections of it — so the caller's "was this refused" check, the words the refusal is
@@ -399,13 +459,58 @@ public sealed class FrameRecovery
         {
             Verb = verb,
             Who = who,
-            Line = RefusalLine(held),
+            HeldBy = heldBy,
+            Line = RefusalLine(held, heldBy),
         };
 
         _refusal = refusal;
         LastRefusal = refusal.Line;
         _services.Log.Warn(refusal.Summary);
-        return refusal;
+
+        if (heldBy != FrameRefusal.FirmwareWrite)
+        {
+            _services.Standing?.Invoke(refusal);
+            _ = WatchAsync(refusal);
+        }
+
+        await ReportAsync(refusal, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Takes a refusal off the screen and off the device row once its reason is gone.</summary>
+    /// <remarks>
+    /// Nothing is done with the press itself. Nobody waits on this, so it lets nothing out.
+    /// </remarks>
+    private async Task WatchAsync(FrameRefusal refusal)
+    {
+        if (_services.Clock is not { } clock)
+        {
+            return;
+        }
+
+        try
+        {
+            do
+            {
+                await clock.DelayAsync(LookAgain, CancellationToken.None).ConfigureAwait(false);
+            }
+            while (ReferenceEquals(_refusal, refusal)
+                && await LockedAsync(CancellationToken.None).ConfigureAwait(false) is not null);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
+        {
+            _services.Log.Warn($"Whether this frame may restart again could not be asked: {exception.Message}");
+        }
+
+        Forget(refusal);
+    }
+
+    /// <summary>Drops <paramref name="refusal"/>, unless a later press has already replaced it.</summary>
+    private void Forget(FrameRefusal? refusal)
+    {
+        if (refusal is not null && ReferenceEquals(Interlocked.CompareExchange(ref _refusal, null, refusal), refusal))
+        {
+            _services.Standing?.Invoke(null);
+        }
     }
 
     /// <summary>Hands a refusal to whoever files it, and never lets that change what it did.</summary>
@@ -436,8 +541,14 @@ public sealed class FrameRecovery
         }
     }
 
-    private async Task<bool> RunAsync(string verb, string who, CancellationToken cancellationToken)
+    private async Task<bool> RunAsync(
+        string verb,
+        string who,
+        string pressed,
+        CancellationToken cancellationToken)
     {
+        string refused;
+
         try
         {
             var result = await _services.SystemControl
@@ -454,9 +565,8 @@ public sealed class FrameRecovery
             // recorded loudly rather than swallowed. There is nothing to retry: the next press is
             // the retry.
             _services.StayUp?.Invoke();
-            LastRefusal = result.Output;
             _services.Log.Fail($"{who} asked for '{verb}' and systemd refused it: {result.Output}");
-            return false;
+            refused = SystemRebootBoundary.Refusal(result.Output);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
         {
@@ -464,9 +574,21 @@ public sealed class FrameRecovery
             // which has anywhere to put an exception. An unobserved fault here would be a button
             // that silently did nothing, which is the failure this whole screen exists to prevent.
             _services.StayUp?.Invoke();
-            LastRefusal = exception.Message;
             _services.Log.Fail($"{who} asked for '{verb}' and it could not be carried out: {exception}");
-            return false;
+            refused = SystemRebootBoundary.Refusal(exception.Message);
         }
+
+        // Something took the lock between the first look and the request, or this systemd has a reason of
+        // its own. Either way it is said on the screen and to the Fleet Manager like any other refusal.
+        var locked = await LockedAsync(cancellationToken).ConfigureAwait(false);
+
+        await RefuseAsync(
+            who,
+            pressed,
+            locked ?? refused,
+            locked is null ? FrameRefusal.Unexplained : FrameRefusal.PackageLock,
+            cancellationToken).ConfigureAwait(false);
+
+        return false;
     }
 }

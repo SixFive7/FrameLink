@@ -205,6 +205,15 @@ public sealed record AgentStatus
     /// </remarks>
     public bool PageDown { get; init; }
 
+    /// <summary>
+    /// Why the button that was just pressed did nothing, for as long as that is true (decision 107).
+    /// </summary>
+    /// <remarks>
+    /// The whole sentence, from <see cref="FrameRefusal.Line"/>. A person who presses a button and sees
+    /// nothing change presses it again, or pulls the plug.
+    /// </remarks>
+    public string? PressRefused { get; init; }
+
     /// <summary>§2.10's annotation, when supervision has acted.</summary>
     public SupervisionAnnotation? Supervision { get; init; }
 

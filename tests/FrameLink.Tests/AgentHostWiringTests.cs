@@ -33,8 +33,8 @@ public sealed partial class AgentHostWiringTests
     [InlineData("() => hub.Current.Endpoints, AgentBuild.Version,", "an update is only looked for at the server's first address")]
     [InlineData("RunningSha256 = AgentBuild.ExecutableSha256,", "the same program under another name is fetched for ever")]
     [InlineData(
-        "TakeDown = () => flashWindow.GoDown(\"This frame is about to restart into new software\"),",
-        "an update can cut off a firmware write")]
+        "TakeDown = () => apt.Changing ?? flashWindow.GoDown(\"This frame is about to restart into new software\"),",
+        "an update can cut off a firmware write, or a package half installed")]
     [InlineData("Updating = () => hub.Current.UpdateProgress is not null,", "a write begins under an update that ends in a restart")]
     [InlineData(
         "new RebootHold( rebootFloor, () => flashWindow.GoDown(\"This frame is about to restart\"), patience, flashWindow.StayUp);",
@@ -54,6 +54,7 @@ public sealed partial class AgentHostWiringTests
         "the same, or Kiosk starts before the photos that a power cut left hidden are back")]
 
     // Decision 107, the same.
+    [InlineData("Packages = apt,", "the restart into a new version cuts off the package the loop is installing")]
     [InlineData(
         "new SystemRebootBoundary(new SystemdControl(), _log, patience, shutdownLock.ReasonAsync),",
         "a restart that apt holds up is not asked for again, or nobody hears why")]
@@ -63,6 +64,10 @@ public sealed partial class AgentHostWiringTests
     [InlineData(
         "_ = outbox.EventAsync(wait.ToEvent(identity.DeviceId, _clock.UtcNow), shutdown.Token).AsTask();",
         "a restart that never comes reaches nobody")]
+    [InlineData("Locked = shutdownLock.ReasonAsync,", "a button does nothing while software is being installed")]
+    [InlineData(
+        "Standing = refusal => hub.Publish(status => status with { PressRefused = refusal?.Line }),",
+        "the person at the frame is not told why the button did nothing")]
     [InlineData("why, _log, shutdown.Token)", "an agent whose restart has to wait cannot be stopped")]
     public void The_host_makes_this_connection(string line, string without) =>
         Assert.True(

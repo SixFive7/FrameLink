@@ -19,6 +19,12 @@ public sealed record DeviceCatalogContext
     /// <summary>How external commands are run, with compiled argument vectors only (§2.2).</summary>
     public required IProcessRunner Processes { get; init; }
 
+    /// <summary>
+    /// What installs and removes packages, when the host has to know that it is at work.
+    /// </summary>
+    /// <remarks>Null builds one over <see cref="Processes"/> that nobody else looks at.</remarks>
+    public AptPackages? Packages { get; init; }
+
     /// <summary>The narrow window onto systemd.</summary>
     public required ISystemControl SystemControl { get; init; }
 
@@ -312,7 +318,7 @@ public static class DeviceCatalog
             // configuration. None of these depends on adoption, so a
             // pending frame still builds its kiosk stack — which is what §2.7's browser stage
             // needs in order to render the repair screen the pending frame is showing.
-            .. PackageCatalog.Build(new AptPackages(context.Processes)),
+            .. PackageCatalog.Build(context.Packages ?? new AptPackages(context.Processes)),
 
             // The system-configuration phase. `swap.zram-active` is a guide 5 resource that
             // belongs here rather than with the session, and

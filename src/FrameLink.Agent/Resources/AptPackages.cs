@@ -216,12 +216,26 @@ public sealed class AptPackages
 
     private readonly IProcessRunner _processes;
 
+    private volatile string? _changing;
+
     /// <summary>Creates the window over <paramref name="processes"/>.</summary>
     public AptPackages(IProcessRunner processes)
     {
         ArgumentNullException.ThrowIfNull(processes);
         _processes = processes;
     }
+
+    /// <summary>
+    /// What this agent is installing or removing right now, as a sentence without its full stop, or
+    /// null.
+    /// </summary>
+    /// <remarks>
+    /// An <c>apt-get</c> of the agent is its child, and an agent that ends takes its children with it
+    /// (<c>KillMode</c> is systemd's default), in the middle of <c>dpkg</c> if that is where it is. So
+    /// the restart into a new version waits for this. An upgrade by the system itself is not a child
+    /// and goes on.
+    /// </remarks>
+    public string? Changing => _changing;
 
     /// <summary>
     /// Asks dpkg what it knows about <paramref name="package"/>.
@@ -390,8 +404,20 @@ public sealed class AptPackages
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(package);
 
-        var refresh = await RunAsync(["update"], cancellationToken).ConfigureAwait(false);
-        var install = await RunAsync(["install", "-y", package], cancellationToken).ConfigureAwait(false);
+        AptOutcome refresh;
+        AptOutcome install;
+
+        try
+        {
+            _changing = $"{package} is being installed";
+            refresh = await RunAsync(["update"], cancellationToken).ConfigureAwait(false);
+            install = await RunAsync(["install", "-y", package], cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _changing = null;
+        }
+
         var command = refresh.Command + " && " + install.Command;
 
         if (install.Succeeded)
@@ -429,7 +455,16 @@ public sealed class AptPackages
     public async Task<AptOutcome> PurgeAsync(string package, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(package);
-        return await RunAsync(["purge", "-y", package], cancellationToken).ConfigureAwait(false);
+
+        try
+        {
+            _changing = $"{package} is being removed";
+            return await RunAsync(["purge", "-y", package], cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _changing = null;
+        }
     }
 
     /// <summary>

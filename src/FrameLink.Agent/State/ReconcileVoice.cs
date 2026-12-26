@@ -492,8 +492,14 @@ public static class ReconcileVoice
             return [];
         }
 
-        var lines = new List<string>(5);
+        var lines = new List<string>(6);
         var resource = Stopped(status);
+
+        // The answer to the press comes before everything that was already there when they pressed.
+        if (status.PressRefused is { Length: > 0 } refused)
+        {
+            lines.Add(refused);
+        }
 
         if (resource is null)
         {
@@ -505,7 +511,7 @@ public static class ReconcileVoice
 
         // Suppressed against everything the surfaces already print, which is the headline, the
         // detail, and whatever the live narration is still carrying. A frame that gives up without
-        // a reboot in between — a refused reboot is the case — has the narration for this very
+        // a reboot in between — one that may restart no more is the case — has the narration for this very
         // resource still published, and the same sentence at two sizes one under the other is the
         // defect measured on 2026-08-16 with the roles reversed.
         if (resource.Detected is { Length: > 0 } detected

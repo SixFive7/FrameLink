@@ -598,7 +598,7 @@ public sealed class AgentRepairLadderTests
             "The Fleet Manager asked this frame to shut down and it was refused. ",
             moment.Summary,
             StringComparison.Ordinal);
-        Assert.Equal($"expected 'shutdown', observed 'refused: {FrameRefusal.HeldBy}'", moment.Delta);
+        Assert.Equal($"expected 'shutdown', observed 'refused: {FrameRefusal.FirmwareWrite}'", moment.Delta);
 
         // The row's half, carried inside the self-report the Fleet Manager already stores. The
         // load-bearing clause survives the trip verbatim.
