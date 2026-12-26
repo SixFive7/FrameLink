@@ -3,6 +3,7 @@
     <Project Path="src/FrameLink.Protocol/FrameLink.Protocol.csproj" />
     <Project Path="src/FrameLink.Agent/FrameLink.Agent.csproj" />
     <Project Path="src/FrameLink.Control/FrameLink.Control.csproj" />
+    <Project Path="src/FrameLink.Starter/FrameLink.Starter.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/FrameLink.Tests/FrameLink.Tests.csproj" />

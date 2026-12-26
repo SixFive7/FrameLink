@@ -5,7 +5,7 @@ namespace FrameLink.Agent.Hosting;
 /// <c>/proc</c>.
 /// </summary>
 /// <remarks>
-/// Kept separate from <see cref="IStateStore"/> and deliberately read-only: the boot
+/// Kept separate from <c>IStateStore</c> and deliberately read-only: the boot
 /// partition and <c>/proc</c> are things the agent <i>consults</i>, never things it owns.
 /// </remarks>
 public interface ITextFileReader

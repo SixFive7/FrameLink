@@ -10,7 +10,10 @@ public enum ImageBuildResult
     /// <summary>An image was produced and passed its filesystem check.</summary>
     Succeeded,
 
-    /// <summary>This Fleet Manager serves no <c>linux-arm64</c> agent yet, so there is nothing to install.</summary>
+    /// <summary>This Fleet Manager holds no <c>linux-arm64</c> starter, so there is nothing to install.</summary>
+    NoStarterBinary,
+
+    /// <summary>This Fleet Manager serves no <c>linux-arm64</c> agent yet, so a frame would find nothing to fetch.</summary>
     NoAgentBinary,
 
     /// <summary>The pinned base image is not on disk.</summary>
@@ -59,8 +62,11 @@ public sealed record ImageArtifact
     /// <summary>The upstream release it was built from.</summary>
     public required string BaseRelease { get; init; }
 
-    /// <summary>The agent version it carries.</summary>
-    public required string AgentVersion { get; init; }
+    /// <summary>
+    /// The version of the starter it carries. It carries no agent: the frame fetches the one this
+    /// Fleet Manager serves on the day it is switched on.
+    /// </summary>
+    public required string StarterVersion { get; init; }
 }
 
 /// <summary>What a build produced, or why it did not.</summary>
@@ -167,14 +173,22 @@ public sealed class ImageBuilder(
     {
         ArgumentNullException.ThrowIfNull(seed);
 
-        var release = releases.TryGet(AgentReleaseCatalog.PrimaryRuntimeIdentifier);
-        var agentBinary = releases.ResolveBinaryPath(AgentReleaseCatalog.PrimaryRuntimeIdentifier);
-        if (release is null || agentBinary is null)
+        if (releases.TryGetStarter(AgentReleaseCatalog.PrimaryRuntimeIdentifier) is not { } starter)
+        {
+            return Fail(
+                ImageBuildResult.NoStarterBinary,
+                $"This Fleet Manager holds no {AgentReleaseCatalog.PrimaryRuntimeIdentifier} starter program, "
+                + "so there is nothing to put in an image.");
+        }
+
+        // The image does not carry the agent, and is refused without one all the same: a frame
+        // started from it would find this server, be told there is nothing to fetch, and wait.
+        if (releases.TryGet(AgentReleaseCatalog.PrimaryRuntimeIdentifier) is null)
         {
             return Fail(
                 ImageBuildResult.NoAgentBinary,
                 $"This Fleet Manager serves no {AgentReleaseCatalog.PrimaryRuntimeIdentifier} agent build yet, "
-                + "so there is nothing to put in an image.");
+                + "so a frame started from this image would find nothing to fetch.");
         }
 
         progress?.Report("Verify the pinned base image");
@@ -235,7 +249,7 @@ public sealed class ImageBuilder(
 
         try
         {
-            var plan = ImagePlan.Create(geometry!, seed, agentBinary, AgentUnitText.Read());
+            var plan = ImagePlan.Create(geometry!, seed, starter.Path, StarterUnitText.Read());
 
             foreach (var step in plan)
             {
@@ -259,7 +273,7 @@ public sealed class ImageBuilder(
             // which is what keeps exactly one generated image on disk at a time.
             File.Move(workingImage, ArtifactPath, overwrite: true);
 
-            var artifact = await DescribeAsync(seed, release.Version, cancellationToken).ConfigureAwait(false);
+            var artifact = await DescribeAsync(seed, starter.Version, cancellationToken).ConfigureAwait(false);
             Discard(work);
 
             logger.ImageBuilt(artifact.FileName, artifact.Sha256, seed.ControlUrl.AbsoluteUri);
@@ -284,10 +298,10 @@ public sealed class ImageBuilder(
     /// <summary>Reads back the artifact currently on disk, or null when there is none.</summary>
     public async Task<ImageArtifact?> ReadArtifactAsync(
         ImageSeed seed,
-        string agentVersion,
+        string starterVersion,
         CancellationToken cancellationToken) =>
         File.Exists(ArtifactPath)
-            ? await DescribeAsync(seed, agentVersion, cancellationToken).ConfigureAwait(false)
+            ? await DescribeAsync(seed, starterVersion, cancellationToken).ConfigureAwait(false)
             : null;
 
     private string? DescribeGeometryDrift(ImageGeometry geometry)
@@ -361,7 +375,7 @@ public sealed class ImageBuilder(
 
     private async Task<ImageArtifact> DescribeAsync(
         ImageSeed seed,
-        string agentVersion,
+        string starterVersion,
         CancellationToken cancellationToken)
     {
         var info = new FileInfo(ArtifactPath);
@@ -387,7 +401,7 @@ public sealed class ImageBuilder(
             BuiltUtc = clock.GetUtcNow(),
             ControlUrl = seed.ControlUrl.AbsoluteUri,
             BaseRelease = Pin.Release,
-            AgentVersion = agentVersion,
+            StarterVersion = starterVersion,
         };
     }
 

@@ -68,11 +68,18 @@ public sealed class TempWorkspace : IDisposable
     public string ReleaseDirectory => Path.Combine(Root, "release");
 
     /// <summary>Writes a fake agent binary for a runtime identifier and returns its path.</summary>
-    public string WriteAgentBinary(string runtimeIdentifier, string content, string? version = null)
+    public string WriteAgentBinary(string runtimeIdentifier, string content, string? version = null) =>
+        WriteBinary("fl-agent", runtimeIdentifier, content, version);
+
+    /// <summary>Writes a fake starter beside it, for the image generator to find.</summary>
+    public string WriteStarterBinary(string runtimeIdentifier, string content, string? version = null) =>
+        WriteBinary("fl-starter", runtimeIdentifier, content, version);
+
+    private string WriteBinary(string name, string runtimeIdentifier, string content, string? version)
     {
         var directory = Path.Combine(ReleaseDirectory, runtimeIdentifier);
         Directory.CreateDirectory(directory);
-        var path = Path.Combine(directory, "fl-agent");
+        var path = Path.Combine(directory, name);
         File.WriteAllText(path, content);
 
         if (version is not null)

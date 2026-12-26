@@ -138,17 +138,27 @@ internal sealed class ImageFixture : IDisposable
 
     private readonly TempWorkspace _workspace = new();
 
-    /// <summary>Creates the fixture, optionally without an agent build to install.</summary>
-    public ImageFixture(bool withAgentBinary = true)
+    /// <summary>What the fake agent holds, which must never be found in an image.</summary>
+    public const string AgentContent = "an agent binary that is not really an ELF";
+
+    /// <summary>What the fake starter holds, which must be found in one.</summary>
+    public const string StarterContent = "a starter that is not really an ELF";
+
+    /// <summary>Creates the fixture, optionally without an agent to serve or a starter to install.</summary>
+    public ImageFixture(bool withAgentBinary = true, bool withStarterBinary = true)
     {
         Directory.CreateDirectory(ImageDirectory);
 
         if (withAgentBinary)
         {
             _workspace.WriteAgentBinary(
-                AgentReleaseCatalog.PrimaryRuntimeIdentifier,
-                "an agent binary that is not really an ELF",
-                version: "0.1.0+test");
+                AgentReleaseCatalog.PrimaryRuntimeIdentifier, AgentContent, version: "0.1.0+test");
+        }
+
+        if (withStarterBinary)
+        {
+            _workspace.WriteStarterBinary(
+                AgentReleaseCatalog.PrimaryRuntimeIdentifier, StarterContent, version: "1.0.0");
         }
 
         var basePath = Path.Combine(ImageDirectory, BaseImagePin.Current.ImageFileName);

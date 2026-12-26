@@ -45,21 +45,16 @@
   </ItemGroup>
 
   <!--
-    §3.9's image generator writes /etc/systemd/system/fl-agent.service into a generated image, so
-    this project needs the unit text. It links the AGENT'S file rather than taking a copy: same
-    bytes on disk, one editor, drift structurally impossible.
+    §3.9's image generator writes /etc/systemd/system/fl-starter.service into a generated image, so
+    this project needs the unit text. It links the STARTER'S file rather than taking a copy: there
+    is no Link metadata and no file under this project directory; the path reaches across, and
+    MSBuild embeds what it finds there.
 
-    The unit already lives in two committed places (the agent's embedded resource and the
-    harness's deploy asset) held equal by AgentSystemdUnitTests, because nothing hands one
-    artifact to both. A third copy would have been a third chance for a frame to run a unit its
-    neighbour does not. This is not a copy — note there is no Link metadata and no file under
-    this project directory; the path reaches across, and MSBuild embeds what it finds there.
-
-    LogicalName matches the agent's, so AgentUnitText.Read() and UnitInstaller.ReadUnit() name the
-    same resource in their own assemblies.
+    The agent's unit is not here, because an image does not carry the agent. The agent a frame
+    fetches writes its own unit.
   -->
   <ItemGroup>
-    <EmbeddedResource Include="..\FrameLink.Agent\Systemd\fl-agent.service" LogicalName="fl-agent.service" />
+    <EmbeddedResource Include="..\FrameLink.Starter\Systemd\fl-starter.service" LogicalName="fl-starter.service" />
   </ItemGroup>
 
   <!--
@@ -68,7 +63,7 @@
     An operator authorising a flash needs the target image's name, version, digest and length; the
     frame needs the same four values to decide what it may write. Those used to be two records held
     equal string by string by ControlArrayFlashTests. They are now one file compiled twice — the
-    same reach-across as fl-agent.service above, and for the same reason: nothing hands one artifact
+    same reach-across as fl-starter.service above, and for the same reason: nothing hands one artifact
     to both programs, and a second copy is a second chance for the Fleet Manager to offer an
     authorisation every frame in the fleet would refuse.
 

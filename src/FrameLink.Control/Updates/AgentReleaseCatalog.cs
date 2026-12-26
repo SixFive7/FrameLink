@@ -5,6 +5,11 @@ using FrameLink.Protocol;
 
 namespace FrameLink.Control.Updates;
 
+/// <summary>The starter this Fleet Manager puts in a generated image.</summary>
+/// <param name="Path">Absolute path of the program.</param>
+/// <param name="Version">Its version, which is not an agent version and is never matched against one.</param>
+public sealed record StarterBuild(string Path, string Version);
+
 /// <summary>
 /// The update feed: what agent build this Fleet Manager serves, per runtime identifier.
 /// </summary>
@@ -30,6 +35,8 @@ public sealed class AgentReleaseCatalog(ControlOptions options, ILogger<AgentRel
     public const string PrimaryRuntimeIdentifier = "linux-arm64";
 
     private const string BinaryName = "fl-agent";
+
+    private const string StarterName = "fl-starter";
 
     private readonly ConcurrentDictionary<string, CacheEntry> _cache = new(StringComparer.Ordinal);
 
@@ -97,8 +104,36 @@ public sealed class AgentReleaseCatalog(ControlOptions options, ILogger<AgentRel
         return release;
     }
 
+    /// <summary>
+    /// The starter for a runtime identifier, or null if this server holds none.
+    /// </summary>
+    /// <remarks>
+    /// It lies beside the agent and is found the same way, but it is not part of the feed: no route
+    /// serves it and no frame asks for it. The one thing that reads it is the image generator (§3.9).
+    /// </remarks>
+    public StarterBuild? TryGetStarter(string runtimeIdentifier)
+    {
+        if (Resolve(StarterName, runtimeIdentifier) is not { } path)
+        {
+            return null;
+        }
+
+        try
+        {
+            using var stream = File.OpenRead(path);
+            return new StarterBuild(path, ReadVersion(path, Convert.ToHexStringLower(SHA256.HashData(stream))));
+        }
+        catch (IOException exception)
+        {
+            logger.ReleaseHashFailed(exception, path);
+            return null;
+        }
+    }
+
     /// <summary>Absolute path of the served binary for a runtime identifier, or null.</summary>
-    public string? ResolveBinaryPath(string runtimeIdentifier)
+    public string? ResolveBinaryPath(string runtimeIdentifier) => Resolve(BinaryName, runtimeIdentifier);
+
+    private string? Resolve(string binaryName, string runtimeIdentifier)
     {
         if (!IsSafeRuntimeIdentifier(runtimeIdentifier) || string.IsNullOrEmpty(options.ReleaseDirectory))
         {
@@ -106,14 +141,14 @@ public sealed class AgentReleaseCatalog(ControlOptions options, ILogger<AgentRel
         }
 
         // Layout A: build/out/<rid>/fl-agent — one directory per target.
-        var nested = Path.Combine(options.ReleaseDirectory, runtimeIdentifier, BinaryName);
+        var nested = Path.Combine(options.ReleaseDirectory, runtimeIdentifier, binaryName);
         if (File.Exists(nested))
         {
             return Path.GetFullPath(nested);
         }
 
         // Layout B: build/out/fl-agent-<rid> — flat, one file per target.
-        var flat = Path.Combine(options.ReleaseDirectory, $"{BinaryName}-{runtimeIdentifier}");
+        var flat = Path.Combine(options.ReleaseDirectory, $"{binaryName}-{runtimeIdentifier}");
         return File.Exists(flat) ? Path.GetFullPath(flat) : null;
     }
 

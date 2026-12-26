@@ -3,7 +3,6 @@ using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text;
 using FrameLink.Agent.Discovery;
-using FrameLink.Agent.Systemd;
 using FrameLink.Control;
 using FrameLink.Control.Imaging;
 using FrameLink.Control.Updates;
@@ -252,7 +251,7 @@ public sealed class ControlImageGenerationTests
     // ── The plan ────────────────────────────────────────────────────────────────────────────
 
     [Fact]
-    public void The_plan_installs_the_agent_as_a_root_owned_executable()
+    public void The_plan_installs_the_starter_as_a_root_owned_executable()
     {
         var plan = SamplePlan();
 
@@ -260,18 +259,18 @@ public sealed class ControlImageGenerationTests
         // the CALLER's uid, so on a container that does not run as root the binary would otherwise
         // land owned by the server's user — a file that user could rewrite and that systemd starts
         // as root.
-        AssertDebugfsRequest(plan, $"write fl-agent {ImagePlan.AgentBinaryPath}");
-        AssertDebugfsRequest(plan, $"sif {ImagePlan.AgentBinaryPath} mode 0100755");
-        AssertDebugfsRequest(plan, $"sif {ImagePlan.AgentBinaryPath} uid 0");
-        AssertDebugfsRequest(plan, $"sif {ImagePlan.AgentBinaryPath} gid 0");
+        AssertDebugfsRequest(plan, $"write fl-starter {ImagePlan.StarterBinaryPath}");
+        AssertDebugfsRequest(plan, $"sif {ImagePlan.StarterBinaryPath} mode 0100755");
+        AssertDebugfsRequest(plan, $"sif {ImagePlan.StarterBinaryPath} uid 0");
+        AssertDebugfsRequest(plan, $"sif {ImagePlan.StarterBinaryPath} gid 0");
     }
 
     [Fact]
-    public void The_plan_enables_the_agent_with_the_symlink_systemctl_would_have_made()
+    public void The_plan_enables_the_starter_with_the_symlink_systemctl_would_have_made()
     {
         var plan = SamplePlan();
 
-        AssertDebugfsRequest(plan, $"write fl-agent.service {ImagePlan.UnitPath}");
+        AssertDebugfsRequest(plan, $"write fl-starter.service {ImagePlan.UnitPath}");
         AssertDebugfsRequest(plan, $"sif {ImagePlan.UnitPath} mode 0100644");
 
         // Enablement is not a database; it is this symlink, beside the stock userconfig.service.
@@ -330,7 +329,7 @@ public sealed class ControlImageGenerationTests
         const string Distinctive = "zzq-operator-typed-this";
         Assert.True(ImageSeed.TryCreate($"https://{Distinctive}.example/", null, out var seed, out _));
 
-        var plan = ImagePlan.Create(SampleGeometry(), seed, "/srv/agent/fl-agent", "unit text");
+        var plan = ImagePlan.Create(SampleGeometry(), seed, "/srv/agent/fl-starter", "unit text");
 
         // It reaches the card as the CONTENT of a staged file, which mcopy reads off disk. That
         // is what makes ProcessImageToolRunner's total absence of quoting safe rather than lucky:
@@ -346,14 +345,58 @@ public sealed class ControlImageGenerationTests
     }
 
     [Fact]
-    public void The_generated_image_carries_the_same_unit_the_agent_installs()
+    public void The_unit_in_the_image_starts_the_file_the_image_puts_there()
     {
-        // Not a copy — FrameLink.Control.csproj embeds ../FrameLink.Agent/Systemd/fl-agent.service
-        // itself, so these are the same bytes on disk. What this catches is somebody replacing
-        // that csproj item with a local copy, which is the only way drift could return.
-        Assert.Equal(UnitInstaller.ReadUnit(), AgentUnitText.Read());
-        Assert.Contains($"ExecStart={ImagePlan.AgentBinaryPath} run", AgentUnitText.Read(), StringComparison.Ordinal);
-        Assert.Contains("WantedBy=multi-user.target", AgentUnitText.Read(), StringComparison.Ordinal);
+        // The unit and the plan each name the path, and the name of the link decides at which moment
+        // of the boot systemd reads the unit at all. A card where these disagree boots into a stock
+        // Raspberry Pi with nothing on it to put that right.
+        var unit = StarterUnitText.Read();
+
+        Assert.Contains($"\nExecStart={ImagePlan.StarterBinaryPath}\n", unit, StringComparison.Ordinal);
+        Assert.Contains("\nWantedBy=multi-user.target\n", unit, StringComparison.Ordinal);
+        Assert.EndsWith("/multi-user.target.wants/" + StarterUnitText.ResourceName, ImagePlan.WantsLinkPath, StringComparison.Ordinal);
+        Assert.EndsWith("/" + StarterUnitText.ResourceName, ImagePlan.UnitPath, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_built_image_carries_the_starter_and_nothing_of_the_agent()
+    {
+        using var fixture = new ImageFixture();
+
+        var outcome = await fixture.BuildAsync(ControlUrl);
+
+        // This is what lets a card stay in a drawer for a year: whatever is baked in grows old, and
+        // the agent is the part that changes with every release.
+        Assert.Equal(ImageBuildResult.Succeeded, outcome.Result);
+        Assert.Equal("1.0.0", outcome.Artifact!.StarterVersion);
+        Assert.Contains(ImageFixture.StarterContent, fixture.Runner.StagedText);
+        Assert.Contains(StarterUnitText.Read(), fixture.Runner.StagedText);
+        Assert.DoesNotContain(ImageFixture.AgentContent, fixture.Runner.StagedText);
+
+        // Four things and no more: the address, the starter, its unit, and the link that enables it.
+        var written = fixture.Runner.Runs
+            .Where(run => run.Tool is ImageTool.Mcopy || run.Arguments.Any(IsWrite))
+            .ToList();
+        Assert.Equal(4, written.Count);
+        Assert.DoesNotContain(written, run => string.Join(' ', run.Arguments).Contains("fl-agent", StringComparison.Ordinal));
+
+        static bool IsWrite(string argument) =>
+            argument.StartsWith("write ", StringComparison.Ordinal)
+            || argument.StartsWith("symlink ", StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Without_a_starter_there_is_nothing_to_put_in_an_image()
+    {
+        using var fixture = new ImageFixture(withStarterBinary: false);
+
+        var outcome = await fixture.BuildAsync(ControlUrl);
+
+        // Never the agent in its place. An image that quietly carried the agent instead would look
+        // right, boot, and grow old in a drawer.
+        Assert.Equal(ImageBuildResult.NoStarterBinary, outcome.Result);
+        Assert.Contains("starter", outcome.Problem, StringComparison.Ordinal);
+        Assert.Empty(fixture.Runner.Runs);
     }
 
     // ── The verdict on each tool, from measured output ───────────────────────────────────────
@@ -542,13 +585,16 @@ public sealed class ControlImageGenerationTests
     }
 
     [Fact]
-    public async Task Without_an_agent_binary_there_is_nothing_worth_building()
+    public async Task Without_an_agent_to_serve_there_is_nothing_worth_building()
     {
         using var fixture = new ImageFixture(withAgentBinary: false);
 
         var outcome = await fixture.BuildAsync(ControlUrl);
 
+        // The image would be sound and the frame would stand waiting: it reaches this server on its
+        // first boot and is told there is nothing to fetch.
         Assert.Equal(ImageBuildResult.NoAgentBinary, outcome.Result);
+        Assert.Contains("nothing to fetch", outcome.Problem, StringComparison.Ordinal);
         Assert.Empty(fixture.Runner.Runs);
     }
 
@@ -766,7 +812,7 @@ public sealed class ControlImageGenerationTests
     private static IReadOnlyList<ImageStep> SamplePlan()
     {
         Assert.True(ImageSeed.TryCreate(ControlUrl, null, out var seed, out _));
-        return ImagePlan.Create(SampleGeometry(), seed, "/srv/agent/fl-agent", "unit text");
+        return ImagePlan.Create(SampleGeometry(), seed, "/srv/agent/fl-starter", "unit text");
     }
 
     /// <summary>The real image's layout, from its own partition table.</summary>

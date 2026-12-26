@@ -1,0 +1,42 @@
+# FrameLink starter - systemd unit.
+#
+# Written into every generated SD card image and never touched again on the frame, so it changes only
+# when a new image is made. FrameLink.Control embeds this file and puts it on the card.
+#
+# The starter fetches the agent, puts it in place and lets the agent install its own unit,
+# fl-agent.service. systemd starts that unit by itself on every later boot, so a frame that has an
+# agent does not need this service, or a network, to come up. From then on the starter only looks
+# whether systemd has given up on the agent, which is the one fault the agent cannot repair itself.
+
+[Unit]
+Description=FrameLink starter
+Documentation=https://github.com/SixFive7/FrameLink
+
+# Not network-online.target. Waiting for it can take minutes in a house without internet, and that is
+# when this frame has to say what is wrong. The starter tries again by itself until the network is up.
+After=network.target
+
+[Service]
+Type=exec
+ExecStart=/usr/local/bin/fl-starter
+
+# Root, because it writes /usr/local/bin/fl-agent and the agent it runs once writes a unit file.
+User=root
+
+# Nothing else on a new card can bring this back, so it always comes back. Half a minute apart is far
+# below systemd's own start limit (five starts in ten seconds) and is no load on the frame. Every step
+# is on the card before the next one begins, so a restart goes on from where the last one stopped.
+Restart=always
+RestartSec=30s
+TimeoutStopSec=15s
+
+# /var/lib/fl-starter holds one file, server.conf: the address the agent was handed over with.
+StateDirectory=fl-starter
+StateDirectoryMode=0700
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=fl-starter
+
+[Install]
+WantedBy=multi-user.target

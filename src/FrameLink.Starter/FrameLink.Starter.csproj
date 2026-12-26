@@ -1,0 +1,52 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The one program a generated SD card image carries (version2.md §3.9). It fetches the agent this
+    frame's Fleet Manager serves, checks it, puts it in place and hands over. A card stays usable for
+    as long as this program does not change, so everything here is kept small and nothing is added
+    that the agent can do for itself once it runs.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>FrameLink.Starter</RootNamespace>
+    <AssemblyName>fl-starter</AssemblyName>
+
+    <!--
+      Its own number, raised by hand when this program changes and at no other moment. It is not the
+      agent's version and is never matched against one, so a build must not pass -p:Version or
+      -p:InformationalVersion to this project.
+    -->
+    <Version>1.0.0</Version>
+
+    <PublishAot>true</PublishAot>
+    <StripSymbols>true</StripSymbols>
+    <InvariantGlobalization>true</InvariantGlobalization>
+
+    <!-- One small loop on a 2 GB machine: no second collector thread, no event tracing, small code. -->
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <EventSourceSupport>false</EventSourceSupport>
+    <OptimizationPreference>Size</OptimizationPreference>
+  </PropertyGroup>
+
+  <!--
+    The agent's own discovery, compiled in from the agent's files rather than copied: a card and an
+    agent that disagree about where the Fleet Manager is would be a frame that fetches from one
+    server and reports to another. Files rather than a reference to the agent project, because that
+    would put the whole agent, its pages and its firmware inside the program that has to stay small.
+  -->
+  <ItemGroup>
+    <Compile Include="..\FrameLink.Agent\Hosting\IAgentLog.cs" Link="Agent\IAgentLog.cs" />
+    <Compile Include="..\FrameLink.Agent\Hosting\ITextFileReader.cs" Link="Agent\ITextFileReader.cs" />
+    <Compile Include="..\FrameLink.Agent\Discovery\IEndpointSource.cs" Link="Agent\IEndpointSource.cs" />
+    <Compile Include="..\FrameLink.Agent\Discovery\ControlEndpoints.cs" Link="Agent\ControlEndpoints.cs" />
+    <Compile Include="..\FrameLink.Agent\Discovery\BootFileEndpointSource.cs" Link="Agent\BootFileEndpointSource.cs" />
+    <Compile Include="..\FrameLink.Agent\Discovery\InstallFlagEndpointSource.cs" Link="Agent\InstallFlagEndpointSource.cs" />
+    <Compile Include="..\FrameLink.Agent\Discovery\DnsMessage.cs" Link="Agent\DnsMessage.cs" />
+    <Compile Include="..\FrameLink.Agent\Discovery\MdnsEndpointSource.cs" Link="Agent\MdnsEndpointSource.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\FrameLink.Protocol\FrameLink.Protocol.csproj" />
+  </ItemGroup>
+
+</Project>

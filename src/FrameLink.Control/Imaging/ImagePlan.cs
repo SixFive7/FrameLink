@@ -38,6 +38,11 @@ public sealed record RunToolStep(string Description, ImageTool Tool, IReadOnlyLi
 /// assembled.
 /// </para>
 /// <para>
+/// <b>The image carries the starter and nothing of the agent.</b> The starter fetches the agent this
+/// Fleet Manager serves when the frame first meets it, so an image does not grow old: it changes
+/// when the starter changes, or the base image, and not with every release.
+/// </para>
+/// <para>
 /// <b>Nothing an operator typed ever reaches an argument.</b> Every filename in the list is a
 /// compile-time constant and every path inside a <c>debugfs -R</c> request string is absolute
 /// and fixed. The one operator-controlled thing in a generated image — the control URL — travels
@@ -62,11 +67,11 @@ public sealed record RunToolStep(string Description, ImageTool Tool, IReadOnlyLi
 /// </remarks>
 public static class ImagePlan
 {
-    /// <summary>Where the agent binary lands, per §2.1 and the unit's <c>ExecStart</c>.</summary>
-    public const string AgentBinaryPath = "/usr/local/bin/fl-agent";
+    /// <summary>Where the starter lands, as the unit's <c>ExecStart</c> names it.</summary>
+    public const string StarterBinaryPath = "/usr/local/bin/fl-starter";
 
     /// <summary>Where systemd reads operator-installed units.</summary>
-    public const string UnitPath = "/etc/systemd/system/fl-agent.service";
+    public const string UnitPath = "/etc/systemd/system/fl-starter.service";
 
     /// <summary>
     /// The symlink that <i>is</i> <c>systemctl enable</c>.
@@ -74,22 +79,22 @@ public static class ImagePlan
     /// <remarks>
     /// Enablement is not a database somewhere; it is this symlink. Creating it beside the stock
     /// <c>userconfig.service</c>, <c>NetworkManager.service</c> and the rest is exactly what
-    /// <c>systemctl enable fl-agent.service</c> would have produced, so a frame built from a
-    /// generated image starts the agent on its very first boot with nobody logged in.
+    /// <c>systemctl enable fl-starter.service</c> would have produced, so a frame built from a
+    /// generated image starts the starter on its very first boot with nobody logged in.
     /// </remarks>
-    public const string WantsLinkPath = "/etc/systemd/system/multi-user.target.wants/fl-agent.service";
+    public const string WantsLinkPath = "/etc/systemd/system/multi-user.target.wants/fl-starter.service";
 
     /// <summary>Name the working copy of the image is given.</summary>
     public const string WorkingImageName = "framelink.img";
 
-    /// <summary>Staged name of the agent binary.</summary>
-    public const string StagedAgentName = "fl-agent";
+    /// <summary>Staged name of the starter.</summary>
+    public const string StagedStarterName = "fl-starter";
 
     /// <summary>Staged name of the systemd unit.</summary>
-    public const string StagedUnitName = "fl-agent.service";
+    public const string StagedUnitName = "fl-starter.service";
 
     /// <summary><c>0100755</c>: a regular file, rwxr-xr-x. The mode <c>sif</c> takes is the raw inode mode.</summary>
-    public const string AgentBinaryMode = "0100755";
+    public const string StarterBinaryMode = "0100755";
 
     /// <summary><c>0100644</c>: a regular file, rw-r--r--.</summary>
     public const string UnitMode = "0100644";
@@ -97,17 +102,17 @@ public static class ImagePlan
     /// <summary>Builds the plan for one image.</summary>
     /// <param name="geometry">Layout read from the image itself, never from the pin.</param>
     /// <param name="seed">What the image will carry.</param>
-    /// <param name="agentBinaryPath">Absolute path of the <c>linux-arm64</c> agent this server serves.</param>
-    /// <param name="unitText">The <c>fl-agent.service</c> text, from the embedded resource.</param>
+    /// <param name="starterBinaryPath">Absolute path of the <c>linux-arm64</c> starter this server holds.</param>
+    /// <param name="unitText">The <c>fl-starter.service</c> text, from the embedded resource.</param>
     public static IReadOnlyList<ImageStep> Create(
         ImageGeometry geometry,
         ImageSeed seed,
-        string agentBinaryPath,
+        string starterBinaryPath,
         string unitText)
     {
         ArgumentNullException.ThrowIfNull(geometry);
         ArgumentNullException.ThrowIfNull(seed);
-        ArgumentException.ThrowIfNullOrWhiteSpace(agentBinaryPath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(starterBinaryPath);
         ArgumentException.ThrowIfNullOrWhiteSpace(unitText);
 
         var boot = geometry.Boot
@@ -124,17 +129,17 @@ public static class ImagePlan
         return
         [
             new StageTextStep(
-                "Write the discovery seed the agent reads on first boot",
+                "Write the address of this Fleet Manager for the frame to read on its first boot",
                 ImageSeed.BootFileName,
                 seed.RenderBootFile()),
 
             new StageCopyStep(
-                "Take a copy of the agent binary this Fleet Manager serves",
-                agentBinaryPath,
-                StagedAgentName),
+                "Take a copy of the starter program",
+                starterBinaryPath,
+                StagedStarterName),
 
             new StageTextStep(
-                "Write the systemd unit that will start the agent",
+                "Write the systemd unit that will start the starter",
                 StagedUnitName,
                 unitText),
 
@@ -144,28 +149,28 @@ public static class ImagePlan
                 ["-i", fat, "-o", ImageSeed.BootFileName, $"::{ImageSeed.BootFileName}"]),
 
             new RunToolStep(
-                $"Install the agent at {AgentBinaryPath}",
+                $"Install the starter at {StarterBinaryPath}",
                 ImageTool.Debugfs,
-                ["-w", "-R", $"write {StagedAgentName} {AgentBinaryPath}", ext]),
+                ["-w", "-R", $"write {StagedStarterName} {StarterBinaryPath}", ext]),
 
             // debugfs stamps a newly written inode with the *caller's* uid and gid, so on a Fleet
             // Manager container that does not run as root the binary would land owned by whoever
             // the server runs as — and systemd would start it, as root, from a file that user can
             // rewrite. These three are the difference between that and 0755 root:root.
             new RunToolStep(
-                "Make the agent executable",
+                "Make the starter executable",
                 ImageTool.Debugfs,
-                ["-w", "-R", $"sif {AgentBinaryPath} mode {AgentBinaryMode}", ext]),
+                ["-w", "-R", $"sif {StarterBinaryPath} mode {StarterBinaryMode}", ext]),
 
             new RunToolStep(
-                "Give the agent to root",
+                "Give the starter to root",
                 ImageTool.Debugfs,
-                ["-w", "-R", $"sif {AgentBinaryPath} uid 0", ext]),
+                ["-w", "-R", $"sif {StarterBinaryPath} uid 0", ext]),
 
             new RunToolStep(
-                "Give the agent to the root group",
+                "Give the starter to the root group",
                 ImageTool.Debugfs,
-                ["-w", "-R", $"sif {AgentBinaryPath} gid 0", ext]),
+                ["-w", "-R", $"sif {StarterBinaryPath} gid 0", ext]),
 
             new RunToolStep(
                 $"Install the unit at {UnitPath}",
@@ -188,7 +193,7 @@ public static class ImagePlan
                 ["-w", "-R", $"sif {UnitPath} gid 0", ext]),
 
             new RunToolStep(
-                "Enable the agent, so it starts on the first boot",
+                "Enable the starter, so it runs on the first boot",
                 ImageTool.Debugfs,
                 ["-w", "-R", $"symlink {WantsLinkPath} {UnitPath}", ext]),
 

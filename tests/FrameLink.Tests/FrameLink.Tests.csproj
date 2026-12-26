@@ -43,6 +43,9 @@
     <ProjectReference Include="..\..\src\FrameLink.Protocol\FrameLink.Protocol.csproj" />
     <ProjectReference Include="..\..\src\FrameLink.Control\FrameLink.Control.csproj" />
     <ProjectReference Include="..\..\src\FrameLink.Agent\FrameLink.Agent.csproj" />
+    <!-- Under an alias, because the starter compiles the agent's discovery files into itself: the
+         same type names then exist in both, and only the tests ever see the two side by side. -->
+    <ProjectReference Include="..\..\src\FrameLink.Starter\FrameLink.Starter.csproj" Aliases="starter" />
     <!-- §7.1's upstream review ledger. The tool owns the probes, which reach the network and
          therefore never run here; what the suite asserts is the offline half — that the committed
          ledger is sound and still describes the pins in source. -->

@@ -143,7 +143,7 @@ public sealed record ImageSeed
     {
         var text = new StringBuilder();
         text.Append("# FrameLink — written by the Fleet Manager that generated this image.\n");
-        text.Append("# The agent reads this on first boot to find its Fleet Manager (§4.3).\n");
+        text.Append("# The frame reads this on first boot to find its Fleet Manager (§4.3).\n");
         text.Append("# It carries no credential: identity is the keypair the agent generates on\n");
         text.Append("# first boot, and adoption is a person pressing Adopt (§3.3, decision 17).\n");
         text.Append(ControlUrlKey).Append('=').Append(ControlUrl.AbsoluteUri).Append('\n');
