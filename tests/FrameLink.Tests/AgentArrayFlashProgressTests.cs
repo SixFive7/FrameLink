@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using FrameLink.Agent.Firmware;
 using FrameLink.Agent.Hosting;
 using FrameLink.Agent.Link;
@@ -39,14 +38,6 @@ namespace FrameLink.Tests;
 /// </remarks>
 public sealed class AgentArrayFlashProgressTests
 {
-    /// <summary>How long a bounded wait for an asynchronous surface is given before it fails.</summary>
-    /// <remarks>
-    /// Generous, because it is only ever reached when the assertion is genuinely false: the happy
-    /// path completes in milliseconds, and a value tight enough to be "fast" would only make the
-    /// suite flaky on a busy machine.
-    /// </remarks>
-    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(20);
-
     /// <summary>
     /// One whole <c>dfu-util</c> download, in upstream's published shape.
     /// </summary>
@@ -577,7 +568,7 @@ public sealed class AgentArrayFlashProgressTests
         using var subscription = fixture.Hub.Subscribe(_ =>
         {
             wedged.Set();
-            gate.Wait(Patience);
+            gate.Wait();
         });
 
         var token = TestContext.Current.CancellationToken;
@@ -587,7 +578,8 @@ public sealed class AgentArrayFlashProgressTests
         // which called its subscribers on the publisher's thread again would wedge the screen here
         // and not the test.
         var wedge = Task.Run(() => fixture.Hub.Publish(status => status), token);
-        Assert.True(wedged.Wait(Patience, token), "the screen should have wedged before the write began");
+        using var release = new Release(gate);
+        Assert.True(wedged.Wait(Patience.Limit, token), "the screen should have wedged before the write began");
 
         // Read on the writing thread, the moment dfu-util has returned and the unit has
         // re-enumerated, rather than polled from here. Polling is what made the old assertions
@@ -604,7 +596,7 @@ public sealed class AgentArrayFlashProgressTests
         var tick = Task.Run(() => flash.TickAsync(token), token);
 
         Assert.True(
-            wrote.Wait(Patience, token),
+            wrote.Wait(Patience.Limit, token),
             "the write should have run to completion with the screen still wedged");
 
         // The screen was still wedged when that happened: nothing releases the gate but the line
@@ -654,7 +646,7 @@ public sealed class AgentArrayFlashProgressTests
         Assert.True(outcome.Flashed);
         Assert.True(outcome.Succeeded);
         Assert.True(
-            thrown.Wait(Patience, TestContext.Current.CancellationToken),
+            thrown.Wait(Patience.Limit, TestContext.Current.CancellationToken),
             "the reporting path should have been exercised");
         Assert.Equal(fixture.Authorisation, fixture.Consumed);
         Assert.Contains(fixture.Telemetry.Events, moment => moment.Summary.StartsWith("Wrote ", StringComparison.Ordinal));
@@ -709,7 +701,7 @@ public sealed class AgentArrayFlashProgressTests
     }
 
     [Fact]
-    public void The_pump_stops_without_waiting_for_a_publish_that_has_hung()
+    public async Task The_pump_stops_without_waiting_for_a_publish_that_has_hung()
     {
         // Disposal is the other half of "the writer never waits on the reporting path". A publish
         // that has hung is holding the pump's own thread; a Dispose that joined it would put the
@@ -722,28 +714,32 @@ public sealed class AgentArrayFlashProgressTests
 
         using var gate = new ManualResetEventSlim(false);
         using var blocked = new ManualResetEventSlim(false);
+        using var release = new Release(gate);
 
-        using var subscription = hub.Subscribe(_ =>
-        {
-            blocked.Set();
-            gate.Wait(Patience);
-        });
-
-        var pump = ArrayFlashProgressPump.Start(approval, box, new RecordingLog(), TimeSpan.FromMilliseconds(10));
+        // Held inside the publish itself. A subscriber cannot do it any more: the hub calls none of
+        // them on the thread that publishes, so a screen that hangs leaves the pump running.
+        var pump = ArrayFlashProgressPump.Start(
+            approval,
+            box,
+            new RecordingLog(),
+            TimeSpan.FromMilliseconds(10),
+            elapsed: () =>
+            {
+                blocked.Set();
+                gate.Wait();
+                return TimeSpan.Zero;
+            });
 
         Assert.True(
-            blocked.Wait(Patience, TestContext.Current.CancellationToken),
+            blocked.Wait(Patience.Limit, TestContext.Current.CancellationToken),
             "the pump should have tried to publish");
 
-        var stopwatch = Stopwatch.StartNew();
-        pump.Dispose();
-        stopwatch.Stop();
+        // Nothing lets the publish go before this has returned, so a Dispose that waits for it does
+        // not return at all. How long it takes is not asked: a busy machine can take any time over it.
+        await Task.Run(pump.Dispose, TestContext.Current.CancellationToken)
+            .WaitAsync(Patience.Limit, TestContext.Current.CancellationToken);
 
-        Assert.True(
-            stopwatch.Elapsed < TimeSpan.FromSeconds(2),
-            $"Dispose waited {stopwatch.Elapsed} on a publish that had not returned.");
-
-        gate.Set();
+        Assert.False(gate.IsSet, "the publish was still hanging when Dispose returned");
     }
 
     [Fact]
@@ -942,18 +938,20 @@ public sealed class AgentArrayFlashProgressTests
     /// </remarks>
     private static async Task WaitForAsync(Func<bool> condition, string what)
     {
-        var deadline = Stopwatch.StartNew();
-
-        while (deadline.Elapsed < Patience)
+        if (!await Patience.UntilAsync(condition))
         {
-            if (condition())
-            {
-                return;
-            }
-
-            await Task.Delay(10, TestContext.Current.CancellationToken);
+            Assert.Fail($"Timed out after {Patience.Limit} waiting for {what}.");
         }
+    }
 
-        Assert.Fail($"Timed out after {Patience} waiting for {what}.");
+    /// <summary>Lets go of a held screen when the test is over, however it ends.</summary>
+    /// <remarks>
+    /// What holds a screen waits without a limit. It used to give up after as long as the test itself
+    /// was prepared to wait, so a write that did depend on the screen could still come through on the
+    /// last moment and pass; and a test that failed left the thread behind it waiting for nothing.
+    /// </remarks>
+    private sealed class Release(ManualResetEventSlim gate) : IDisposable
+    {
+        public void Dispose() => gate.Set();
     }
 }

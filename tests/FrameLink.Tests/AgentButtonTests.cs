@@ -456,15 +456,10 @@ public sealed class AgentButtonTests
     /// The bound is generous and the poll is short: a passing run leaves here in milliseconds, and
     /// a broken one fails with the assertion below rather than hanging the suite.
     /// </remarks>
-    private static async Task WaitUntil(Func<bool> condition)
-    {
-        for (var attempt = 0; attempt < 500 && !condition(); attempt++)
-        {
-            await Task.Delay(10, None);
-        }
-
-        Assert.True(condition(), "the button watch never reached the state this test is about");
-    }
+    private static async Task WaitUntil(Func<bool> condition) =>
+        Assert.True(
+            await Patience.UntilAsync(condition),
+            "the button watch never reached the state this test is about");
 }
 
 /// <summary>A GPIO line that does exactly what a test tells it to.</summary>

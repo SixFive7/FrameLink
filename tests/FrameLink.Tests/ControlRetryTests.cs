@@ -49,7 +49,7 @@ public sealed class ControlRetryTests
         Assert.Equal("sent", body.Outcome);
         Assert.Equal("boot.autologin.getty-tty1", body.Resource);
 
-        var request = await WaitForRetryAsync(agent, TimeSpan.FromSeconds(5));
+        var request = await WaitForRetryAsync(agent);
 
         Assert.NotNull(request);
         Assert.Equal(deviceId, request.DeviceId);
@@ -68,7 +68,7 @@ public sealed class ControlRetryTests
         (await server.Client.PostAsync($"/api/devices/{deviceId}/retry", content: null, Token))
             .EnsureSuccessStatusCode();
 
-        var request = await WaitForRetryAsync(agent, TimeSpan.FromSeconds(5));
+        var request = await WaitForRetryAsync(agent);
 
         // Absent, not empty. Rung 4 halts the *device* and several resources can have given up at
         // once, so "everything that gave up" is a real instruction — and it must not be reachable
@@ -99,7 +99,7 @@ public sealed class ControlRetryTests
         Assert.Null(body.Resource);
         Assert.Contains("restart and try again", body.Detail, StringComparison.Ordinal);
 
-        var request = await WaitForRetryAsync(agent, TimeSpan.FromSeconds(5));
+        var request = await WaitForRetryAsync(agent);
 
         Assert.NotNull(request);
         Assert.Equal(deviceId, request.DeviceId);
@@ -122,7 +122,7 @@ public sealed class ControlRetryTests
         (await server.Client.PostAsync($"/api/devices/{deviceId}/retry", content: null, Token))
             .EnsureSuccessStatusCode();
 
-        var request = await WaitForRetryAsync(agent, TimeSpan.FromSeconds(5));
+        var request = await WaitForRetryAsync(agent);
 
         Assert.NotNull(request);
         Assert.False(request.Reboot);
@@ -242,7 +242,7 @@ public sealed class ControlRetryTests
         Assert.Equal("sent", body.Outcome);
         Assert.Null(body.Resource);
 
-        var request = await WaitForShutdownAsync(agent, TimeSpan.FromSeconds(5));
+        var request = await WaitForShutdownAsync(agent);
 
         Assert.NotNull(request);
         Assert.Equal(deviceId, request.DeviceId);
@@ -309,7 +309,7 @@ public sealed class ControlRetryTests
         var response = await server.Client.PostAsync($"/api/devices/{deviceId}/shutdown", content: null, Token);
 
         response.EnsureSuccessStatusCode();
-        Assert.NotNull(await WaitForShutdownAsync(agent, TimeSpan.FromSeconds(5)));
+        Assert.NotNull(await WaitForShutdownAsync(agent));
     }
 
     [Fact]
@@ -352,67 +352,21 @@ public sealed class ControlRetryTests
     }
 
     /// <summary>Reads until a shutdown arrives, answering pings so the socket is not dropped.</summary>
-    private static async Task<ShutdownRequest?> WaitForShutdownAsync(TestAgent agent, TimeSpan timeout)
+    private static async Task<ShutdownRequest?> WaitForShutdownAsync(TestAgent agent)
     {
-        var deadline = DateTimeOffset.UtcNow + timeout;
+        var passed = new List<WireEnvelope>();
+        var shutdown = await agent.ReceiveKindAsync(ControlWire.KindShutdown, passed);
 
-        while (DateTimeOffset.UtcNow < deadline)
-        {
-            var envelope = await agent.ReceiveAsync(TimeSpan.FromMilliseconds(200));
-            if (envelope is null)
-            {
-                continue;
-            }
-
-            if (string.Equals(envelope.Kind, ControlWire.KindPing, StringComparison.Ordinal))
-            {
-                var ping = envelope.PayloadAs(ProtocolJson.Default.AgentPing);
-                await agent.PongAsync(ping?.Sequence ?? 0);
-                continue;
-            }
-
-            // Asserted rather than skipped: a shutdown that arrived as a retry would be a frame
-            // reconciling when its operator had asked for it to be off, and this is where that
-            // would be caught.
-            Assert.NotEqual(ControlWire.KindRetry, envelope.Kind);
-
-            if (string.Equals(envelope.Kind, ControlWire.KindShutdown, StringComparison.Ordinal))
-            {
-                return envelope.PayloadAs(ProtocolJson.Default.ShutdownRequest);
-            }
-        }
-
-        return null;
+        // Asserted rather than skipped: a shutdown that arrived as a retry would be a frame
+        // reconciling when its operator had asked for it to be off, and this is where that
+        // would be caught.
+        Assert.DoesNotContain(passed, envelope => envelope.Kind == ControlWire.KindRetry);
+        return shutdown?.PayloadAs(ProtocolJson.Default.ShutdownRequest);
     }
 
     /// <summary>Reads until a retry arrives, answering pings so the socket is not dropped.</summary>
-    private static async Task<RetryRequest?> WaitForRetryAsync(TestAgent agent, TimeSpan timeout)
-    {
-        var deadline = DateTimeOffset.UtcNow + timeout;
-
-        while (DateTimeOffset.UtcNow < deadline)
-        {
-            var envelope = await agent.ReceiveAsync(TimeSpan.FromMilliseconds(200));
-            if (envelope is null)
-            {
-                continue;
-            }
-
-            if (string.Equals(envelope.Kind, ControlWire.KindPing, StringComparison.Ordinal))
-            {
-                var ping = envelope.PayloadAs(ProtocolJson.Default.AgentPing);
-                await agent.PongAsync(ping?.Sequence ?? 0);
-                continue;
-            }
-
-            if (string.Equals(envelope.Kind, ControlWire.KindRetry, StringComparison.Ordinal))
-            {
-                return envelope.PayloadAs(ProtocolJson.Default.RetryRequest);
-            }
-        }
-
-        return null;
-    }
+    private static async Task<RetryRequest?> WaitForRetryAsync(TestAgent agent) =>
+        (await agent.ReceiveKindAsync(ControlWire.KindRetry))?.PayloadAs(ProtocolJson.Default.RetryRequest);
 
     [Fact]
     public async Task A_refusal_the_200_could_not_carry_comes_back_on_the_frames_next_self_report()
@@ -443,8 +397,7 @@ public sealed class ControlRetryTests
         {
             Assert.True(await server.WaitForDeviceAsync(
                 deviceId,
-                device => device.PowerRefusal is not null,
-                TimeSpan.FromSeconds(5)));
+                device => device.PowerRefusal is not null));
 
             var view = await (await server.Client.GetAsync($"/api/devices/{deviceId}", Token))
                 .ReadAsync(ControlJson.Default.DeviceView);
@@ -473,8 +426,7 @@ public sealed class ControlRetryTests
         // is labelled as the last thing the frame said.
         Assert.True(await server.WaitForDeviceAsync(
             deviceId,
-            device => !device.Online,
-            TimeSpan.FromSeconds(5)));
+            device => !device.Online));
 
         var offline = await (await server.Client.GetAsync($"/api/devices/{deviceId}", Token))
             .ReadAsync(ControlJson.Default.DeviceView);
@@ -494,7 +446,7 @@ public sealed class ControlRetryTests
             key,
             agentStatus: AgentHealth.ReportFor(LoopStateNames.Converged, "linux-arm64")))
         {
-            Assert.True(await server.WaitForDeviceAsync(deviceId, device => device.Online, TimeSpan.FromSeconds(5)));
+            Assert.True(await server.WaitForDeviceAsync(deviceId, device => device.Online));
 
             var view = await (await server.Client.GetAsync($"/api/devices/{deviceId}", Token))
                 .ReadAsync(ControlJson.Default.DeviceView);

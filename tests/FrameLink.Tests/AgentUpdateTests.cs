@@ -287,15 +287,8 @@ public sealed class AgentUpdateTests
             payload);
     }
 
-    private static async Task WaitForAsync(Func<bool> condition)
-    {
-        for (var attempt = 0; attempt < 500 && !condition(); attempt++)
-        {
-            await Task.Delay(10, TestContext.Current.CancellationToken);
-        }
-
-        Assert.True(condition(), "the condition never became true");
-    }
+    private static async Task WaitForAsync(Func<bool> condition) =>
+        Assert.True(await Patience.UntilAsync(condition), "the condition never became true");
 
     private sealed record ReleaseFeed(AgentRelease Release, byte[] Payload);
 

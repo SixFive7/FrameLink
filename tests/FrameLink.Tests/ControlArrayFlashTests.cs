@@ -271,11 +271,14 @@ public sealed class ControlArrayFlashTests
             ControlJson.Default.ArrayFlashRequest,
             Token)).EnsureSuccessStatusCode();
 
-        var frames = await agent.AnswerPingsAsync(TimeSpan.FromMilliseconds(600));
-        var push = frames
-            .Where(frame => string.Equals(frame.Kind, ControlWire.KindSettings, StringComparison.Ordinal))
-            .Select(frame => frame.PayloadAs(ProtocolJson.Default.SettingsPush))
-            .LastOrDefault(payload => payload?.Values.ContainsKey(ArrayFirmwareFlash.AuthorisationKey) == true);
+        // The settings it was handed on connecting come first, and those do not carry it yet.
+        SettingsPush? push;
+        do
+        {
+            push = (await agent.ReceiveKindAsync(ControlWire.KindSettings))
+                ?.PayloadAs(ProtocolJson.Default.SettingsPush);
+        }
+        while (push is not null && !push.Values.ContainsKey(ArrayFirmwareFlash.AuthorisationKey));
 
         Assert.NotNull(push);
 

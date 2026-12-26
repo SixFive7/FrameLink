@@ -817,11 +817,8 @@ public sealed class ControlCallTokenTests
         await using var agent = await server.ConnectAgentAsync(key);
         Assert.Equal(HandshakeStatus.Ok, agent.Result.Status);
 
-        var frames = await agent.AnswerPingsAsync(TimeSpan.FromMilliseconds(600));
-        var push = frames
-            .Where(frame => string.Equals(frame.Kind, ControlWire.KindSettings, StringComparison.Ordinal))
-            .Select(frame => frame.PayloadAs(ProtocolJson.Default.SettingsPush))
-            .LastOrDefault(payload => payload is not null);
+        var push = (await agent.ReceiveKindAsync(ControlWire.KindSettings))
+            ?.PayloadAs(ProtocolJson.Default.SettingsPush);
 
         Assert.NotNull(push);
         Assert.True(push.Values.ContainsKey(CallProvisioning.TokenKey));
@@ -839,12 +836,22 @@ public sealed class ControlCallTokenTests
 
         var first = await server.EffectiveAsync(deviceId, CallProvisioning.TokenKey);
 
+        // The token is looked at while a frame is being let in, and its settings go out after that.
+        // So the settings having arrived is what says the look has been taken, and what they hold is
+        // what came of it. Waiting a while instead passed just as well when nothing had been looked at.
+        var revisions = new List<long>();
         for (var attempt = 0; attempt < 3; attempt++)
         {
             await using var agent = await server.ConnectAgentAsync(key);
-            await agent.AnswerPingsAsync(TimeSpan.FromMilliseconds(200));
+            var push = (await agent.ReceiveKindAsync(ControlWire.KindSettings))
+                ?.PayloadAs(ProtocolJson.Default.SettingsPush);
+
+            Assert.NotNull(push);
+            Assert.Equal(first, push.Values[CallProvisioning.TokenKey]);
+            revisions.Add(push.Revision);
         }
 
+        Assert.Single(revisions.Distinct());
         Assert.Equal(first, await server.EffectiveAsync(deviceId, CallProvisioning.TokenKey));
     }
 
@@ -1033,7 +1040,10 @@ public sealed class ControlCallTokenTests
 
         await using (var agent = await restarted.ConnectAgentAsync(key))
         {
-            await agent.AnswerPingsAsync(TimeSpan.FromMilliseconds(300));
+            var push = (await agent.ReceiveKindAsync(ControlWire.KindSettings))
+                ?.PayloadAs(ProtocolJson.Default.SettingsPush);
+
+            Assert.Equal("ws://10.20.30.250:7880", push?.Values[CallProvisioning.UrlKey]);
         }
 
         Assert.Equal("ws://10.20.30.250:7880", await restarted.EffectiveAsync(deviceId, CallProvisioning.UrlKey));

@@ -422,24 +422,24 @@ public sealed class AgentControlLinkTests
         // would put a message on the wire per frame per pass to say nothing at all.
         var hub = new AgentStatusHub(AgentStatusFactory.Starting());
         using var uplink = new AgentUplink();
-        using var reporter = new AgentStatusReporter(hub, uplink, NullLog.Instance, "AAAA-BBBB-CCCC-DDDD", "linux-arm64");
+        using var looked = new SemaphoreSlim(0);
+        using var reporter = Watched(hub, uplink, looked);
         await using var transport = new RecordingUplink();
         using var attached = uplink.Attach(transport);
 
         using var stop = new CancellationTokenSource();
         var running = reporter.RunAsync(stop.Token);
 
-        Reconcile(hub, LoopStateNames.Converged);
-        Assert.True(await transport.WaitForAsync(1), "the change was never pushed");
+        // A pass that observes the same thing twice, a change, and then a different loop state that
+        // is the same §2.3 term: backing off is progressing, and the operator's row does not move.
+        await PassAsync(hub, looked, LoopStateNames.Converged);
+        await PassAsync(hub, looked, LoopStateNames.Converged);
+        await PassAsync(hub, looked, LoopStateNames.Reconciling);
+        await PassAsync(hub, looked, LoopStateNames.BackingOff);
 
-        // Two more passes that observe the same thing, and one that is a different loop state but
-        // the same §2.3 term — backing off is progressing, and the operator's row does not move.
-        Reconcile(hub, LoopStateNames.Converged);
-        Reconcile(hub, LoopStateNames.Reconciling);
-        Reconcile(hub, LoopStateNames.BackingOff);
-
-        Assert.True(await transport.WaitForAsync(2), "the move away from converged was never pushed");
-        await Task.Delay(50, TestContext.Current.CancellationToken);
+        // Once more, because the reporter deals with one pass at a time: having looked at this one,
+        // it is done with all of the above.
+        await PassAsync(hub, looked, LoopStateNames.BackingOff);
 
         await stop.CancelAsync();
         await running;
@@ -458,19 +458,92 @@ public sealed class AgentControlLinkTests
         // only ever arrive stale, behind the hello that already said the same thing or better.
         var hub = new AgentStatusHub(AgentStatusFactory.Starting());
         using var uplink = new AgentUplink();
-        using var reporter = new AgentStatusReporter(hub, uplink, NullLog.Instance, "AAAA-BBBB-CCCC-DDDD", "linux-arm64");
+        using var looked = new SemaphoreSlim(0);
+        using var reporter = Watched(hub, uplink, looked);
 
         using var stop = new CancellationTokenSource();
         var running = reporter.RunAsync(stop.Token);
 
-        Reconcile(hub, LoopStateNames.Escalated);
-        await Task.Delay(50, TestContext.Current.CancellationToken);
+        // Twice for the same reason as above: at the second look it is done with the first.
+        await PassAsync(hub, looked, LoopStateNames.Escalated);
+        await PassAsync(hub, looked, LoopStateNames.Escalated);
 
         await stop.CancelAsync();
         await running;
 
         Assert.Equal(0, reporter.Sent);
         Assert.Equal("Escalated(linux-arm64)", reporter.Hello());
+    }
+
+    [Fact]
+    public async Task The_route_to_the_server_is_open_by_the_time_the_frame_says_it_is_connected()
+    {
+        // The order of two lines, and a frame that converged while it was connecting depended on it.
+        // Saying "connected" is what wakes the reporter, and on a frame that has settled it is the
+        // last thing that does. A reporter that looked before the route was open found no session,
+        // dropped the change, and the fleet list went on calling a converged frame half-way until its
+        // loop had something new to say.
+        var hub = new AgentStatusHub(AgentStatusFactory.Starting());
+        using var identity = DeviceKey.From(DeviceIdentity.CreateKeyPair());
+        using var uplink = new AgentUplink();
+        using var stop = new CancellationTokenSource();
+        using var held = new ManualResetEventSlim(false);
+
+        // The hub is held from the moment the answer is on its way to the frame, so the frame cannot
+        // say anything, and it is let go when the route is open. A frame that wants to say
+        // "connected" first is therefore still waiting to say it when the limit runs out.
+        var saidBefore = true;
+        var opened = false;
+        var holding = Task.CompletedTask;
+        var server = new RecordingServer(AgentServerScript.Ok())
+        {
+            OnVerdict = () =>
+            {
+                holding = Task.Run(() => hub.Publish(status =>
+                {
+                    held.Set();
+                    saidBefore = status.Connected;
+                    opened = SpinWait.SpinUntil(() => uplink.IsConnected, Patience.Limit);
+                    return status;
+                }));
+
+                Assert.True(held.Wait(Patience.Limit), "the hub was never held");
+            },
+        };
+
+        var clock = new ManualClock { OnDelay = _ => stop.Cancel() };
+        var link = new ControlLink(server, hub, identity, clock, NullLog.Instance, () => [Public], Fast())
+        {
+            Uplink = uplink,
+        };
+
+        await link.RunAsync(stop.Token);
+        await holding;
+
+        Assert.False(saidBefore, "the frame said it was connected before it had its answer");
+        Assert.True(opened, "the frame wanted to say it was connected before its route was open");
+    }
+
+    /// <summary>A reporter that says when it has looked at what the frame would now report.</summary>
+    /// <remarks>
+    /// The refusal is the last thing it reads for that (<see cref="AgentStatusReporter.Current"/>), so
+    /// it doubles as the signal, and "it sent nothing" can be asserted about a look that was really
+    /// taken instead of about 50 milliseconds in which it may not have run.
+    /// </remarks>
+    private static AgentStatusReporter Watched(AgentStatusHub hub, AgentUplink uplink, SemaphoreSlim looked) =>
+        new(hub, uplink, NullLog.Instance, "AAAA-BBBB-CCCC-DDDD", "linux-arm64", refusal: () =>
+        {
+            looked.Release();
+            return null;
+        });
+
+    /// <summary>One pass of the loop, and the reporter's look at it.</summary>
+    private static async Task PassAsync(AgentStatusHub hub, SemaphoreSlim looked, string loopState)
+    {
+        Reconcile(hub, loopState);
+        Assert.True(
+            await looked.WaitAsync(Patience.Limit, TestContext.Current.CancellationToken),
+            "the reporter never looked at the pass");
     }
 
     private static void Reconcile(AgentStatusHub hub, string loopState) =>
@@ -564,6 +637,9 @@ internal sealed class RecordingServer : IControlTransportFactory
     /// </remarks>
     public Queue<byte[]> PushAfterHandshake { get; } = new();
 
+    /// <summary>Called when a handshake is about to be answered, before the frame has the answer.</summary>
+    public Action? OnVerdict { get; init; }
+
     public List<RecordedConnection> Connections { get; } = [];
 
     public List<Uri> Attempted { get; } = [];
@@ -621,6 +697,7 @@ internal sealed class RecordedConnection : IControlTransport
         else if (string.Equals(envelope.Kind, WireMessage.KindProof, StringComparison.Ordinal))
         {
             Proof = envelope.PayloadAs(ProtocolJson.Default.HandshakeProof);
+            _server.OnVerdict?.Invoke();
             _outbound.Enqueue(WireMessage.Encode(
                 WireMessage.KindResult,
                 _server.NextVerdict(),
@@ -689,23 +766,6 @@ internal sealed class RecordingUplink : IControlTransport
                 return [.. _sent];
             }
         }
-    }
-
-    /// <summary>Waits until at least <paramref name="count"/> frames have arrived, or gives up.</summary>
-    public async Task<bool> WaitForAsync(int count)
-    {
-        var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(5);
-        while (DateTimeOffset.UtcNow < deadline)
-        {
-            if (Sent.Count >= count)
-            {
-                return true;
-            }
-
-            await Task.Delay(5, TestContext.Current.CancellationToken);
-        }
-
-        return Sent.Count >= count;
     }
 
     /// <inheritdoc/>

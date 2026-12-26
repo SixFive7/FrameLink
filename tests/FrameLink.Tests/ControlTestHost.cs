@@ -4,12 +4,14 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading.Channels;
 using FrameLink.Control;
+using FrameLink.Control.Agent;
 using FrameLink.Control.Alerting;
 using FrameLink.Control.Authentication;
 using FrameLink.Control.LiveKit;
 using FrameLink.Control.Storage;
 using FrameLink.Protocol;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace FrameLink.Tests;
@@ -38,6 +40,261 @@ public sealed class TestClock(DateTimeOffset start) : TimeProvider
 
     /// <summary>Moves the clock forward.</summary>
     public void Advance(TimeSpan delta) => _now += delta;
+}
+
+/// <summary>
+/// A clock whose timers go off when a test says so, and at no other moment.
+/// </summary>
+/// <remarks>
+/// <para>
+/// <see cref="TestClock"/> answers "what time is it" and drives nothing. This one also carries the
+/// timers, which is what a mechanism that <i>acts</i> on time needs: the server's ping loop is a
+/// <c>PeriodicTimer</c>, and with real time underneath it every test of it is also a test of how
+/// quickly this machine got round to running it. Shrinking the intervals to milliseconds made that
+/// worse rather than better, because the slack between "a healthy frame" and "a dead one" shrank
+/// with them while the delays of a busy machine stayed as long as they were.
+/// </para>
+/// <para>
+/// The two ways to move it differ on purpose. <see cref="Advance"/> is time passing on a machine
+/// that is running: every timer goes off at its own moment. <see cref="Sleep"/> is time passing on
+/// one that is not, a host that was suspended or a container that was paused: nothing runs, and
+/// afterwards whatever is overdue goes off once, however often it was missed, and a repeating timer
+/// then once more straight away. That is what .NET's own timers do.
+/// </para>
+/// </remarks>
+public sealed class SteppedClock : TimeProvider
+{
+    private readonly Lock _gate = new();
+    private readonly List<SteppedTimer> _timers = [];
+    private readonly List<(TimeSpan Interval, TaskCompletionSource Armed)> _waiting = [];
+    private DateTimeOffset _wallClock = new(2026, 8, 15, 12, 0, 0, TimeSpan.Zero);
+    private long _elapsed;
+
+    /// <inheritdoc/>
+    public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+    /// <inheritdoc/>
+    public override long GetTimestamp() => Interlocked.Read(ref _elapsed);
+
+    /// <inheritdoc/>
+    public override DateTimeOffset GetUtcNow()
+    {
+        lock (_gate)
+        {
+            return _wallClock;
+        }
+    }
+
+    /// <inheritdoc/>
+    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+    {
+        ArgumentNullException.ThrowIfNull(callback);
+
+        var timer = new SteppedTimer(this, () => callback(state));
+        timer.Change(dueTime, period);
+        return timer;
+    }
+
+    /// <summary>Lets time pass on a machine that is running.</summary>
+    public void Advance(TimeSpan delta)
+    {
+        var until = GetTimestamp() + delta.Ticks;
+
+        while (NextDue(until) is { } due)
+        {
+            MoveTo(Math.Max(due.At, GetTimestamp()));
+            due.Fire();
+        }
+
+        MoveTo(until);
+    }
+
+    /// <summary>Lets time pass on a machine that is not running anything at all.</summary>
+    public void Sleep(TimeSpan delta)
+    {
+        MoveTo(GetTimestamp() + delta.Ticks);
+
+        SteppedTimer[] overdue;
+        lock (_gate)
+        {
+            overdue = [.. _timers.Where(timer => timer.At <= _elapsed)];
+        }
+
+        foreach (var timer in overdue)
+        {
+            timer.Fire();
+        }
+    }
+
+    /// <summary>Sets the time of day of the machine, without any time passing.</summary>
+    public void SetWallClock(TimeSpan by)
+    {
+        lock (_gate)
+        {
+            _wallClock += by;
+        }
+    }
+
+    /// <summary>
+    /// Waits until something has set a timer that goes off after <paramref name="interval"/>, once or
+    /// again and again.
+    /// </summary>
+    /// <remarks>
+    /// What is under test runs on a task of its own, so time that a test lets pass before that task
+    /// has got as far as its timer is time it never sees. This is the signal for it.
+    /// </remarks>
+    public Task WaitForTimerAsync(TimeSpan interval)
+    {
+        TaskCompletionSource armed;
+        lock (_gate)
+        {
+            if (_timers.Any(timer => timer.Interval == interval))
+            {
+                return Task.CompletedTask;
+            }
+
+            armed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _waiting.Add((interval, armed));
+        }
+
+        return armed.Task.WaitAsync(Patience.Limit, TestContext.Current.CancellationToken);
+    }
+
+    private void MoveTo(long timestamp)
+    {
+        lock (_gate)
+        {
+            _wallClock += TimeSpan.FromTicks(timestamp - _elapsed);
+            Interlocked.Exchange(ref _elapsed, timestamp);
+        }
+    }
+
+    private SteppedTimer? NextDue(long until)
+    {
+        lock (_gate)
+        {
+            return _timers.Where(timer => timer.At <= until).MinBy(timer => timer.At);
+        }
+    }
+
+    /// <summary>One timer on this clock.</summary>
+    private sealed class SteppedTimer(SteppedClock clock, Action callback) : ITimer
+    {
+        /// <summary>The moment this goes off next, while it is armed.</summary>
+        public long At { get; private set; }
+
+        /// <summary>What it was set to: how often it goes off, or after how long if it does so once.</summary>
+        public TimeSpan Interval { get; private set; }
+
+        /// <summary>How often it repeats, or an infinite time span for one that does not.</summary>
+        private TimeSpan Period { get; set; } = Timeout.InfiniteTimeSpan;
+
+        /// <inheritdoc/>
+        public bool Change(TimeSpan dueTime, TimeSpan period)
+        {
+            List<TaskCompletionSource> armed = [];
+
+            lock (clock._gate)
+            {
+                clock._timers.Remove(this);
+                if (dueTime == Timeout.InfiniteTimeSpan)
+                {
+                    return true;
+                }
+
+                At = clock._elapsed + dueTime.Ticks;
+                Period = period == TimeSpan.Zero ? Timeout.InfiniteTimeSpan : period;
+                Interval = Period == Timeout.InfiniteTimeSpan ? dueTime : Period;
+                clock._timers.Add(this);
+
+                foreach (var waiting in clock._waiting.Where(waiting => waiting.Interval == Interval).ToArray())
+                {
+                    clock._waiting.Remove(waiting);
+                    armed.Add(waiting.Armed);
+                }
+            }
+
+            armed.ForEach(static waiting => waiting.TrySetResult());
+            return true;
+        }
+
+        /// <summary>Goes off, and sets the next moment if this one repeats.</summary>
+        public void Fire()
+        {
+            lock (clock._gate)
+            {
+                // Taken away by an earlier callback in the same step.
+                if (!clock._timers.Contains(this))
+                {
+                    return;
+                }
+
+                if (Period == Timeout.InfiniteTimeSpan)
+                {
+                    clock._timers.Remove(this);
+                }
+                else
+                {
+                    At = Math.Max(At + Period.Ticks, clock._elapsed + TimeSpan.TicksPerMillisecond);
+                }
+            }
+
+            // Outside the lock: a callback is free to read this clock and to arm another timer.
+            callback();
+        }
+
+        /// <inheritdoc/>
+        public void Dispose()
+        {
+            lock (clock._gate)
+            {
+                clock._timers.Remove(this);
+            }
+        }
+
+        /// <inheritdoc/>
+        public ValueTask DisposeAsync()
+        {
+            Dispose();
+            return ValueTask.CompletedTask;
+        }
+    }
+}
+
+/// <summary>
+/// How long a test waits before it concludes that something is never going to happen.
+/// </summary>
+/// <remarks>
+/// A guard against hanging forever and nothing else: no test that uses it is meant to pass or fail on
+/// how long something took. It is therefore far longer than anything here needs, and one value rather
+/// than one per call. Budgets of two to ten seconds, each reasonable by itself, were what this
+/// suite failed on whenever the machine was busy, and a failure that says the machine was busy is
+/// one that everybody learns to run again.
+/// </remarks>
+public static class Patience
+{
+    /// <summary>The guard.</summary>
+    public static readonly TimeSpan Limit = TimeSpan.FromMinutes(2);
+
+    /// <summary>Waits for a condition nothing signals, and says whether it came.</summary>
+    /// <remarks>For what a test can only look at. Where there is something to await, await that.</remarks>
+    public static async Task<bool> UntilAsync(Func<bool> condition)
+    {
+        ArgumentNullException.ThrowIfNull(condition);
+
+        var started = TimeProvider.System.GetTimestamp();
+        while (!condition())
+        {
+            if (TimeProvider.System.GetElapsedTime(started) >= Limit)
+            {
+                return false;
+            }
+
+            await Task.Delay(10, TestContext.Current.CancellationToken);
+        }
+
+        return true;
+    }
 }
 
 /// <summary>A throwaway directory that takes its database and release files with it.</summary>
@@ -200,14 +457,24 @@ public sealed class ControlServer : IAsyncDisposable
     /// <summary>Where the workspace lives, for writing agent binaries mid-test.</summary>
     public TempWorkspace Workspace => _workspace;
 
+    /// <summary>The composed server's own services, for a test that has to reach one of them directly.</summary>
+    public IServiceProvider Services => _app.Services;
+
+    /// <summary>The connection the server holds for a device right now, or null.</summary>
+    /// <remarks>
+    /// What tells one connection from the next. A device that was dropped and came straight back
+    /// reads as online either way, so "still online" cannot say whether its socket survived.
+    /// </remarks>
+    public AgentConnection? ConnectionOf(string deviceId) =>
+        _app.Services.GetRequiredService<AgentConnectionRegistry>().Find(deviceId);
+
     /// <summary>Starts a server. A null password leaves it unconfigured (§3.2).</summary>
     /// <remarks>
-    /// The system clock, deliberately. Ping/pong is driven by a <c>PeriodicTimer</c> built on
-    /// the injected <c>TimeProvider</c>, so a frozen clock would mean the liveness mechanism
-    /// never runs and the tests that matter most here would pass without exercising anything.
-    /// The intervals are shrunk to milliseconds instead, which keeps the real code path.
-    /// Time-shaped behaviours with no timer — expiry, rate limit windows, sessions — use
-    /// <see cref="TestClock"/> against their own components.
+    /// The system clock unless a test brings its own. A <see cref="TestClock"/> is no use here: the
+    /// ping loop is a <c>PeriodicTimer</c> on the injected <c>TimeProvider</c>, and a clock without
+    /// timers would mean the liveness mechanism never runs. A test about that mechanism passes a
+    /// <see cref="SteppedClock"/>, which has them. Time-shaped behaviours with no timer (expiry,
+    /// rate limit windows, sessions) use <see cref="TestClock"/> against their own components.
     /// </remarks>
     /// <param name="operatorPassword">The operator password, or null to leave it unconfigured.</param>
     /// <param name="configure">Adjusts the options the server is built with.</param>
@@ -226,12 +493,14 @@ public sealed class ControlServer : IAsyncDisposable
     /// suite never POSTs anywhere — and, like <paramref name="livekit"/>, it is never read from
     /// the environment, which would make the suite's behaviour depend on whose machine it ran on.
     /// </param>
+    /// <param name="clock">The time the whole server runs on. The system clock when omitted.</param>
     public static async Task<ControlServer> StartAsync(
         string? operatorPassword,
         Func<ControlOptions, ControlOptions>? configure = null,
         string? webRoot = null,
         Func<LiveKitOptions, LiveKitOptions>? livekit = null,
-        Func<AlertOptions, AlertOptions>? alerts = null)
+        Func<AlertOptions, AlertOptions>? alerts = null,
+        TimeProvider? clock = null)
     {
         var workspace = new TempWorkspace();
 
@@ -240,17 +509,16 @@ public sealed class ControlServer : IAsyncDisposable
             DataDirectory = workspace.Root,
             ReleaseDirectory = workspace.ReleaseDirectory,
 
-            // Probes often, hangs up slowly. The interval stays in milliseconds because
-            // several tests wait to watch a probe arrive. The deadline does not: almost no
-            // test in this suite answers a ping, so a short one made every one of those a
-            // socket the server was entitled to abort in the middle of an assertion about
-            // something else entirely — "is this device online", "did my report arrive" —
-            // giving each of them a hidden few-hundred-millisecond budget and a flake on any
-            // machine slow enough to exceed it. The two tests the deadline actually belongs
-            // to name their own; see ControlPresenceTests.Liveness.
+            // Probes often, and does not hang up. The interval stays in milliseconds because
+            // several tests wait to watch a probe arrive. The deadline does not: almost no test in
+            // this suite answers a ping, so a short one made every one of those a socket the server
+            // was entitled to abort in the middle of an assertion about something else entirely
+            // ("is this device online", "did my report arrive"), and gave each of them a hidden
+            // budget to finish in. The tests the deadline belongs to name their own, on a clock of
+            // their own; see ControlPresenceTests.
             PingInterval = TimeSpan.FromMilliseconds(80),
-            PongDeadline = TimeSpan.FromSeconds(30),
-            HandshakeTimeout = TimeSpan.FromSeconds(10),
+            PongDeadline = TimeSpan.FromHours(1),
+            HandshakeTimeout = Patience.Limit,
             ReaperInterval = TimeSpan.FromHours(1),
         };
 
@@ -299,7 +567,7 @@ public sealed class ControlServer : IAsyncDisposable
             args,
             options,
             OperatorCredential.FromValue(operatorPassword),
-            TimeProvider.System,
+            clock ?? TimeProvider.System,
             callOptions,
             UnreachableLiveKitDownload.Instance,
             alertOptions,
@@ -327,27 +595,51 @@ public sealed class ControlServer : IAsyncDisposable
     /// Presence is the socket (§3.5), and a socket closes asynchronously. Polling a real
     /// server for a state change is honest; asserting immediately would be a flake generator.
     /// </remarks>
-    public async Task<bool> WaitForDeviceAsync(
-        string deviceId,
-        Func<DeviceView, bool> condition,
-        TimeSpan timeout)
+    public async Task<bool> WaitForDeviceAsync(string deviceId, Func<DeviceView, bool> condition)
     {
         ArgumentNullException.ThrowIfNull(condition);
 
-        var deadline = DateTimeOffset.UtcNow + timeout;
-        while (DateTimeOffset.UtcNow < deadline)
+        var latest = await PollAsync(
+            () => ListDevicesAsync(includeBlocked: true),
+            list => list.Devices.Any(device => device.DeviceId == deviceId && condition(device)));
+
+        return latest.Devices.Any(device => device.DeviceId == deviceId && condition(device));
+    }
+
+    /// <summary>Waits until the server has read this connection's answer to a ping.</summary>
+    /// <returns>False when the connection went away without it.</returns>
+    /// <remarks>
+    /// The agent having sent its answer says nothing about whether the server has seen it, and a
+    /// test that lets the next interval pass in between has the server counting silence that was
+    /// never there.
+    /// </remarks>
+    public async Task<bool> WaitForAnswerAsync(AgentConnection connection, long sequence)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+
+        await PollAsync(
+            () => Task.FromResult(ConnectionOf(connection.DeviceId)),
+            current => !ReferenceEquals(current, connection) || connection.AnsweredPing >= sequence);
+
+        return connection.AnsweredPing >= sequence;
+    }
+
+    /// <summary>Reads until a condition holds, or gives up and returns the last reading.</summary>
+    /// <remarks>The last reading rather than a failure, so the caller's assertion shows what was there.</remarks>
+    private static async Task<TValue> PollAsync<TValue>(Func<Task<TValue>> read, Func<TValue, bool> condition)
+    {
+        var started = TimeProvider.System.GetTimestamp();
+
+        while (true)
         {
-            var devices = await ListDevicesAsync(includeBlocked: true);
-            var device = devices.Devices.FirstOrDefault(d => d.DeviceId == deviceId);
-            if (device is not null && condition(device))
+            var latest = await read();
+            if (condition(latest) || TimeProvider.System.GetElapsedTime(started) >= Patience.Limit)
             {
-                return true;
+                return latest;
             }
 
             await Task.Delay(25, TestContext.Current.CancellationToken);
         }
-
-        return false;
     }
 
     /// <summary>Signs in and attaches the session token to <see cref="Client"/>.</summary>
@@ -444,55 +736,14 @@ public sealed class ControlServer : IAsyncDisposable
     }
 
     /// <summary>Polls the device package route until it satisfies a condition, or gives up.</summary>
-    public async Task<DevicePackagesResponse> WaitForPackagesAsync(
+    public Task<DevicePackagesResponse> WaitForPackagesAsync(
         string deviceId,
-        Func<DevicePackagesResponse, bool> condition,
-        TimeSpan? timeout = null)
-    {
-        ArgumentNullException.ThrowIfNull(condition);
-
-        var deadline = DateTimeOffset.UtcNow + (timeout ?? TimeSpan.FromSeconds(5));
-        DevicePackagesResponse latest;
-
-        do
-        {
-            latest = await GetPackagesAsync(deviceId);
-            if (condition(latest))
-            {
-                return latest;
-            }
-
-            await Task.Delay(25, TestContext.Current.CancellationToken);
-        }
-        while (DateTimeOffset.UtcNow < deadline);
-
-        return latest;
-    }
+        Func<DevicePackagesResponse, bool> condition) =>
+        PollAsync(() => GetPackagesAsync(deviceId), condition);
 
     /// <summary>Polls the fleet package route until it satisfies a condition, or gives up.</summary>
-    public async Task<FleetPackagesResponse> WaitForFleetPackagesAsync(
-        Func<FleetPackagesResponse, bool> condition,
-        TimeSpan? timeout = null)
-    {
-        ArgumentNullException.ThrowIfNull(condition);
-
-        var deadline = DateTimeOffset.UtcNow + (timeout ?? TimeSpan.FromSeconds(5));
-        FleetPackagesResponse latest;
-
-        do
-        {
-            latest = await GetFleetPackagesAsync();
-            if (condition(latest))
-            {
-                return latest;
-            }
-
-            await Task.Delay(25, TestContext.Current.CancellationToken);
-        }
-        while (DateTimeOffset.UtcNow < deadline);
-
-        return latest;
-    }
+    public Task<FleetPackagesResponse> WaitForFleetPackagesAsync(Func<FleetPackagesResponse, bool> condition) =>
+        PollAsync(GetFleetPackagesAsync, condition);
 
     /// <summary>Reads the call server's standing (§3.7).</summary>
     public async Task<LiveKitStatusResponse> GetLiveKitAsync()
@@ -553,72 +804,65 @@ public sealed class ControlServer : IAsyncDisposable
     /// route is eventually consistent with the send by a few milliseconds. Polling is the honest
     /// way to wait for that; asserting immediately would be a flake generator.
     /// </remarks>
-    public async Task<DeviceReconcileResponse> WaitForReconcileAsync(
+    public Task<DeviceReconcileResponse> WaitForReconcileAsync(
         string deviceId,
-        Func<ReconcileReport?, bool> condition,
-        TimeSpan? timeout = null)
+        Func<ReconcileReport?, bool> condition)
     {
         ArgumentNullException.ThrowIfNull(condition);
-
-        var deadline = DateTimeOffset.UtcNow + (timeout ?? TimeSpan.FromSeconds(5));
-        DeviceReconcileResponse latest;
-
-        do
-        {
-            latest = await GetReconcileAsync(deviceId);
-            if (condition(latest.Report))
-            {
-                return latest;
-            }
-
-            await Task.Delay(25, TestContext.Current.CancellationToken);
-        }
-        while (DateTimeOffset.UtcNow < deadline);
-
-        return latest;
+        return PollAsync(() => GetReconcileAsync(deviceId), latest => condition(latest.Report));
     }
 
     /// <summary>Polls the events route until it satisfies a condition, or gives up.</summary>
-    public async Task<DeviceEventsResponse> WaitForEventsAsync(
+    public Task<DeviceEventsResponse> WaitForEventsAsync(
         string deviceId,
-        Func<IReadOnlyList<DeviceEvent>, bool> condition,
-        TimeSpan? timeout = null)
+        Func<IReadOnlyList<DeviceEvent>, bool> condition)
     {
         ArgumentNullException.ThrowIfNull(condition);
-
-        var deadline = DateTimeOffset.UtcNow + (timeout ?? TimeSpan.FromSeconds(5));
-        DeviceEventsResponse latest;
-
-        do
-        {
-            latest = await GetEventsAsync(deviceId);
-            if (condition(latest.Events))
-            {
-                return latest;
-            }
-
-            await Task.Delay(25, TestContext.Current.CancellationToken);
-        }
-        while (DateTimeOffset.UtcNow < deadline);
-
-        return latest;
+        return PollAsync(() => GetEventsAsync(deviceId), latest => condition(latest.Events));
     }
 
     /// <summary>Opens a device connection and runs the frozen handshake.</summary>
-    public Task<TestAgent> ConnectAgentAsync(
+    /// <remarks>
+    /// An adopted device is returned once the server holds its connection, not merely once it has
+    /// been told <c>ok</c>. The server says so first and files the connection second, so in between
+    /// the frame knows it is adopted while the operator's routes still call it offline, and a test
+    /// that presses a button there is answered 409 or finds nothing to hang up on.
+    /// </remarks>
+    public async Task<TestAgent> ConnectAgentAsync(
         ECDsa key,
         int protocolVersion = ProtocolConstants.Version,
         bool signCorrectly = true,
         string? hardwareSerial = null,
-        string? agentStatus = null) =>
-        TestAgent.ConnectAsync(BaseAddress, key, protocolVersion, signCorrectly, hardwareSerial, agentStatus);
+        string? agentStatus = null)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+
+        var previous = ConnectionOf(DeviceIdentity.FingerprintOf(key.ExportSubjectPublicKeyInfo()));
+
+        var agent = await TestAgent.ConnectAsync(
+            BaseAddress,
+            key,
+            protocolVersion,
+            signCorrectly,
+            hardwareSerial,
+            agentStatus);
+
+        if (agent.Result.Status == HandshakeStatus.Ok
+            && !await Patience.UntilAsync(() =>
+                ConnectionOf(agent.DeviceId) is { } current && !ReferenceEquals(current, previous)))
+        {
+            throw new InvalidOperationException("The server said ok and never filed the connection.");
+        }
+
+        return agent;
+    }
 
     /// <inheritdoc/>
     public async ValueTask DisposeAsync()
     {
         Client.Dispose();
 
-        using var shutdown = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var shutdown = new CancellationTokenSource(Patience.Limit);
         await _app.StopAsync(shutdown.Token);
         await _app.DisposeAsync();
         _workspace.Dispose();
@@ -640,7 +884,6 @@ public sealed class TestAgent : IAsyncDisposable
 
     private readonly CancellationTokenSource _reading;
     private readonly Task _pump;
-    private int _answeredPings;
 
     private TestAgent(ClientWebSocket socket, string deviceId, HandshakeResult result)
     {
@@ -662,17 +905,6 @@ public sealed class TestAgent : IAsyncDisposable
 
     /// <summary>Whether the server left the socket open after answering.</summary>
     public bool IsOpen => _socket.State is WebSocketState.Open;
-
-    /// <summary>How many pings this agent has answered since it connected.</summary>
-    /// <remarks>
-    /// The unit a liveness test should measure survival in. Elapsed milliseconds are a proxy for
-    /// it that stops being accurate exactly when the machine is loaded, which is exactly when a
-    /// liveness assertion is most likely to be wrong for reasons that are not the code's fault.
-    /// </remarks>
-    public int AnsweredPings => Volatile.Read(ref _answeredPings);
-
-    /// <summary>True once the socket has closed and every frame it delivered has been read.</summary>
-    private bool InboundExhausted => _inbound.Reader.Completion.IsCompleted;
 
     /// <summary>Connects, sends a hello, answers the challenge and reads the verdict.</summary>
     public static async Task<TestAgent> ConnectAsync(
@@ -736,19 +968,24 @@ public sealed class TestAgent : IAsyncDisposable
     }
 
     /// <summary>
-    /// Reads the next envelope, or null if none arrived within the timeout and none ever will.
+    /// Reads the next envelope, or null when the socket has closed and there is none.
     /// </summary>
+    /// <param name="timeout">
+    /// How long to listen. Only a test about listening itself names one; "nothing arrived within so
+    /// many milliseconds" is never evidence that nothing was sent. A test that has to show that uses
+    /// <see cref="ReadToCloseAsync"/>, or asks for something that is certain to come after it.
+    /// </param>
     /// <remarks>
     /// The timeout is taken against the queue the pump fills, never against the socket. Timing
-    /// out a read here is therefore an observation about traffic and nothing else — it leaves
+    /// out a read here is therefore an observation about traffic and nothing else: it leaves
     /// the connection exactly as it found it, which is the assumption every caller of this
     /// method was already making.
     /// </remarks>
-    public async Task<WireEnvelope?> ReceiveAsync(TimeSpan timeout)
+    public async Task<WireEnvelope?> ReceiveAsync(TimeSpan? timeout = null)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(
             TestContext.Current.CancellationToken);
-        deadline.CancelAfter(timeout);
+        deadline.CancelAfter(timeout ?? Patience.Limit);
 
         try
         {
@@ -765,16 +1002,66 @@ public sealed class TestAgent : IAsyncDisposable
         }
     }
 
+    /// <summary>Reads on, as a healthy frame does, until an envelope of this kind arrives.</summary>
+    /// <param name="kind">The kind to stop at. A ping is handed over rather than answered when it is asked for.</param>
+    /// <param name="passed">Collects everything else that arrived on the way, pings excepted.</param>
+    /// <returns>The envelope, or null when the socket closed without one or it never came.</returns>
+    public async Task<WireEnvelope?> ReceiveKindAsync(string kind, ICollection<WireEnvelope>? passed = null)
+    {
+        // The guard is on the whole of it. A server that sends everything but the one thing asked for
+        // still pings, so there is always a next envelope to read.
+        var started = TimeProvider.System.GetTimestamp();
+
+        while (TimeProvider.System.GetElapsedTime(started) < Patience.Limit
+            && await ReceiveAsync() is { } envelope)
+        {
+            if (string.Equals(envelope.Kind, kind, StringComparison.Ordinal))
+            {
+                return envelope;
+            }
+
+            if (string.Equals(envelope.Kind, ControlWire.KindPing, StringComparison.Ordinal))
+            {
+                await PongAsync(ControlWire.SequenceOf(envelope));
+            }
+            else
+            {
+                passed?.Add(envelope);
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>Reads everything the server still sends, up to and including its closing the socket.</summary>
+    /// <remarks>
+    /// What a test asserts "it was told nothing more" with. A socket that has closed delivers
+    /// nothing afterwards, so what this returns is everything there will ever be, however slowly it
+    /// came; listening for a while and hearing nothing is a statement about the while.
+    /// </remarks>
+    public async Task<IReadOnlyList<WireEnvelope>> ReadToCloseAsync()
+    {
+        await _pump.WaitAsync(Patience.Limit, TestContext.Current.CancellationToken);
+
+        var rest = new List<WireEnvelope>();
+        while (_inbound.Reader.TryRead(out var envelope))
+        {
+            rest.Add(envelope);
+        }
+
+        return rest;
+    }
+
     /// <summary>Waits for the socket to stop being open, or gives up.</summary>
     /// <remarks>
     /// A close only becomes visible once a receive observes it, and the pump is the only thing
-    /// receiving — so the close is awaited where it actually happens rather than polled for.
+    /// receiving, so the close is awaited where it actually happens rather than polled for.
     /// </remarks>
-    public async Task<bool> WaitForCloseAsync(TimeSpan timeout)
+    public async Task<bool> WaitForCloseAsync()
     {
         try
         {
-            await _pump.WaitAsync(timeout, TestContext.Current.CancellationToken);
+            await _pump.WaitAsync(Patience.Limit, TestContext.Current.CancellationToken);
         }
         catch (TimeoutException)
         {
@@ -845,113 +1132,6 @@ public sealed class TestAgent : IAsyncDisposable
             ProtocolJson.Default.AgentPong,
             ProtocolConstants.ChannelControl);
 
-    /// <summary>Behaves like a healthy agent until cancelled: answers every ping, drops the rest.</summary>
-    /// <remarks>
-    /// The open-ended form of <see cref="AnswerPingsAsync"/>, for a test that has to assert
-    /// something about a device <i>while</i> it is still answering. Pumping for a fixed
-    /// duration and asserting afterwards leaves the socket silent for however long the
-    /// assertion takes, and a silent socket is precisely what the server is built to hang up
-    /// on — so the assertion races the mechanism it is trying to prove benign.
-    /// A socket that goes away underneath it ends the loop quietly, so that the test's own
-    /// assertions report the failure rather than an exception thrown out of a background task.
-    /// </remarks>
-    public async Task AnswerPingsUntilAsync(CancellationToken cancellationToken)
-    {
-        try
-        {
-            while (!cancellationToken.IsCancellationRequested && !InboundExhausted)
-            {
-                var envelope = await ReceiveAsync(TimeSpan.FromMilliseconds(100));
-                if (envelope is not null
-                    && string.Equals(envelope.Kind, ControlWire.KindPing, StringComparison.Ordinal))
-                {
-                    var ping = envelope.PayloadAs(ProtocolJson.Default.AgentPing);
-                    await PongAsync(ping?.Sequence ?? 0);
-                    Interlocked.Increment(ref _answeredPings);
-                }
-            }
-        }
-        catch (WebSocketException)
-        {
-        }
-        catch (OperationCanceledException)
-        {
-        }
-    }
-
-    /// <summary>Waits until this agent has answered <paramref name="count"/> pings.</summary>
-    /// <remarks>
-    /// What a liveness test should wait for instead of sleeping. A fixed sleep asserts that the
-    /// machine was fast enough to fit the cycles into the window, because a loaded one completes
-    /// fewer of them and fails an assertion about the connection on the strength of it. Waiting
-    /// for the cycles themselves makes a slow machine slow rather than red, and every extra
-    /// millisecond it takes is extra silence the connection demonstrably survived.
-    /// </remarks>
-    public async Task<bool> WaitForAnsweredPingsAsync(int count, TimeSpan timeout)
-    {
-        var deadline = DateTimeOffset.UtcNow + timeout;
-        while (DateTimeOffset.UtcNow < deadline)
-        {
-            if (AnsweredPings >= count)
-            {
-                return true;
-            }
-
-            // A torn-down socket delivers no further pings, so a genuine failure ends the wait
-            // where it happened rather than at the timeout.
-            if (InboundExhausted)
-            {
-                return false;
-            }
-
-            await Task.Delay(10, TestContext.Current.CancellationToken);
-        }
-
-        return AnsweredPings >= count;
-    }
-
-    /// <summary>
-    /// Behaves like a healthy agent for a while: answers every ping and collects everything
-    /// else that arrives.
-    /// </summary>
-    /// <returns>Envelopes received that were not pings.</returns>
-    public async Task<IReadOnlyList<WireEnvelope>> AnswerPingsAsync(TimeSpan duration)
-    {
-        var others = new List<WireEnvelope>();
-        var deadline = DateTimeOffset.UtcNow + duration;
-
-        try
-        {
-            while (DateTimeOffset.UtcNow < deadline && !InboundExhausted)
-            {
-                var envelope = await ReceiveAsync(TimeSpan.FromMilliseconds(100));
-                if (envelope is null)
-                {
-                    continue;
-                }
-
-                if (string.Equals(envelope.Kind, ControlWire.KindPing, StringComparison.Ordinal))
-                {
-                    var ping = envelope.PayloadAs(ProtocolJson.Default.AgentPing);
-                    await PongAsync(ping?.Sequence ?? 0);
-                    Interlocked.Increment(ref _answeredPings);
-                }
-                else
-                {
-                    others.Add(envelope);
-                }
-            }
-        }
-        catch (WebSocketException)
-        {
-        }
-        catch (OperationCanceledException)
-        {
-        }
-
-        return others;
-    }
-
     /// <inheritdoc/>
     public async ValueTask DisposeAsync()
     {
@@ -980,7 +1160,7 @@ public sealed class TestAgent : IAsyncDisposable
         // peer that leaves the socket hanging, and it aborts nothing that is still needed.
         try
         {
-            await _pump.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            await _pump.WaitAsync(Patience.Limit, TestContext.Current.CancellationToken);
         }
         catch (TimeoutException)
         {

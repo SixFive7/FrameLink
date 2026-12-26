@@ -339,8 +339,8 @@ public sealed class ControlAbuseControlTests
         // the answer says the adoption has not changed, because it has not.
         Assert.Equal(HandshakeStatus.RateLimited, throttled.Result.Status);
         Assert.False(string.IsNullOrWhiteSpace(throttled.Result.Message));
-        Assert.Null(await throttled.ReceiveAsync(TimeSpan.FromMilliseconds(700)));
-        Assert.True(await throttled.WaitForCloseAsync(TimeSpan.FromSeconds(3)));
+        Assert.Empty(await throttled.ReadToCloseAsync());
+        Assert.False(throttled.IsOpen);
     }
 
     [Fact]

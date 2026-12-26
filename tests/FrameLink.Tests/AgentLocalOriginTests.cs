@@ -276,15 +276,8 @@ public sealed class AgentLocalOriginTests : IAsyncLifetime
         Assert.Equal("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", LocalOrigin.AcceptKey("dGhlIHNhbXBsZSBub25jZQ=="));
     }
 
-    private static async Task WaitFor(Func<bool> condition)
-    {
-        for (var attempt = 0; attempt < 200 && !condition(); attempt++)
-        {
-            await Task.Delay(10, None);
-        }
-
-        Assert.True(condition(), "the condition never became true");
-    }
+    private static async Task WaitFor(Func<bool> condition) =>
+        Assert.True(await Patience.UntilAsync(condition), "the condition never became true");
 
     [Fact]
     public async Task The_accept_loop_is_a_supervised_loop_and_ending_is_the_thing_it_reports()

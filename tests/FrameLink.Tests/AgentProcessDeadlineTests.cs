@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Globalization;
+using System.Runtime.InteropServices;
 using FrameLink.Agent.Hosting;
 using FrameLink.Agent.Resources;
 using FrameLink.Agent.Local;
@@ -35,21 +37,17 @@ namespace FrameLink.Tests;
 /// of it is behaviour of real pipes and real process trees, so these tests start real ones and are
 /// the only tests in the suite that do.
 /// </para>
+/// <para>
+/// <b>The processes are real and the clock is not.</b> The deadline passes when a test says so, and it
+/// says so once the process it is about is there to be stopped. On real time a busy machine could let
+/// the deadline go by before the shell had started anything, and then a test that is about killing a
+/// grandchild had none.
+/// </para>
 /// </remarks>
 public sealed class AgentProcessDeadlineTests
 {
-    /// <summary>Long enough to be unambiguous, short enough to run in a test suite.</summary>
+    /// <summary>The deadline these tests run a hanging command with. None of them waits for it.</summary>
     private static readonly TimeSpan Short = TimeSpan.FromSeconds(3);
-
-    /// <summary>
-    /// How long a test waits for something it expects promptly before calling it a failure.
-    /// </summary>
-    /// <remarks>
-    /// Generous on purpose. These assertions are about the difference between "seconds" and "never",
-    /// so a wide margin costs nothing and removes the flake a tight one would add on a loaded
-    /// workstation. A regression here does not miss by a second; it misses by five minutes.
-    /// </remarks>
-    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(20);
 
     [Fact]
     public async Task A_command_that_answers_inside_its_deadline_is_untouched()
@@ -68,189 +66,150 @@ public sealed class AgentProcessDeadlineTests
     [Fact]
     public async Task A_command_that_runs_past_its_deadline_is_stopped_and_fails()
     {
-        var survivors = Snapshot();
-        var elapsed = Stopwatch.StartNew();
+        using var sleeper = new Sleeper();
+        var clock = new SteppedClock();
+        var (executable, arguments) = sleeper.Hang();
 
-        try
-        {
-            var (executable, arguments) = Hang();
+        var run = new HostProcessRunner(clock)
+            .RunAsync(executable, arguments, Short, TestContext.Current.CancellationToken);
 
-            var result = await HostProcessRunner.Instance
-                .RunAsync(executable, arguments, Short, TestContext.Current.CancellationToken);
+        var hanging = await sleeper.StartedAsync();
+        await clock.WaitForTimerAsync(Short);
+        clock.Advance(Short);
 
-            elapsed.Stop();
+        // That it comes back at all is the point: the command would have taken five minutes, and
+        // nobody waits that long for it here.
+        var result = await AnswerOf(run);
 
-            Assert.True(result.TimedOut, $"exit {result.ExitCode} after {elapsed.Elapsed}: {result.Combined}");
-            Assert.False(result.Succeeded);
-            Assert.Equal(Short, result.Deadline);
-
-            // The bound that matters is not the exact figure — it is that this returned at all. The
-            // command it ran would have taken five minutes.
-            Assert.True(
-                elapsed.Elapsed < Short + Patience,
-                $"the call took {elapsed.Elapsed} against a deadline of {Short}");
-        }
-        finally
-        {
-            // Nothing to sweep: the deadline killed the tree it started, which is the thing under
-            // test. Sweeping by name anyway is what let one test reach into another's.
-            Assert.Empty(Snapshot().Except(survivors));
-        }
+        Assert.True(result.TimedOut, $"exit {result.ExitCode}: {result.Combined}");
+        Assert.False(result.Succeeded);
+        Assert.Equal(Short, result.Deadline);
+        Assert.True(await GoneAsync(hanging), "the command outlived its deadline");
     }
 
     [Fact]
     public async Task The_failure_names_the_command_the_deadline_and_what_it_had_said()
     {
-        var survivors = Snapshot();
+        using var sleeper = new Sleeper();
+        var clock = new SteppedClock();
+        var said = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (executable, arguments) = sleeper.SaysThenHangs("starting");
 
-        try
-        {
-            var (executable, arguments) = SaysThenHangs("starting");
-
-            var result = await HostProcessRunner.Instance
-                .RunAsync(executable, arguments, Short, TestContext.Current.CancellationToken);
-
-            Assert.True(result.TimedOut, $"exit {result.ExitCode}: {result.Combined}");
-
-            // All three facts land in the stream every reporting path in the agent already reads,
-            // which is why a timeout needed no reporting site to learn about it. These hold however
-            // the machine was behaving.
-            Assert.Contains(Path.GetFileName(executable), result.Combined, StringComparison.OrdinalIgnoreCase);
-            Assert.Contains(ProcessDeadline.Describe(Short), result.Combined, StringComparison.Ordinal);
-            Assert.Contains("did not answer within", result.Combined, StringComparison.Ordinal);
-
-            // <b>Whatever arrived before the kill survives it</b> — and the condition is the
-            // runner's own report rather than a hope. A report that said only "it did not answer"
-            // would throw away the one piece of evidence about how far a command got, which for a
-            // firmware write or an apt run is the difference between "it never started" and "it
-            // stopped half way".
-            //
-            // <b>Why this is conditional, and why that is the honest invariant rather than a
-            // weakened one.</b> The runner says the tree is gone only when it watched both pipes
-            // reach end-of-file inside the kill grace, and that is exactly the state in which the
-            // drain has finished and everything the command wrote is in hand. When it says
-            // otherwise, the drain did not complete — measured here on a workstation running four
-            // agents' builds at once, where the read task was starved of a thread for longer than
-            // the grace — and the partial output is then genuinely unknown rather than lost. The
-            // caller is answered on time either way, which is the property that matters; asserting
-            // output in the second case would be asserting that the machine was not busy.
-            if (result.Combined.Contains("every process it had started were stopped", StringComparison.Ordinal))
+        var run = new HostProcessRunner(clock).RunAsync(
+            executable,
+            arguments,
+            line =>
             {
-                Assert.Contains("starting", result.StandardOutput, StringComparison.Ordinal);
-            }
-        }
-        finally
-        {
-            KillStrays(survivors);
-        }
+                if (line.Contains("starting", StringComparison.Ordinal))
+                {
+                    said.TrySetResult();
+                }
+            },
+            Short,
+            TestContext.Current.CancellationToken);
 
+        await said.Task.WaitAsync(Patience.Limit, TestContext.Current.CancellationToken);
+        await sleeper.StartedAsync();
+        await clock.WaitForTimerAsync(Short);
+        clock.Advance(Short);
+
+        var result = await AnswerOf(run);
+        Assert.True(result.TimedOut, $"exit {result.ExitCode}: {result.Combined}");
+
+        // All three facts land in the stream every reporting path in the agent already reads,
+        // which is why a timeout needed no reporting site to learn about it.
+        Assert.Contains(Path.GetFileName(executable), result.Combined, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(ProcessDeadline.Describe(Short), result.Combined, StringComparison.Ordinal);
+        Assert.Contains("did not answer within", result.Combined, StringComparison.Ordinal);
+
+        // <b>Whatever arrived before the kill survives it.</b> A report that said only "it did not
+        // answer" would throw away the one piece of evidence about how far a command got, which for a
+        // firmware write or an apt run is the difference between "it never started" and "it stopped
+        // half way". This used to be asserted only when the runner had seen the pipes close in time,
+        // because on a busy machine the word could still have been under way; now it has arrived
+        // before the deadline passes.
+        Assert.Contains("starting", result.StandardOutput, StringComparison.Ordinal);
     }
 
     [Fact]
     public async Task The_kill_reaches_a_grandchild()
     {
-        var before = Snapshot();
+        using var sleeper = new Sleeper();
+        var clock = new SteppedClock();
+        var (executable, arguments) = sleeper.LiveGrandchild();
 
-        try
-        {
-            var (executable, arguments) = LiveGrandchild();
+        var run = new HostProcessRunner(clock)
+            .RunAsync(executable, arguments, Short, TestContext.Current.CancellationToken);
 
-            var run = HostProcessRunner.Instance
-                .RunAsync(executable, arguments, Short, TestContext.Current.CancellationToken);
+        // Proving the kill reaches a grandchild needs a grandchild to exist first, so the deadline
+        // does not pass until there is one.
+        var grandchild = await sleeper.StartedAsync();
+        await clock.WaitForTimerAsync(Short);
+        clock.Advance(Short);
 
-            // Proving the kill reaches a grandchild needs a grandchild to exist first, so the test
-            // waits for one and says so if the shape it depends on never appeared. Without this it
-            // would pass just as happily against a wrapper that spawned nothing.
-            var grandchildren = await AppearedAsync(before);
-            Assert.NotEmpty(grandchildren);
+        var result = await AnswerOf(run);
+        Assert.True(result.TimedOut, $"the command answered on its own, exit {result.ExitCode}: {result.Combined}");
+        Assert.True(await GoneAsync(grandchild), $"process {grandchild} outlived the kill of its parent");
 
-            var result = await run;
-            Assert.True(
-                result.TimedOut,
-                $"the command answered on its own after {result.ExitCode}: {result.Combined}");
-
-            foreach (var stray in grandchildren)
-            {
-                Assert.True(
-                    await GoneAsync(stray),
-                    $"process {stray} outlived the kill of its parent");
-            }
-
-            // Said as well as done: the runner does not assume the tree died, it waits to see the
-            // pipes close, which only happens once nothing is holding them.
-            Assert.Contains(
-                "every process it had started were stopped",
-                result.Combined,
-                StringComparison.Ordinal);
-        }
-        finally
-        {
-            // Deliberately no sweep by name here either — see the note on the test above. What this
-            // test proves is that the runner's own kill reached them, so a sweep would be covering
-            // for the very thing under test.
-            foreach (var stray in Snapshot().Except(before))
-            {
-                Assert.Fail($"process {stray} was left behind by a kill that claimed the whole tree");
-            }
-        }
+        // Said as well as done: the runner does not assume the tree died, it waits to see the
+        // pipes close, which only happens once nothing is holding them.
+        Assert.Contains(
+            "every process it had started were stopped",
+            result.Combined,
+            StringComparison.Ordinal);
     }
 
     [Fact]
     public async Task A_grandchild_left_holding_the_pipe_cannot_hang_the_call()
     {
-        var before = Snapshot();
-        var elapsed = Stopwatch.StartNew();
+        // The shape that cost a night: the child starts a process and exits immediately, so the
+        // handle the agent holds goes to Exited within milliseconds while the grandchild keeps
+        // the write end of stdout open. End-of-file never arrives. Nothing about the child is
+        // wrong, and nothing about waiting for it is enough.
+        using var sleeper = new Sleeper();
+        var clock = new SteppedClock();
+        var (executable, arguments) = sleeper.OrphanedGrandchild();
 
-        try
+        var run = new HostProcessRunner(clock)
+            .RunAsync(executable, arguments, Short, TestContext.Current.CancellationToken);
+
+        var grandchild = await sleeper.StartedAsync();
+        Assert.True(await OrphanedAsync(grandchild), "the child never left its own child behind");
+        Assert.False(run.IsCompleted, "the call was over with the pipe still held");
+
+        await clock.WaitForTimerAsync(Short);
+        clock.Advance(Short);
+
+        // Whether the kill still finds the orphan differs per platform. Where it does not, the pipe
+        // stays open and the moment the runner gives it has to run out as well.
+        var grace = clock.WaitForTimerAsync(ProcessDeadline.KillGrace);
+        if (await Task.WhenAny(run, grace) == grace)
         {
-            // The shape that cost a night: the child starts a process and exits immediately, so the
-            // handle the agent holds goes to Exited within milliseconds while the grandchild keeps
-            // the write end of stdout open. End-of-file never arrives. Nothing about the child is
-            // wrong, and nothing about waiting for it is enough.
-            var (executable, arguments) = OrphanedGrandchild();
-
-            var result = await HostProcessRunner.Instance
-                .RunAsync(executable, arguments, Short, TestContext.Current.CancellationToken);
-
-            elapsed.Stop();
-
-            Assert.True(result.TimedOut);
-            Assert.True(
-                elapsed.Elapsed < Short + Patience,
-                $"the call took {elapsed.Elapsed} with a grandchild holding the pipe");
+            clock.Advance(ProcessDeadline.KillGrace);
         }
-        finally
-        {
-            KillStrays(before);
-        }
+
+        var result = await AnswerOf(run);
+        Assert.True(result.TimedOut, $"exit {result.ExitCode}: {result.Combined}");
     }
 
     [Fact]
     public async Task Being_cancelled_is_still_cancellation_and_not_a_timeout()
     {
-        var before = Snapshot();
+        using var sleeper = new Sleeper();
+        var (executable, arguments) = sleeper.Hang();
+        using var caller = new CancellationTokenSource();
 
-        try
-        {
-            var (executable, arguments) = Hang();
-            using var caller = new CancellationTokenSource();
+        var run = HostProcessRunner.Instance
+            .RunAsync(executable, arguments, ProcessDeadline.PackageChange, caller.Token);
 
-            var run = HostProcessRunner.Instance
-                .RunAsync(executable, arguments, ProcessDeadline.PackageChange, caller.Token);
+        await caller.CancelAsync();
 
-            await caller.CancelAsync();
-
-            // <b>The deadline is not a shutdown, and the two must not be confused in either
-            // direction.</b> A cancelled agent is standing down and owes its caller the exception it
-            // always did; reporting a timeout instead would put "apt did not answer" on the screen
-            // of a frame that was simply switched off — and, worse, would kill an apt mid-dpkg on
-            // every restart. So cancellation deliberately does not kill the tree either.
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
-        }
-        finally
-        {
-            KillStrays(before);
-        }
+        // <b>The deadline is not a shutdown, and the two must not be confused in either
+        // direction.</b> A cancelled agent is standing down and owes its caller the exception it
+        // always did; reporting a timeout instead would put "apt did not answer" on the screen
+        // of a frame that was simply switched off, and, worse, would kill an apt mid-dpkg on
+        // every restart. So cancellation deliberately does not kill the tree either.
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
     }
 
     [Fact]
@@ -814,160 +773,185 @@ public sealed class AgentProcessDeadlineTests
         ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe")
         : "/bin/sh";
 
-    /// <summary>The name the grandchild appears under in the process table.</summary>
-    private static string GrandchildName => OperatingSystem.IsWindows() ? "WAITFOR" : "sleep";
-
-    /// <summary>
-    /// A command that hangs and cannot fail on its way there.
-    /// </summary>
-    /// <remarks>
-    /// <b>Not <c>ping</c>, and the reason is measured rather than stylistic.</b> <c>ping -n 300</c>
-    /// is the usual Windows sleeper, but it needs the IP helper driver and a socket, and under a
-    /// loaded parallel test run it occasionally fails to get one and exits in under a second. That
-    /// reads to these tests as "the deadline never fired", which is the opposite of what happened,
-    /// and it flaked two of them. <c>waitfor</c> waits on a named signal that is never sent: no
-    /// socket, no console, no driver, nothing to fail at.
-    /// </remarks>
-    private static string Sleeper(string signal) =>
-        OperatingSystem.IsWindows() ? $"waitfor /t 300 {signal}" : "sleep 300";
-
     /// <summary>A command that answers at once.</summary>
     private static (string Executable, string[] Arguments) Echo(string what) =>
         OperatingSystem.IsWindows()
             ? (Shell, ["/c", "echo " + what])
             : (Shell, ["-c", "echo " + what]);
 
-    /// <summary>A command that hangs, with no children of its own.</summary>
-    private static (string Executable, string[] Arguments) Hang() =>
-        OperatingSystem.IsWindows()
-            ? (Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "waitfor.exe"),
-               ["/t", "300", "FrameLinkDeadlineHang"])
-            : ("/bin/sleep", ["300"]);
-
-    /// <summary>A command that says something and then hangs.</summary>
-    private static (string Executable, string[] Arguments) SaysThenHangs(string what) =>
-        OperatingSystem.IsWindows()
-            ? (Shell, ["/c", $"echo {what}&" + Sleeper("FrameLinkDeadlineSaid")])
-            : (Shell, ["-c", $"echo {what}; sleep 300"]);
-
-    /// <summary>A command that hangs while a child of its own also runs.</summary>
-    private static (string Executable, string[] Arguments) LiveGrandchild() =>
-        OperatingSystem.IsWindows()
-            ? (Shell, ["/c", Sleeper("FrameLinkDeadlineLive")])
-            : (Shell, ["-c", "sleep 300 & wait"]);
-
-    /// <summary>A command that exits at once, leaving a child holding the pipe.</summary>
-    private static (string Executable, string[] Arguments) OrphanedGrandchild() =>
-        OperatingSystem.IsWindows()
-            ? (Shell, ["/c", "start /b " + Sleeper("FrameLinkDeadlineOrphan")])
-            : (Shell, ["-c", "sleep 300 &"]);
-
-    // ---- looking at the process table ----------------------------------------------------
-
-    private static HashSet<int> Snapshot()
-    {
-        var pids = new HashSet<int>();
-
-        foreach (var process in Process.GetProcessesByName(GrandchildName))
-        {
-            try
-            {
-                pids.Add(process.Id);
-            }
-            catch (InvalidOperationException)
-            {
-                // It exited between the enumeration and the read, which is the same as not being
-                // in the snapshot at all.
-            }
-            finally
-            {
-                process.Dispose();
-            }
-        }
-
-        return pids;
-    }
-
-    /// <summary>Waits for processes that were not in <paramref name="before"/> to appear.</summary>
-    private static async Task<List<int>> AppearedAsync(HashSet<int> before)
-    {
-        var until = Stopwatch.StartNew();
-
-        while (until.Elapsed < Patience)
-        {
-            var now = Snapshot();
-            now.ExceptWith(before);
-
-            if (now.Count > 0)
-            {
-                return [.. now];
-            }
-
-            await Task.Delay(25, TestContext.Current.CancellationToken).ConfigureAwait(false);
-        }
-
-        return [];
-    }
+    /// <summary>What the call answers, or a failure that says it never came back.</summary>
+    private static Task<ProcessResult> AnswerOf(Task<ProcessResult> run) =>
+        run.WaitAsync(Patience.Limit, TestContext.Current.CancellationToken);
 
     /// <summary>Waits for <paramref name="pid"/> to stop existing.</summary>
-    private static async Task<bool> GoneAsync(int pid)
-    {
-        var until = Stopwatch.StartNew();
+    private static Task<bool> GoneAsync(int pid) => Patience.UntilAsync(() => NameOf(pid) is null);
 
-        while (until.Elapsed < Patience)
-        {
-            if (!Alive(pid))
-            {
-                return true;
-            }
+    /// <summary>Waits until the shell that started <paramref name="pid"/> has gone.</summary>
+    /// <remarks>
+    /// Windows goes on naming a parent that has exited; Linux hands the orphan to another process. In
+    /// both, what is recorded as its parent is then no longer a running shell.
+    /// </remarks>
+    private static Task<bool> OrphanedAsync(int pid) => Patience.UntilAsync(() =>
+        !string.Equals(
+            NameOf(ParentOf(pid)),
+            Path.GetFileNameWithoutExtension(Shell),
+            StringComparison.OrdinalIgnoreCase));
 
-            await Task.Delay(25, TestContext.Current.CancellationToken).ConfigureAwait(false);
-        }
-
-        return !Alive(pid);
-    }
-
-    private static bool Alive(int pid)
+    /// <summary>What a running process is called, or null when there is none by that number.</summary>
+    private static string? NameOf(int pid)
     {
         try
         {
             using var process = Process.GetProcessById(pid);
-            return !process.HasExited;
+            return process.HasExited ? null : process.ProcessName;
         }
         catch (ArgumentException)
         {
-            return false;
+            return null;
         }
         catch (InvalidOperationException)
         {
-            return false;
+            return null;
         }
     }
 
+    private static int ParentOf(int pid)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            // The fourth field, counted from after the name, which is in brackets and may hold spaces.
+            var stat = File.ReadAllText($"/proc/{pid}/stat");
+            return int.Parse(stat[(stat.LastIndexOf(')') + 2)..].Split(' ')[1], CultureInfo.InvariantCulture);
+        }
+
+        // PROCESS_BASIC_INFORMATION: six fields the size of a pointer, of which the last is the parent.
+        using var process = Process.GetProcessById(pid);
+        var information = new IntPtr[6];
+        Assert.Equal(0, NtQueryInformationProcess(
+            process.Handle,
+            processInformationClass: 0,
+            information,
+            information.Length * IntPtr.Size,
+            out _));
+
+        return (int)information[5];
+    }
+
+    [DllImport("ntdll.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern int NtQueryInformationProcess(
+        IntPtr processHandle,
+        int processInformationClass,
+        [Out] IntPtr[] processInformation,
+        int processInformationLength,
+        out int returnLength);
+
     /// <summary>
-    /// Kills anything this test started that is still running.
+    /// A command that hangs and cannot fail on its way there, under a name nothing else on this
+    /// machine has.
     /// </summary>
     /// <remarks>
-    /// A suite that leaks a five-minute <c>ping</c> per run is a suite that slowly fills a
-    /// workstation's process table, and the cancellation test leaks one <i>by design</i> — the
-    /// runner deliberately does not kill a tree it was cancelled out of, because doing so would kill
-    /// an <c>apt</c> mid-transaction on every agent shutdown.
+    /// <para>
+    /// <b>Not <c>ping</c>, and the reason is measured rather than stylistic.</b> <c>ping -n 300</c>
+    /// is the usual Windows sleeper, but it needs the IP helper driver and a socket, and under a
+    /// loaded parallel test run it occasionally fails to get one and exits in under a second. That
+    /// reads to these tests as "the deadline never fired", which is the opposite of what happened,
+    /// and it flaked two of them. <c>waitfor</c> waits on a named signal that is never sent: no
+    /// socket, no console, no driver, nothing to fail at.
+    /// </para>
+    /// <para>
+    /// <b>A copy of it under a name of its own, and a signal of its own.</b> These tests find the
+    /// process they started by its name. Under the name everybody has, the suite running in a second
+    /// checkout at the same moment was found as well: its processes were waited for here, and swept
+    /// here while it still needed them. And <c>waitfor</c> refuses a signal that somebody on the
+    /// machine is already waiting for, so the second suite's sleeper did not sleep at all.
+    /// </para>
     /// </remarks>
-    private static void KillStrays(HashSet<int> before)
+    private sealed class Sleeper : IDisposable
     {
-        var strays = Snapshot();
-        strays.ExceptWith(before);
+        private readonly TempWorkspace _workspace = new();
+        private readonly string _name = $"flsleep{Guid.NewGuid():n}"[..15];
+        private readonly string _path;
 
-        foreach (var pid in strays)
+        public Sleeper()
         {
+            var original = OperatingSystem.IsWindows()
+                ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "waitfor.exe")
+                : "/bin/sleep";
+
+            _path = Path.Combine(_workspace.Root, OperatingSystem.IsWindows() ? _name + ".exe" : _name);
+            File.Copy(original, _path);
+        }
+
+        private string Line => OperatingSystem.IsWindows() ? $"{_path} /t 300 {_name}" : $"{_path} 300";
+
+        /// <summary>A command that hangs, with no children of its own.</summary>
+        public (string Executable, string[] Arguments) Hang() =>
+            (_path, OperatingSystem.IsWindows() ? ["/t", "300", _name] : ["300"]);
+
+        /// <summary>A command that says something and then hangs.</summary>
+        public (string Executable, string[] Arguments) SaysThenHangs(string what) =>
+            OperatingSystem.IsWindows()
+                ? (Shell, ["/c", $"echo {what}&" + Line])
+                : (Shell, ["-c", $"echo {what}; {Line}"]);
+
+        /// <summary>A command that hangs while a child of its own also runs.</summary>
+        public (string Executable, string[] Arguments) LiveGrandchild() =>
+            OperatingSystem.IsWindows()
+                ? (Shell, ["/c", Line])
+                : (Shell, ["-c", $"{Line} & wait"]);
+
+        /// <summary>A command that exits at once, leaving a child holding the pipe.</summary>
+        public (string Executable, string[] Arguments) OrphanedGrandchild() =>
+            OperatingSystem.IsWindows()
+                ? (Shell, ["/c", "start /b " + Line])
+                : (Shell, ["-c", $"{Line} &"]);
+
+        /// <summary>Waits for the sleeper to be running, and says which process it is.</summary>
+        public async Task<int> StartedAsync()
+        {
+            int[] running = [];
+            Assert.True(
+                await Patience.UntilAsync(() => (running = Running()).Length > 0),
+                "the command never started the process this test is about");
+            return Assert.Single(running);
+        }
+
+        /// <summary>Ends whatever of it is still running, and takes the copy away.</summary>
+        /// <remarks>
+        /// The cancellation test leaves one behind <i>by design</i>: the runner deliberately does not
+        /// kill a tree it was cancelled out of, because doing so would kill an <c>apt</c>
+        /// mid-transaction on every agent shutdown.
+        /// </remarks>
+        public void Dispose()
+        {
+            foreach (var pid in Running())
+            {
+                try
+                {
+                    using var process = Process.GetProcessById(pid);
+                    process.Kill(entireProcessTree: true);
+                    process.WaitForExit(Patience.Limit);
+                }
+                catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
+                {
+                    // Already gone.
+                }
+            }
+
+            _workspace.Dispose();
+        }
+
+        private int[] Running()
+        {
+            var processes = Process.GetProcessesByName(_name);
             try
             {
-                using var process = Process.GetProcessById(pid);
-                process.Kill(entireProcessTree: true);
+                return [.. processes.Select(process => process.Id)];
             }
-            catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
+            finally
             {
-                // Already gone, or never ours to kill.
+                Array.ForEach(processes, process => process.Dispose());
             }
         }
     }

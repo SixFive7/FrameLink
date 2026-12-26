@@ -233,8 +233,15 @@ public interface IProcessRunner
 }
 
 /// <summary>Starts real processes.</summary>
-public sealed class HostProcessRunner : IProcessRunner
+/// <param name="clock">
+/// What the deadline and the grace after a kill are measured on. The system clock when omitted, which
+/// is what the agent runs on; a test hands over one it moves itself, so that "the deadline passed" is
+/// something it does once the process it is about exists, and not something the machine does to it.
+/// </param>
+public sealed class HostProcessRunner(TimeProvider? clock = null) : IProcessRunner
 {
+    private readonly TimeProvider _clock = clock ?? TimeProvider.System;
+
     /// <summary>The shared instance.</summary>
     public static HostProcessRunner Instance { get; } = new();
 
@@ -296,7 +303,7 @@ public sealed class HostProcessRunner : IProcessRunner
         return StreamAsync(executable, arguments, onOutput, deadline, cancellationToken);
     }
 
-    private static async Task<ProcessResult> StreamAsync(
+    private async Task<ProcessResult> StreamAsync(
         string executable,
         IReadOnlyList<string> arguments,
         Action<string>? onOutput,
@@ -354,7 +361,7 @@ public sealed class HostProcessRunner : IProcessRunner
             // against a timer means the return does not depend on end-of-file arriving at all,
             // which is the one property that survives an orphaned grandchild holding the pipe open
             // for ever.
-            var timer = Task.Delay(deadline, cancellationToken);
+            var timer = Task.Delay(deadline, _clock, cancellationToken);
 
             if (await Task.WhenAny(finished, timer).ConfigureAwait(false) == finished)
             {
@@ -412,14 +419,14 @@ public sealed class HostProcessRunner : IProcessRunner
     /// Faults count as finished: the question is whether the wait is over, and a read that threw
     /// because its stream went away is over. The fault itself is the caller's to observe.
     /// </remarks>
-    private static async Task<bool> CompletedWithinAsync(Task task, TimeSpan window)
+    private async Task<bool> CompletedWithinAsync(Task task, TimeSpan window)
     {
         if (task.IsCompleted)
         {
             return true;
         }
 
-        using var timer = new CancellationTokenSource(window);
+        using var timer = new CancellationTokenSource(window, _clock);
 
         try
         {

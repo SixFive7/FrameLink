@@ -227,8 +227,7 @@ public sealed class ControlTelemetryTests
         Assert.True(
             await server.WaitForDeviceAsync(
                 deviceId,
-                d => d.Health == AgentHealth.Working,
-                TimeSpan.FromSeconds(5)),
+                d => d.Health == AgentHealth.Working),
             "the hello's self-report never reached the device row");
 
         var lastSeenFromTheHandshake = (await server.ListDevicesAsync())
@@ -239,8 +238,7 @@ public sealed class ControlTelemetryTests
         Assert.True(
             await server.WaitForDeviceAsync(
                 deviceId,
-                d => d.Health == AgentHealth.InSync,
-                TimeSpan.FromSeconds(5)),
+                d => d.Health == AgentHealth.InSync),
             "the changed self-report never reached the device row");
 
         var device = (await server.ListDevicesAsync()).Devices.Single(d => d.DeviceId == deviceId);

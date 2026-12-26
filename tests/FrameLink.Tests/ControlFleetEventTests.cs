@@ -101,7 +101,7 @@ public sealed class ControlFleetEventTests
         await using var agent = await server.ConnectAgentAsync(key);
         var deviceId = DeviceIdentity.FingerprintOf(key.ExportSubjectPublicKeyInfo());
 
-        var announced = await ReadUntilDeviceAsync(reader, TimeSpan.FromSeconds(10));
+        var announced = await ReadUntilDeviceAsync(reader);
         Assert.Equal(deviceId, announced);
     }
 
@@ -127,14 +127,14 @@ public sealed class ControlFleetEventTests
         var adopted = await server.Client.PostAsync($"/api/devices/{deviceId}/adopt", null, Token);
         adopted.EnsureSuccessStatusCode();
 
-        Assert.Equal(deviceId, await ReadUntilDeviceAsync(reader, TimeSpan.FromSeconds(10)));
+        Assert.Equal(deviceId, await ReadUntilDeviceAsync(reader));
     }
 
     /// <summary>Reads one line, or fails rather than hanging the suite.</summary>
     private static async Task<string?> ReadLineAsync(StreamReader reader)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(Token);
-        deadline.CancelAfter(TimeSpan.FromSeconds(10));
+        deadline.CancelAfter(Patience.Limit);
         return await reader.ReadLineAsync(deadline.Token);
     }
 
@@ -145,10 +145,10 @@ public sealed class ControlFleetEventTests
     /// <c>data:</c> after a <c>device</c> event is what makes the assertion about the id rather
     /// than about the exact frame ordering.
     /// </remarks>
-    private static async Task<string?> ReadUntilDeviceAsync(StreamReader reader, TimeSpan timeout)
+    private static async Task<string?> ReadUntilDeviceAsync(StreamReader reader)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(Token);
-        deadline.CancelAfter(timeout);
+        deadline.CancelAfter(Patience.Limit);
 
         var expectData = false;
         while (await reader.ReadLineAsync(deadline.Token) is { } line)

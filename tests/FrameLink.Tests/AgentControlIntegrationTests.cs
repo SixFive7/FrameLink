@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net.Http.Json;
 using FrameLink.Agent;
 using FrameLink.Agent.Hosting;
@@ -43,31 +44,37 @@ public sealed class AgentControlIntegrationTests
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
-    /// <summary>
-    /// Liveness intervals small enough that a whole ping/pong conversation fits in a test, and
-    /// still far enough apart that scheduling noise cannot fake either outcome.
-    /// </summary>
+    /// <summary>What a Fleet Manager runs with when nobody configures anything.</summary>
+    private static readonly ControlOptions Shipped = new();
+
+    /// <summary>Lifts the per-address budget, for a frame that reconnects in milliseconds.</summary>
     /// <remarks>
-    /// The per-address budget is lifted for the same reason the intervals are shrunk. A frame
-    /// reconnects on a schedule measured in seconds; this one reconnects in tens of milliseconds
-    /// so a test can watch several attempts, which spends §3.3's real budget in under a second and
-    /// would have the limiter — correctly — refusing the very connections under test. The budget
-    /// itself is asserted at its real values in <c>ControlAbuseControlTests</c>.
+    /// A frame reconnects on a schedule measured in seconds; this one reconnects in tens of
+    /// milliseconds so a test can watch several attempts, which spends §3.3's real budget in under a
+    /// second and would have the limiter (correctly) refusing the very connections under test. The
+    /// budget itself is asserted at its real values in <c>ControlAbuseControlTests</c>.
     /// </remarks>
-    private static ControlOptions Liveness(ControlOptions options) => options with
+    private static ControlOptions Unmetered(ControlOptions options) => options with
     {
-        PingInterval = TimeSpan.FromMilliseconds(100),
-        PongDeadline = TimeSpan.FromMilliseconds(400),
         RateLimitAttempts = 100_000,
     };
 
     [Fact]
     public async Task An_adopted_frame_answers_the_pings_and_holds_one_connection_open()
     {
-        // THE test of this file. With PongDeadline at 400 ms, an agent that does not answer is
-        // disconnected inside half a second; the assertion is that a single connection survives
-        // five deadlines and twenty pings without the loop ever starting a new attempt.
-        await using var server = await ControlServer.StartAsync(Password, Liveness);
+        // THE test of this file, at the intervals that ship and on a clock the test moves: twenty
+        // pings are eight minutes and eight deadlines, and an agent that does not answer is hung up
+        // on at the third. It used to run on real time with a deadline of 400 ms, and on a busy
+        // machine a frame that answered everything missed that now and then.
+        var clock = new SteppedClock();
+        await using var server = await ControlServer.StartAsync(
+            Password,
+            options => Unmetered(options) with
+            {
+                PingInterval = Shipped.PingInterval,
+                PongDeadline = Shipped.PongDeadline,
+            },
+            clock: clock);
         await server.SignInAsync(Password);
         await using var frame = await VirtualFrame.StartAsync(server);
 
@@ -75,19 +82,30 @@ public sealed class AgentControlIntegrationTests
         await AdoptAsync(server, frame.DeviceId, "Hall frame");
 
         Assert.True(
-            await server.WaitForDeviceAsync(frame.DeviceId, d => d.Online, TimeSpan.FromSeconds(10)),
+            await server.WaitForDeviceAsync(frame.DeviceId, d => d.Online),
             "the frame never came back online after being adopted");
 
+        var connection = server.ConnectionOf(frame.DeviceId);
+        Assert.NotNull(connection);
+        await clock.WaitForTimerAsync(Shipped.PingInterval);
         var attemptsWhenOnline = frame.Link.CompletedAttempts;
-        await Task.Delay(TimeSpan.FromSeconds(2), Token);
+
+        for (var sequence = 1; sequence <= 20; sequence++)
+        {
+            clock.Advance(Shipped.PingInterval);
+            Assert.True(
+                await server.WaitForAnswerAsync(connection, sequence),
+                $"the frame did not answer ping {sequence}");
+        }
 
         var devices = await server.ListDevicesAsync();
         var device = Assert.Single(devices.Devices, d => d.DeviceId == frame.DeviceId);
 
-        // Still online, and — the part a reconnect would hide — still the *same* connection. A
-        // silent agent would show as online again here, having been dropped and rebuilt several
-        // times over, so the attempt counter is what distinguishes a live socket from a fast loop.
+        // Still online, and (the part a reconnect would hide) still the *same* connection, seen from
+        // both ends. A silent agent would show as online again here, having been dropped and rebuilt
+        // several times over, so this is what distinguishes a live socket from a fast loop.
         Assert.True(device.Online, "the connection did not survive the missed-pong deadline");
+        Assert.Same(connection, server.ConnectionOf(frame.DeviceId));
         Assert.Equal(attemptsWhenOnline, frame.Link.CompletedAttempts);
         Assert.True(frame.Status.Connected);
         Assert.Equal(FrameLink.Agent.State.DeviceState.InSync, frame.Status.Condition.State);
@@ -100,7 +118,7 @@ public sealed class AgentControlIntegrationTests
         // built from a source-generated context on each side, and a disagreement about a field
         // name or its casing is invisible to both unit suites. Reading the values back out of the
         // server's own device list is what makes the agreement observable.
-        await using var server = await ControlServer.StartAsync(Password, Liveness);
+        await using var server = await ControlServer.StartAsync(Password, Unmetered);
         await server.SignInAsync(Password);
         await using var frame = await VirtualFrame.StartAsync(server);
 
@@ -127,7 +145,7 @@ public sealed class AgentControlIntegrationTests
         // telling its operator it was part-way through applying something — for the whole of its
         // uptime, and in the direction that hides trouble. §2.6: what a frame says about itself is
         // what it observed, in both directions.
-        await using var server = await ControlServer.StartAsync(Password, Liveness);
+        await using var server = await ControlServer.StartAsync(Password, Unmetered);
         await server.SignInAsync(Password);
         await using var frame = await VirtualFrame.StartAsync(server, LoopStateNames.Converged);
 
@@ -137,8 +155,7 @@ public sealed class AgentControlIntegrationTests
         Assert.True(
             await server.WaitForDeviceAsync(
                 frame.DeviceId,
-                d => d.Online && d.Health == AgentHealth.InSync,
-                TimeSpan.FromSeconds(10)),
+                d => d.Online && d.Health == AgentHealth.InSync),
             "the fleet list never read this frame as in sync");
 
         var device = Assert.Single(
@@ -156,7 +173,7 @@ public sealed class AgentControlIntegrationTests
         // the session it opened after its last provisioning reboot simply stays up. Whatever the
         // loop happened to be doing during those seconds is what the operator would read for the
         // rest of the frame's life.
-        await using var server = await ControlServer.StartAsync(Password, Liveness);
+        await using var server = await ControlServer.StartAsync(Password, Unmetered);
         await server.SignInAsync(Password);
         await using var frame = await VirtualFrame.StartAsync(server, LoopStateNames.Reconciling);
 
@@ -166,8 +183,7 @@ public sealed class AgentControlIntegrationTests
         Assert.True(
             await server.WaitForDeviceAsync(
                 frame.DeviceId,
-                d => d.Online && d.Health == AgentHealth.Working,
-                TimeSpan.FromSeconds(10)),
+                d => d.Online && d.Health == AgentHealth.Working),
             "the frame never came back online reporting the pass it was running");
 
         var attempts = frame.Link.CompletedAttempts;
@@ -176,14 +192,12 @@ public sealed class AgentControlIntegrationTests
         Assert.True(
             await server.WaitForDeviceAsync(
                 frame.DeviceId,
-                d => d.Health == AgentHealth.InSync,
-                TimeSpan.FromSeconds(10)),
+                d => d.Health == AgentHealth.InSync),
             "the fleet list never learned this frame had converged");
 
         // On the connection it already had. A new attempt here would mean the value only ever
         // travelled in a hello, which is the case this test exists to rule out.
         Assert.Equal(attempts, frame.Link.CompletedAttempts);
-        Assert.Equal(1, frame.StatusPushes);
 
         // And it keeps working in the other direction: a frame that gives up says so on the same
         // socket, which is the whole point of the fleet list — deciding whether to look at a frame.
@@ -192,11 +206,15 @@ public sealed class AgentControlIntegrationTests
         Assert.True(
             await server.WaitForDeviceAsync(
                 frame.DeviceId,
-                d => d.Health == AgentHealth.Degraded,
-                TimeSpan.FromSeconds(10)),
+                d => d.Health == AgentHealth.Degraded),
             "the fleet list never learned this frame had given up");
 
         Assert.Equal(attempts, frame.Link.CompletedAttempts);
+
+        // Two changes, two messages. Counted here and waited for, because the frame counts a message
+        // once its send has returned, and the server can have shown the change by then.
+        await frame.WaitForConditionAsync(_ => frame.StatusPushes >= 2);
+        Assert.Equal(2, frame.StatusPushes);
     }
 
     [Fact]
@@ -206,12 +224,17 @@ public sealed class AgentControlIntegrationTests
         // The frame learns on its next backoff reconnect, because the server answers a pending
         // handshake and then closes the socket (§3.3 — a pending record allocates no resources on
         // a route that is open to the internet).
-        await using var server = await ControlServer.StartAsync(Password, Liveness);
+        await using var server = await ControlServer.StartAsync(Password, Unmetered);
         await server.SignInAsync(Password);
         await using var frame = await VirtualFrame.StartAsync(server);
 
         await frame.AwaitPendingAsync();
-        Assert.Equal(FrameLink.Agent.State.DeviceState.NotAdopted, frame.Status.Condition.State);
+
+        // Waited for: the server has written the row before the frame has read the answer.
+        Assert.True(
+            await frame.WaitForConditionAsync(status =>
+                status.Condition.State is FrameLink.Agent.State.DeviceState.NotAdopted),
+            $"the frame reported {frame.Status.Condition.State} instead of NotAdopted");
         Assert.False(frame.Status.ProductRuns);
 
         await AdoptAsync(server, frame.DeviceId, "Hall frame");
@@ -233,23 +256,30 @@ public sealed class AgentControlIntegrationTests
         // Counting it as a good session reset the schedule to its first-failure delay and put an
         // unadopted frame into a one-second reconnect loop against the one endpoint §3.3's abuse
         // controls exist to protect.
-        await using var server = await ControlServer.StartAsync(Password, Liveness);
+        await using var server = await ControlServer.StartAsync(Password, Unmetered);
         await server.SignInAsync(Password);
-        await using var frame = await VirtualFrame.StartAsync(server);
 
-        await frame.AwaitPendingAsync();
+        // Every wait the frame takes, in order, with what it says about it at that moment. Following
+        // the status instead misses waits: a subscriber is given the newest status and not every one,
+        // and each new connection puts the attempt back to zero for as long as it lasts.
+        var waits = new ConcurrentQueue<(int Attempt, TimeSpan Said, TimeSpan Taken)>();
+        await using var frame = await VirtualFrame.StartAsync(
+            server,
+            onWait: (status, wait) => waits.Enqueue((status.Attempt, status.BackoffTotal, wait)));
 
         Assert.True(
-            await frame.WaitForConditionAsync(_ => frame.Link.CompletedAttempts >= 4),
-            $"the loop only completed {frame.Link.CompletedAttempts} attempts");
+            await frame.WaitForConditionAsync(_ => waits.Count >= 4),
+            $"the loop only took {waits.Count} waits");
 
-        // Climbing, not pinned at 1. The exact number depends on how many reconnects the wait
-        // covered, so the assertion is on the shape of the schedule rather than a value.
-        Assert.True(
-            frame.Status.Attempt >= 3,
-            $"the backoff was still reporting attempt {frame.Status.Attempt} after "
-            + $"{frame.Link.CompletedAttempts} answered-and-closed handshakes");
-        Assert.True(frame.Status.BackoffTotal > TimeSpan.Zero);
+        // Climbing to its cap and staying there, not pinned at the first.
+        Assert.Equal(
+            [
+                (1, TimeSpan.FromMilliseconds(40), TimeSpan.FromMilliseconds(40)),
+                (2, TimeSpan.FromMilliseconds(80), TimeSpan.FromMilliseconds(80)),
+                (3, TimeSpan.FromMilliseconds(160), TimeSpan.FromMilliseconds(160)),
+                (4, TimeSpan.FromMilliseconds(160), TimeSpan.FromMilliseconds(160)),
+            ],
+            waits.Take(4));
     }
 
     [Fact]
@@ -286,7 +316,7 @@ public sealed class AgentControlIntegrationTests
         // §2.6: rejection is an answer and silence is not, and §3.2 makes "the operator has not
         // set the password yet" a designed state the frame renders verbatim. The frame is usually
         // the diagnostic that tells the operator their server is unconfigured.
-        await using var server = await ControlServer.StartAsync(operatorPassword: null, Liveness);
+        await using var server = await ControlServer.StartAsync(operatorPassword: null, Unmetered);
         await using var frame = await VirtualFrame.StartAsync(server);
 
         Assert.True(
@@ -384,7 +414,13 @@ internal sealed class VirtualFrame : IAsyncDisposable
     /// What the reconciliation loop is doing, as it would have published it with its last census —
     /// one of <see cref="LoopStateNames"/>, or null for a frame whose first pass has not finished.
     /// </param>
-    public static Task<VirtualFrame> StartAsync(ControlServer server, string? loopState = null)
+    /// <param name="onWait">
+    /// Told every wait between two attempts as it begins, with the status the frame has at that moment.
+    /// </param>
+    public static Task<VirtualFrame> StartAsync(
+        ControlServer server,
+        string? loopState = null,
+        Action<AgentStatus, TimeSpan>? onWait = null)
     {
         ArgumentNullException.ThrowIfNull(server);
 
@@ -404,21 +440,35 @@ internal sealed class VirtualFrame : IAsyncDisposable
             new WebSocketControlTransportFactory(),
             hub,
             key,
-            new SystemAgentClock(),
+            new WatchedClock(wait => onWait?.Invoke(hub.Current, wait)),
             NullLog.Instance,
             () => [server.BaseAddress],
 
             // Jitter off so a test never waits for a value it cannot predict; the cap is what
-            // bounds the whole test, and the schedule's shape is asserted rather than its numbers.
+            // keeps a test that watches several attempts short.
             new Backoff(TimeSpan.FromMilliseconds(40), TimeSpan.FromMilliseconds(160)))
         {
             HardwareSerial = Serial,
             Uplink = uplink,
             AgentStatusText = reporter.Hello,
-            HandshakeTimeout = TimeSpan.FromSeconds(10),
+            HandshakeTimeout = Patience.Limit,
         };
 
         return Task.FromResult(new VirtualFrame(server, key, hub, link, uplink, reporter));
+    }
+
+    /// <summary>The agent's own clock, which also says when it is asked to wait.</summary>
+    private sealed class WatchedClock(Action<TimeSpan> onWait) : IAgentClock
+    {
+        private readonly SystemAgentClock _inner = new();
+
+        public DateTimeOffset UtcNow => _inner.UtcNow;
+
+        public Task DelayAsync(TimeSpan delay, CancellationToken cancellationToken)
+        {
+            onWait(delay);
+            return _inner.DelayAsync(delay, cancellationToken);
+        }
     }
 
     /// <summary>Stands in for a reconciliation pass publishing where the loop now stands.</summary>
@@ -438,7 +488,7 @@ internal sealed class VirtualFrame : IAsyncDisposable
     public async Task<DeviceView> AwaitPendingAsync()
     {
         Assert.True(
-            await _server.WaitForDeviceAsync(DeviceId, static _ => true, TimeSpan.FromSeconds(15)),
+            await _server.WaitForDeviceAsync(DeviceId, static _ => true),
             "the frame never registered with the Fleet Manager");
 
         var devices = await _server.ListDevicesAsync(includeBlocked: true);
@@ -451,22 +501,10 @@ internal sealed class VirtualFrame : IAsyncDisposable
     /// front of the frame would see: the state the hub actually settles on, not an event it fired
     /// on the way there.
     /// </remarks>
-    public async Task<bool> WaitForConditionAsync(Func<AgentStatus, bool> condition)
+    public Task<bool> WaitForConditionAsync(Func<AgentStatus, bool> condition)
     {
         ArgumentNullException.ThrowIfNull(condition);
-
-        var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(15);
-        while (DateTimeOffset.UtcNow < deadline)
-        {
-            if (condition(Hub.Current))
-            {
-                return true;
-            }
-
-            await Task.Delay(25, TestContext.Current.CancellationToken);
-        }
-
-        return condition(Hub.Current);
+        return Patience.UntilAsync(() => condition(Hub.Current));
     }
 
     /// <inheritdoc/>
@@ -476,7 +514,7 @@ internal sealed class VirtualFrame : IAsyncDisposable
 
         try
         {
-            await Task.WhenAll(_running, _reporting).WaitAsync(TimeSpan.FromSeconds(10), CancellationToken.None);
+            await Task.WhenAll(_running, _reporting).WaitAsync(Patience.Limit, CancellationToken.None);
         }
         catch (OperationCanceledException)
         {

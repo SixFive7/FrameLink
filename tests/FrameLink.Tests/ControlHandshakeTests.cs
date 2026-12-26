@@ -54,14 +54,14 @@ public sealed class ControlHandshakeTests
         using var key = DeviceIdentity.CreateKeyPair();
 
         await using var agent = await server.ConnectAgentAsync(key);
-        var afterResult = await agent.ReceiveAsync(TimeSpan.FromMilliseconds(700));
+        var afterResult = await agent.ReadToCloseAsync();
 
         // The whole of §3.3's "a pending device receives nothing". No name, no settings, no
         // token, no commands — and no socket left open to deliver any of them later.
         Assert.Equal(HandshakeStatus.Pending, agent.Result.Status);
         Assert.Null(agent.Result.DeviceName);
-        Assert.Null(afterResult);
-        Assert.True(await agent.WaitForCloseAsync(TimeSpan.FromSeconds(3)));
+        Assert.Empty(afterResult);
+        Assert.False(agent.IsOpen);
     }
 
     [Fact]
@@ -94,7 +94,7 @@ public sealed class ControlHandshakeTests
         await PutDeviceSettingAsync(server, DeviceIdOf(key), "volume", "25");
 
         await using var adopted = await server.ConnectAgentAsync(key);
-        var pushed = await adopted.ReceiveAsync(TimeSpan.FromSeconds(3));
+        var pushed = await adopted.ReceiveAsync();
         var settings = pushed?.PayloadAs(ProtocolJson.Default.SettingsPush);
 
         // The full M1 arc: connects, appears pending, is adopted, and comes back to a
@@ -127,20 +127,8 @@ public sealed class ControlHandshakeTests
 
         await using var adopted = await server.ConnectAgentAsync(key);
 
-        OperatorContact? contact = null;
-        for (var frame = 0; frame < 4 && contact is null; frame++)
-        {
-            var envelope = await adopted.ReceiveAsync(TimeSpan.FromSeconds(3));
-            if (envelope is null)
-            {
-                break;
-            }
-
-            if (string.Equals(envelope.Kind, ControlWire.KindOperatorContact, StringComparison.Ordinal))
-            {
-                contact = envelope.PayloadAs(ProtocolJson.Default.OperatorContact);
-            }
-        }
+        var contact = (await adopted.ReceiveKindAsync(ControlWire.KindOperatorContact))
+            ?.PayloadAs(ProtocolJson.Default.OperatorContact);
 
         Assert.NotNull(contact);
         Assert.Equal("Jori", contact.Name);
@@ -168,11 +156,11 @@ public sealed class ControlHandshakeTests
         await PutFleetSettingAsync(server, "operator.contact", "06 12 34 56 78");
 
         await using var pending = await server.ConnectAgentAsync(key);
-        var afterResult = await pending.ReceiveAsync(TimeSpan.FromMilliseconds(700));
+        var afterResult = await pending.ReadToCloseAsync();
 
         Assert.Equal(HandshakeStatus.Pending, pending.Result.Status);
-        Assert.Null(afterResult);
-        Assert.True(await pending.WaitForCloseAsync(TimeSpan.FromSeconds(3)));
+        Assert.Empty(afterResult);
+        Assert.False(pending.IsOpen);
     }
 
     [Fact]
@@ -284,7 +272,7 @@ public sealed class ControlHandshakeTests
         Assert.Equal(HandshakeStatus.NotConfigured, agent.Result.Status);
         Assert.Contains("FRAMELINK_OPERATOR_PASSWORD", agent.Result.Message, StringComparison.Ordinal);
         Assert.Null(agent.Result.DeviceName);
-        Assert.True(await agent.WaitForCloseAsync(TimeSpan.FromSeconds(3)));
+        Assert.True(await agent.WaitForCloseAsync());
     }
 
     [Fact]
@@ -332,12 +320,12 @@ public sealed class ControlHandshakeTests
         blocked.EnsureSuccessStatusCode();
 
         await using var refused = await server.ConnectAgentAsync(key);
-        var afterResult = await refused.ReceiveAsync(TimeSpan.FromMilliseconds(700));
+        var afterResult = await refused.ReadToCloseAsync();
 
         Assert.Equal(HandshakeStatus.Blocked, refused.Result.Status);
         Assert.Null(refused.Result.DeviceName);
-        Assert.Null(afterResult);
-        Assert.True(await refused.WaitForCloseAsync(TimeSpan.FromSeconds(3)));
+        Assert.Empty(afterResult);
+        Assert.False(refused.IsOpen);
     }
 
     [Fact]
@@ -387,7 +375,7 @@ public sealed class ControlHandshakeTests
 
         // One device, one socket. Two would mean settings pushes landing on a connection the
         // frame is no longer reading, which is worse than no push at all.
-        Assert.True(await original.WaitForCloseAsync(TimeSpan.FromSeconds(3)));
+        Assert.True(await original.WaitForCloseAsync());
     }
 
     [Fact]

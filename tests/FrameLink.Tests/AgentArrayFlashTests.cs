@@ -1349,7 +1349,7 @@ public sealed class AgentArrayFlashTests
             // performing the write, so "the panel says this while the write runs" is an eventual fact
             // rather than an instantaneous one. This spin is on the writing thread and the publisher
             // is on another, so nothing here can deadlock.
-            var deadline = DateTime.UtcNow.AddSeconds(20);
+            var deadline = DateTime.UtcNow + Patience.Limit;
 
             while (DateTime.UtcNow < deadline && fixture.Screen?.Phase != ArrayFlashPhase.Writing)
             {
