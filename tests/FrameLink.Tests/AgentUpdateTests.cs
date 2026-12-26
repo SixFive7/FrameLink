@@ -319,7 +319,7 @@ public sealed class AgentUpdateTests
                 Hub,
                 Restart,
                 NullLog.Instance,
-                () => withEndpoint ? Endpoint : null,
+                () => withEndpoint ? [Endpoint] : [],
                 currentVersion,
                 "linux-arm64")
             {

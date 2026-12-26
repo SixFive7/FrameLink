@@ -236,7 +236,7 @@ public sealed class ControlLink
                     HardwareSerial = HardwareSerial,
                     AgentStatusText = AgentStatusText?.Invoke(),
                     HandshakeTimeout = HandshakeTimeout,
-                    OnVerdict = _onVerdict,
+                    OnVerdict = HearVerdictAsync,
                     Uplink = Uplink,
                     OnSettings = OnSettings,
                     OnRetry = OnRetry,
@@ -252,6 +252,33 @@ public sealed class ControlLink
         finally
         {
             Interlocked.Decrement(ref _liveAttempts);
+        }
+    }
+
+    /// <summary>Hands a verdict on, and keeps what goes wrong with it away from the connection.</summary>
+    /// <remarks>
+    /// What hangs on a verdict writes to the card and sends what was kept there, and either can
+    /// fail. None of it is the connection's business, and an exception here would have ended this loop
+    /// (decision 104).
+    /// </remarks>
+    private async Task HearVerdictAsync(HandshakeResult verdict, CancellationToken cancellationToken)
+    {
+        if (_onVerdict is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await _onVerdict(verdict, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // The session is ending, and its own read is what says so.
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
+        {
+            _log.Warn($"Not everything that follows on the Fleet Manager's answer could be done: {exception.Message}");
         }
     }
 

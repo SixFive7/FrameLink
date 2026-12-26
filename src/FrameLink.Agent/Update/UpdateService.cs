@@ -1,5 +1,6 @@
 using FrameLink.Agent.Hosting;
 using FrameLink.Agent.State;
+using FrameLink.Protocol;
 
 namespace FrameLink.Agent.Update;
 
@@ -66,17 +67,24 @@ public interface IRestartSignal
 /// one staging file would each spoil the other, and a version one of them has already put in place
 /// is not fetched a second time.
 /// </para>
+/// <para>
+/// <b>Whatever answers at the server's address, this service goes on</b> (decision 104). A hotel's
+/// login page, a proxy in trouble or a half-built server can answer anything at all. What cannot be
+/// used counts as no answer, every address of the server is asked before that is concluded, and no
+/// answer ends the hourly loop or the pass that asked.
+/// </para>
 /// </remarks>
 public sealed class UpdateService : IVersionAuthority, IDisposable
 {
     /// <summary>§2.8's tick.</summary>
     public static readonly TimeSpan DefaultInterval = TimeSpan.FromHours(1);
 
-    /// <summary>How long one question to the Fleet Manager may go unanswered: <b>10 seconds</b>.</summary>
+    /// <summary>How long one address of the Fleet Manager may take to answer: <b>10 seconds</b>.</summary>
     /// <remarks>
     /// The answer is a few hundred bytes from a server that has them in memory. Past this the
-    /// question counts as unanswered, which is an ordinary outcome with rules of its own (§2.6)
-    /// and not a failure. It bounds how long an outage can hold up a pass.
+    /// question counts as unanswered there, and the next address is asked. When none answers, that
+    /// is an ordinary outcome with rules of its own (§2.6) and not a failure. It bounds how long an
+    /// outage can hold up a pass.
     /// </remarks>
     public static readonly TimeSpan DefaultAnswerDeadline = TimeSpan.FromSeconds(10);
 
@@ -94,7 +102,7 @@ public sealed class UpdateService : IVersionAuthority, IDisposable
     private readonly AgentStatusHub _hub;
     private readonly IRestartSignal _restart;
     private readonly IAgentLog _log;
-    private readonly Func<Uri?> _endpoint;
+    private readonly Func<IReadOnlyList<Uri>> _endpoints;
     private readonly string _currentVersion;
     private readonly string _runtimeIdentifier;
     private readonly SemaphoreSlim _turn = new(1, 1);
@@ -107,7 +115,14 @@ public sealed class UpdateService : IVersionAuthority, IDisposable
     /// <summary>Whether the reconcile loop is about to restart the frame into <see cref="_inPlace"/>.</summary>
     private bool _restartIsTheLoops;
 
+    /// <summary>Another name the Fleet Manager has for the very program this process is, or null.</summary>
+    private string? _sameProgram;
+
     /// <summary>Creates the service.</summary>
+    /// <remarks>
+    /// <paramref name="endpoints"/> is the Fleet Manager's addresses in the order the live connection
+    /// tries them (§4.3), read afresh at every question.
+    /// </remarks>
     public UpdateService(
         IReleaseSource releases,
         IBinarySwap swap,
@@ -115,7 +130,7 @@ public sealed class UpdateService : IVersionAuthority, IDisposable
         AgentStatusHub hub,
         IRestartSignal restart,
         IAgentLog log,
-        Func<Uri?> endpoint,
+        Func<IReadOnlyList<Uri>> endpoints,
         string currentVersion,
         string runtimeIdentifier)
     {
@@ -125,7 +140,7 @@ public sealed class UpdateService : IVersionAuthority, IDisposable
         ArgumentNullException.ThrowIfNull(hub);
         ArgumentNullException.ThrowIfNull(restart);
         ArgumentNullException.ThrowIfNull(log);
-        ArgumentNullException.ThrowIfNull(endpoint);
+        ArgumentNullException.ThrowIfNull(endpoints);
         ArgumentException.ThrowIfNullOrWhiteSpace(currentVersion);
         ArgumentException.ThrowIfNullOrWhiteSpace(runtimeIdentifier);
 
@@ -135,7 +150,7 @@ public sealed class UpdateService : IVersionAuthority, IDisposable
         _hub = hub;
         _restart = restart;
         _log = log;
-        _endpoint = endpoint;
+        _endpoints = endpoints;
         _currentVersion = currentVersion;
         _runtimeIdentifier = runtimeIdentifier;
     }
@@ -146,7 +161,7 @@ public sealed class UpdateService : IVersionAuthority, IDisposable
     /// <summary>Whether updates are enabled for this device (§2.8, operator-disableable).</summary>
     public bool Enabled { get; init; } = true;
 
-    /// <summary>How long <see cref="AskAsync"/> waits for an answer.</summary>
+    /// <summary>How long one address gets to answer the question which version is served.</summary>
     public TimeSpan AnswerDeadline { get; init; } = DefaultAnswerDeadline;
 
     /// <summary>How long one update may take from the first byte to the last.</summary>
@@ -159,6 +174,15 @@ public sealed class UpdateService : IVersionAuthority, IDisposable
     /// Told each time the Fleet Manager confirms that the running version is the one it serves.
     /// </summary>
     public Action? OnAgreement { get; init; }
+
+    /// <summary>The SHA-256 of the program that is running, or null where it cannot be read.</summary>
+    /// <remarks>
+    /// <b>The same bytes are the same version, whatever the server calls them</b> (decision 104). The
+    /// name comes out of the build that made the program, and a server can be told another one. A
+    /// frame that went by the name alone would fetch the program it already runs, restart into it and
+    /// find the same difference, three times over, and then stop.
+    /// </remarks>
+    public Func<string?>? RunningSha256 { get; init; }
 
     /// <inheritdoc/>
     public bool AgreementStands => Memory?.AgreementStandsFor(_currentVersion) ?? false;
@@ -176,10 +200,10 @@ public sealed class UpdateService : IVersionAuthority, IDisposable
     /// single most likely thing to kill one.
     /// </para>
     /// <para>
-    /// <b>Asked twice, and the second time is the one that matters.</b> Once at the top of a check,
-    /// so an ordinary tick during a write costs nothing at all, and again immediately before the
-    /// swap — because the download between them can take minutes on a slow link, and a window that
-    /// opened during it would otherwise be missed by exactly the check that exists to see it.
+    /// <b>Asked twice, and <see cref="TakeDown"/> once more.</b> At the top of a check, so an ordinary
+    /// tick during a write costs nothing at all, and after the request for the new binary, which can
+    /// take minutes on a slow link. What it cannot see is a write that begins while the bytes
+    /// themselves come in, and that is the third look's.
     /// </para>
     /// <para>
     /// Deliberately a delegate over a reason rather than a boolean or a typed interlock: §2.8's
@@ -188,6 +212,17 @@ public sealed class UpdateService : IVersionAuthority, IDisposable
     /// </para>
     /// </remarks>
     public Func<string?>? StandDown { get; init; }
+
+    /// <summary>
+    /// Asked in the instant before the restart, and a null answer takes the frame for it: from then on
+    /// nothing begins that must not be interrupted. Where there is none, <see cref="StandDown"/> is
+    /// asked once more.
+    /// </summary>
+    /// <remarks>
+    /// When it answers with a reason, the new binary stays in place on the card and this process goes
+    /// on. The next check finds it there and restarts into it, without a second download.
+    /// </remarks>
+    public Func<string?>? TakeDown { get; init; }
 
     /// <summary>How many checks have run.</summary>
     public int CompletedChecks { get; private set; }
@@ -239,40 +274,26 @@ public sealed class UpdateService : IVersionAuthority, IDisposable
     /// </remarks>
     public async Task<ServedVersionAnswer> AskAsync(CancellationToken cancellationToken)
     {
-        if (_endpoint() is not { } endpoint)
+        var addresses = _endpoints();
+        if (addresses.Count == 0)
         {
             return ServedVersionAnswer.Silence("this frame has no Fleet Manager address yet");
         }
 
-        using var patience = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        patience.CancelAfter(AnswerDeadline);
+        var feed = await ReadFeedAsync(addresses, cancellationToken).ConfigureAwait(false);
+        var served = feed?.Release.Version;
 
-        string? served = null;
-        try
+        if (served is null
+            && _hub.Current is { Connected: true, ServedAgentVersion: { } told }
+            && !string.IsNullOrWhiteSpace(told))
         {
-            var release = await _releases
-                .GetReleaseAsync(endpoint, _runtimeIdentifier, patience.Token)
-                .ConfigureAwait(false);
-
-            served = release?.Version;
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            // It took too long, which is one of the ways a server says nothing.
+            served = string.Equals(told, _sameProgram, StringComparison.Ordinal) ? _currentVersion : told;
         }
 
-        cancellationToken.ThrowIfCancellationRequested();
-
-        if (served is not { Length: > 0 }
-            && _hub.Current is { Connected: true, ServedAgentVersion: { Length: > 0 } told })
-        {
-            served = told;
-        }
-
-        if (served is not { Length: > 0 })
+        if (served is null)
         {
             return ServedVersionAnswer.Silence(
-                $"the Fleet Manager at {endpoint} has not said which version it serves");
+                $"the Fleet Manager at {Named(addresses)} has not said which version it serves");
         }
 
         Heard(served);
@@ -321,6 +342,70 @@ public sealed class UpdateService : IVersionAuthority, IDisposable
         }
     }
 
+    /// <summary>
+    /// Asks which release is served, at one address after the other, until one gives an answer that
+    /// can be used.
+    /// </summary>
+    /// <remarks>
+    /// In the order the live connection tries them: a frame in the same house as its server often
+    /// cannot reach the public address, and a frame the live connection serves while the version
+    /// check finds nobody would be held by the gate with its server in plain sight.
+    /// </remarks>
+    private async Task<(Uri Address, AgentRelease Release)?> ReadFeedAsync(
+        IReadOnlyList<Uri> addresses,
+        CancellationToken cancellationToken)
+    {
+        foreach (var address in addresses)
+        {
+            using var patience = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            patience.CancelAfter(AnswerDeadline);
+
+            try
+            {
+                var release = await _releases
+                    .GetReleaseAsync(address, _runtimeIdentifier, patience.Token)
+                    .ConfigureAwait(false);
+
+                if (!string.IsNullOrWhiteSpace(release?.Version))
+                {
+                    return (address, Recognise(release));
+                }
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
+            {
+                // Too late, or something no reader expected. Either way this address said nothing.
+                _log.Warn($"The Fleet Manager at {address} gave no usable answer: {exception.Message}");
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+
+        return null;
+    }
+
+    /// <summary>Gives a release that is the running program the name the running program has.</summary>
+    private AgentRelease Recognise(AgentRelease release)
+    {
+        if (string.Equals(release.Version, _currentVersion, StringComparison.Ordinal)
+            || string.IsNullOrWhiteSpace(release.Sha256)
+            || !string.Equals(release.Sha256, RunningSha256?.Invoke(), StringComparison.OrdinalIgnoreCase))
+        {
+            return release;
+        }
+
+        if (!string.Equals(_sameProgram, release.Version, StringComparison.Ordinal))
+        {
+            _sameProgram = release.Version;
+            _log.Info(
+                $"The Fleet Manager calls its software {release.Version}, and it is byte for byte the program that "
+                + $"runs here as {_currentVersion}. There is nothing to update.");
+        }
+
+        return release with { Version = _currentVersion };
+    }
+
+    private static string Named(IReadOnlyList<Uri> addresses) => string.Join(" or ", addresses);
+
     private async Task<SelfUpdate> TakeTurnAsync(bool restartHere, CancellationToken cancellationToken)
     {
         await _turn.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -343,6 +428,17 @@ public sealed class UpdateService : IVersionAuthority, IDisposable
                     UpdateOutcome.Unreachable,
                     $"the update did not finish within {UpdateDeadline.TotalMinutes:0} minutes"));
             }
+            catch (Exception exception) when (exception is not OperationCanceledException
+                and not OutOfMemoryException
+                and not StackOverflowException)
+            {
+                _hub.Publish(status => status with { UpdateProgress = null });
+                _log.Warn($"The update came to nothing: {exception.Message}");
+
+                return Record(new SelfUpdate(
+                    UpdateOutcome.Unreachable,
+                    $"the update came to nothing: {exception.Message}"));
+            }
         }
         finally
         {
@@ -363,21 +459,17 @@ public sealed class UpdateService : IVersionAuthority, IDisposable
             return new SelfUpdate(UpdateOutcome.StoodDown, holding);
         }
 
-        var endpoint = _endpoint();
-        if (endpoint is null)
+        var addresses = _endpoints();
+        if (addresses.Count == 0)
         {
             return new SelfUpdate(UpdateOutcome.NoEndpoint, "this frame has no Fleet Manager address yet");
         }
 
-        var release = await _releases
-            .GetReleaseAsync(endpoint, _runtimeIdentifier, cancellationToken)
-            .ConfigureAwait(false);
-
-        if (release is null)
+        if (await ReadFeedAsync(addresses, cancellationToken).ConfigureAwait(false) is not var (address, release))
         {
             return new SelfUpdate(
                 UpdateOutcome.Unreachable,
-                $"the Fleet Manager at {endpoint} did not answer the request for its software");
+                $"the Fleet Manager at {Named(addresses)} did not answer the request for its software");
         }
 
         Heard(release.Version);
@@ -405,16 +497,15 @@ public sealed class UpdateService : IVersionAuthority, IDisposable
             },
         });
 
-        var payload = await _releases.DownloadAsync(endpoint, release, cancellationToken).ConfigureAwait(false);
+        var payload = await _releases.DownloadAsync(address, release, cancellationToken).ConfigureAwait(false);
         if (payload is null)
         {
             _hub.Publish(status => status with { UpdateProgress = null });
             return new SelfUpdate(UpdateOutcome.Unreachable, $"version {release.Version} could not be downloaded");
         }
 
-        // Asked again, on the far side of a download that can take minutes. The swap and the restart
-        // it requests are the half that kills a child process, so this is the check that has to be
-        // right — the one above only saves the download.
+        // Asked again, on the far side of a request that can take minutes. The bytes themselves are
+        // still to come, so a write can yet begin before the restart, which is why that asks as well.
         if (StandDown?.Invoke() is { Length: > 0 } stillHolding)
         {
             _log.Info($"The update was downloaded but stood down before applying: {stillHolding}.");
@@ -440,18 +531,35 @@ public sealed class UpdateService : IVersionAuthority, IDisposable
 
         if (restartHere)
         {
-            _hub.Publish(status => status with { UpdateProgress = 1, RestartPending = true });
-            _restart.Request($"version {release.Version} is in place");
-        }
-        else
-        {
-            // Not RestartPending. That flag ends the live connection for good, which is right when
-            // this process is about to exit and wrong here: the reboot can still be refused, and
-            // the frame would then sit there disconnected with nobody able to see why.
-            _hub.Publish(status => status with { UpdateProgress = 1 });
+            return RestartInto(release.Version);
         }
 
+        // Not RestartPending. That flag ends the live connection for good, which is right when
+        // this process is about to exit and wrong here: the reboot can still be refused, and
+        // the frame would then sit there disconnected with nobody able to see why.
+        _hub.Publish(status => status with { UpdateProgress = 1 });
+
         return new SelfUpdate(UpdateOutcome.Applied, $"version {release.Version} is in place");
+    }
+
+    /// <summary>Ends this process so the version on the card starts, unless something forbids it.</summary>
+    /// <remarks>
+    /// The one place that asks for the restart, so there is no way to it that skips the question. It
+    /// is the restart that kills a child process; the swap before it only renamed a file.
+    /// </remarks>
+    private SelfUpdate RestartInto(string version)
+    {
+        if ((TakeDown ?? StandDown)?.Invoke() is { Length: > 0 } holding)
+        {
+            _log.Info($"Version {version} is in place, and the restart into it waits for the next tick: {holding}.");
+            _hub.Publish(status => status with { UpdateProgress = null });
+            return new SelfUpdate(UpdateOutcome.StoodDown, holding);
+        }
+
+        _hub.Publish(status => status with { UpdateProgress = 1, RestartPending = true });
+        _restart.Request($"version {version} is in place");
+
+        return new SelfUpdate(UpdateOutcome.Applied, $"version {version} is in place");
     }
 
     /// <summary>
@@ -467,8 +575,7 @@ public sealed class UpdateService : IVersionAuthority, IDisposable
     {
         if (restartHere && !_restartIsTheLoops)
         {
-            _hub.Publish(status => status with { RestartPending = true });
-            _restart.Request($"version {version} is in place");
+            return RestartInto(version);
         }
 
         if (restartHere)

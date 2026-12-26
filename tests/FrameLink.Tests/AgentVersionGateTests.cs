@@ -754,7 +754,7 @@ public sealed class AgentVersionGateTests
                 Hub,
                 Restart,
                 Log,
-                () => Endpoint,
+                () => [Endpoint],
                 Running,
                 "linux-arm64")
             {

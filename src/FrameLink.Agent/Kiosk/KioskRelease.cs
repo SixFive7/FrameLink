@@ -3,6 +3,7 @@ using System.Globalization;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using FrameLink.Agent.Hosting;
+using FrameLink.Agent.Resources;
 
 namespace FrameLink.Agent.Kiosk;
 
@@ -206,8 +207,10 @@ public sealed class HttpKioskDownload : IKioskDownload
 
             return await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException)
+        catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
         {
+            // Everything, because this is asked for inside a repair, and an exception out of a repair
+            // ends the reconcile loop. Whatever answers at an address, the worst it means is "not now".
             _log.Warn($"Fetching {url} failed: {exception.Message}");
             return null;
         }
@@ -285,6 +288,9 @@ public sealed class KioskInstaller
     /// <summary>The release this installer puts in place.</summary>
     public KioskReleasePin Pin { get; }
 
+    /// <summary>How long the whole download may take.</summary>
+    public TimeSpan FetchDeadline { get; init; } = VerifiedFetch.DefaultDeadline;
+
     /// <summary>Digest of whatever is at <see cref="TargetPath"/>, or null if nothing is.</summary>
     /// <remarks>
     /// This is <c>kiosk.binary.pinned-release</c>'s Observe, and it is a real hash of the real file
@@ -339,9 +345,12 @@ public sealed class KioskInstaller
 
         var archive = TargetPath + ArchiveStagingSuffix;
 
+        using var patience = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        patience.CancelAfter(FetchDeadline);
+
         try
         {
-            var fetched = await FetchArchiveAsync(archive, cancellationToken).ConfigureAwait(false);
+            var fetched = await FetchArchiveAsync(archive, patience.Token).ConfigureAwait(false);
             if (fetched != KioskInstallResult.Installed)
             {
                 return Discard(archive, fetched);
@@ -351,6 +360,11 @@ public sealed class KioskInstaller
 
             Discard(archive, KioskInstallResult.Installed);
             return unpacked;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            _log.Warn($"The Immich Kiosk release did not arrive within {FetchDeadline.TotalMinutes:0} minutes.");
+            return Discard(archive, KioskInstallResult.Unreachable);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {

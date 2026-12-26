@@ -239,8 +239,9 @@ public sealed class HttpXvfHostDownload : IXvfHostDownload
 
             return await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException)
+        catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
         {
+            // Everything, for HttpKioskDownload's reason: this is asked for inside a repair.
             _log.Warn($"Fetching {url} failed: {exception.Message}");
             return null;
         }
@@ -299,6 +300,14 @@ public static class VerifiedFetch
     /// <summary>Suffix of the file each download is staged into before the rename.</summary>
     public const string StagingSuffix = ".part";
 
+    /// <summary>How long one download may take from the first byte to the last: <b>15 minutes</b>.</summary>
+    /// <remarks>
+    /// The client's own timeout ends when the headers arrive. Without this a server that stops
+    /// sending half-way holds the read open for ever, and with it the reconcile loop, whose repair
+    /// this is part of. The same length as an update of the agent itself gets.
+    /// </remarks>
+    public static readonly TimeSpan DefaultDeadline = TimeSpan.FromMinutes(15);
+
     /// <summary>Fetches <paramref name="url"/> into <paramref name="path"/>, or refuses.</summary>
     public static async Task<VerifiedFetchResult> IntoAsync(
         ISystemFiles files,
@@ -309,20 +318,32 @@ public static class VerifiedFetch
         string sha256,
         long sizeBytes,
         UnixFileMode mode,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        TimeSpan? deadline = null)
     {
         ArgumentNullException.ThrowIfNull(download);
         ArgumentNullException.ThrowIfNull(url);
 
-        var payload = await download.OpenAsync(url, cancellationToken).ConfigureAwait(false);
+        using var patience = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        patience.CancelAfter(deadline ?? DefaultDeadline);
 
-        if (payload is null)
+        try
         {
-            return VerifiedFetchResult.Unreachable;
-        }
+            var payload = await download.OpenAsync(url, patience.Token).ConfigureAwait(false);
 
-        return await FromAsync(files, log, payload, url.ToString(), path, sha256, sizeBytes, mode, cancellationToken)
-            .ConfigureAwait(false);
+            if (payload is null)
+            {
+                return VerifiedFetchResult.Unreachable;
+            }
+
+            return await FromAsync(files, log, payload, url.ToString(), path, sha256, sizeBytes, mode, patience.Token)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            log.Warn($"{url} did not arrive in time.");
+            return Discard(files, path + StagingSuffix, VerifiedFetchResult.Unreachable);
+        }
     }
 
     /// <summary>

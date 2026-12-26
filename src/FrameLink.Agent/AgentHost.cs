@@ -278,7 +278,7 @@ public sealed class AgentHost
             hub,
             restart,
             _log,
-            () => hub.Current.Endpoints.Count > 0 ? hub.Current.Endpoints[0] : null,
+            () => hub.Current.Endpoints,
             AgentBuild.Version,
             AgentBuild.RuntimeIdentifier)
         {
@@ -288,6 +288,13 @@ public sealed class AgentHost
             // dfu-util part-way through writing an array's flash. An hourly tick is the single most
             // likely thing on this frame to do that, and nothing stopped it before.
             StandDown = () => flashWindow.Reason,
+
+            // Decision 104, the same interlock at the last instant and in one step with the write's own
+            // start: from here no write begins, so neither of the two can slip in behind the other.
+            TakeDown = () => flashWindow.GoDown("This frame is about to restart into new software"),
+
+            // Decision 104. The same bytes under another name are not a different version.
+            RunningSha256 = AgentBuild.ExecutableSha256,
 
             // Decision 95. The agreement outlives the process, so a frame that comes back from a
             // power cut during an outage is still cleared on the version it is running.

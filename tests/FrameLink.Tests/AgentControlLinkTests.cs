@@ -117,6 +117,18 @@ public sealed class AgentControlLinkTests
     }
 
     [Fact]
+    public async Task What_goes_wrong_with_a_verdict_does_not_end_the_connection_loop()
+    {
+        // A verdict makes the agent write to its card and send what it kept there, and a full card
+        // refuses. That exception used to leave the loop, and a frame without this loop restarts.
+        var server = new RecordingServer(AgentServerScript.Ok());
+
+        await RunAsync(server, attempts: 2, onVerdict: (_, _) => throw new IOException("No space left on device"));
+
+        Assert.Equal(2, server.Connections.Count);
+    }
+
+    [Fact]
     public async Task A_frame_that_was_green_keeps_showing_photos_when_the_server_goes_quiet()
     {
         // §2.6: rejection is an answer, silence is not. This is that rule reached through the real

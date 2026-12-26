@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 
 namespace FrameLink.Agent;
 
@@ -32,6 +33,44 @@ public static class AgentBuild
     /// installed somewhere unusual still updates itself correctly.
     /// </remarks>
     public static string? ExecutablePath => Environment.ProcessPath;
+
+    private static string? _executableSha256;
+
+    /// <summary>SHA-256 of the program this process is running, or null if it cannot be read.</summary>
+    /// <remarks>
+    /// <para>
+    /// Through <c>/proc/self/exe</c> on a frame, and not through <see cref="ExecutablePath"/>: an
+    /// update renames the new binary over that path while this process goes on, and the path then
+    /// names the program that will run next. The kernel's link stays with the one that is running.
+    /// </para>
+    /// <para>
+    /// Read once and kept, because it cannot change under a running process.
+    /// </para>
+    /// </remarks>
+    public static string? ExecutableSha256()
+    {
+        if (_executableSha256 is { } known)
+        {
+            return known;
+        }
+
+        var path = OperatingSystem.IsLinux() ? "/proc/self/exe" : ExecutablePath;
+
+        try
+        {
+            if (path is not null)
+            {
+                using var program = File.OpenRead(path);
+                _executableSha256 = Convert.ToHexStringLower(SHA256.HashData(program));
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // Not knowing is not a fault: the version's name decides then, as it always did.
+        }
+
+        return _executableSha256;
+    }
 
     private static string BuildRuntimeIdentifier()
     {

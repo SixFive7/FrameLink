@@ -744,7 +744,7 @@ public sealed class AgentArrayFlashTests
             new AgentStatusHub(AgentStatusFactory.Starting()),
             restart,
             new RecordingLog(),
-            () => new Uri("https://control.example"),
+            () => [new Uri("https://control.example")],
             "1.0.0",
             "linux-arm64")
         {
@@ -789,7 +789,7 @@ public sealed class AgentArrayFlashTests
             new AgentStatusHub(AgentStatusFactory.Starting()),
             restart,
             new RecordingLog(),
-            () => new Uri("https://control.example"),
+            () => [new Uri("https://control.example")],
             "1.0.0",
             "linux-arm64")
         {
