@@ -831,9 +831,10 @@ stale by line number since, which is why each one also names its identifier.
 
 ## Correction, 2026-12-26
 
-**The graph holds 92 entries.** The three counts in §1 were corrected to 90 when the agent's own
-service came in, and are 92 since `stage.screen-owner` and `stage.page-rendered` did. The order is
-still the declaration order verbatim, and [the diagram](reconcile-dag.md) has the positions.
+**The graph holds 95 entries.** The three counts in §1 were corrected to 90 when the agent's own
+service came in, were 92 since `stage.screen-owner` and `stage.page-rendered` did, and are 95 since
+the frame makes its own account ([decision 102](../version2.md)). The order is still the declaration
+order verbatim, and [the diagram](reconcile-dag.md) has the positions.
 
 **The walk now has one rule that is not an edge.** Every entry waits for `agent.version` without
 naming it ([decision 95](../version2.md)). While the frame runs another version than its Fleet

@@ -97,10 +97,14 @@ public readonly record struct SessionReadiness(bool Ready, string Why)
 /// server-supplied logic true even though a fleet value (the user name) reaches the command line.
 /// </para>
 /// <para>
-/// The uid is resolved once per process and cached. It cannot change under a running agent — a
-/// renamed or re-created user is a new session and a new agent start — and the lookup is a process
+/// The uid is resolved once per name and cached, and only when there is one. The lookup is a process
 /// spawn that would otherwise happen on every observation of every user-scoped resource, five
-/// minutes apart, forever.
+/// minutes apart, forever. <b>One thing on a frame gives an account a name while the agent runs, and
+/// that is the agent</b> (<c>user.framelink.account</c>, decision 102). It cannot make this cache
+/// wrong. Before it, the new name has no uid, so nothing was cached under it; a rename keeps the
+/// number, so files that were already there still belong to the same account; and the restart that
+/// follows every change begins a new process and a new session. There is no old session to look
+/// after either: an account nobody can log in to has none.
 /// </para>
 /// </remarks>
 public sealed class LoginUserSession : IUserSession
@@ -128,14 +132,14 @@ public sealed class LoginUserSession : IUserSession
     private readonly Func<string> _user;
     private readonly Lock _gate = new();
     private (string User, string Uid)? _resolved;
-    private string? _flashed;
+    private string? _onTheFrame;
 
     /// <summary>Creates a session over <paramref name="user"/>.</summary>
     /// <param name="processes">How commands are started.</param>
     /// <param name="user">
     /// The login user from the fleet setting, read at call time. When it says nothing — which is
     /// the whole of a pending frame's experience (§3.3) — the name falls back to <b>the account
-    /// the image was flashed with, read off the frame itself</b>.
+    /// that is already on the frame, read off the frame itself</b>.
     /// </param>
     /// <param name="files">
     /// How <see cref="ReadinessAsync"/> looks at <c>/run/user</c>. Defaulted, because every caller
@@ -158,11 +162,11 @@ public sealed class LoginUserSession : IUserSession
     /// layer, so an adoption edge here would block the session, labwc and the browser — and §2.7's
     /// browser stage would then be unavailable to exactly the pending frame that is supposed to be
     /// rendering its own fingerprint on it." Not gating on adoption only helps if there is a value
-    /// to converge on before adoption, and the frame has one: the account the image was flashed
-    /// with, which on Raspberry Pi OS is the first ordinary user, uid 1000. <see cref="DefaultUser"/>
-    /// is the last resort, for a machine that has no such account at all.
+    /// to converge on before adoption, and the frame has one: the account somebody set it up with,
+    /// which on Raspberry Pi OS is the first ordinary user, uid 1000. Where nobody has, the name is
+    /// <see cref="DefaultUser"/>, and <c>user.framelink.account</c> makes that account.
     /// </remarks>
-    public string UserName => _user()?.Trim() is { Length: > 0 } name ? name : FlashedAccount();
+    public string UserName => _user()?.Trim() is { Length: > 0 } name ? name : AccountOnTheFrame();
 
     /// <inheritdoc/>
     public string HomeDirectory => HomeRoot + "/" + UserName;
@@ -276,9 +280,8 @@ public sealed class LoginUserSession : IUserSession
     /// <paramref name="path"/> and every directory between it and <paramref name="home"/>.
     /// </summary>
     /// <remarks>
-    /// The home directory itself is excluded. It is not the agent's to own — it was created by
-    /// <c>useradd</c> long before the agent existed, and rewriting its ownership on every file
-    /// write would be a mutation nobody asked for.
+    /// The home directory itself is excluded. Whoever made the account made that too, with the right
+    /// owner, and rewriting its ownership on every file write would be a mutation nobody asked for.
     /// </remarks>
     public static IReadOnlyList<string> SelfAndAncestors(string path, string home)
     {
@@ -298,7 +301,10 @@ public sealed class LoginUserSession : IUserSession
         return targets;
     }
 
-    /// <summary>The name behind uid 1000, or <see cref="DefaultUser"/>.</summary>
+    /// <summary>
+    /// The account behind uid 1000 when somebody can log in to it, and otherwise
+    /// <see cref="DefaultUser"/>.
+    /// </summary>
     /// <remarks>
     /// <para>
     /// <c>getent passwd 1000</c> rather than a scan of <c>/home</c>: a home directory is a
@@ -306,36 +312,45 @@ public sealed class LoginUserSession : IUserSession
     /// passwd database is the thing the login the drop-in performs will actually consult.
     /// </para>
     /// <para>
-    /// Resolved once per process. It cannot change under a running agent, and it is consulted on
-    /// every observation of every user-scoped resource on a five-minute sweep.
+    /// <b>An account with <c>nologin</c> for a shell is nobody's.</b> Every fresh Raspberry Pi OS
+    /// image has one under this uid, called <c>pi</c>, waiting to be given a name (decision 102). A
+    /// frame that took it for its own wrote a console login for an account that cannot log in. An
+    /// account that works keeps its name whatever that is, also when it is <c>pi</c>: somebody chose
+    /// it.
+    /// </para>
+    /// <para>
+    /// Only that last answer is kept for the life of the process. "Nobody's yet" ends the moment the
+    /// account is made or somebody answers the image's own questions, and "could not look" is no
+    /// answer: remembering <see cref="DefaultUser"/> for it would send the agent off to make a
+    /// second account beside the one it failed to see.
     /// </para>
     /// </remarks>
-    public string FlashedAccount()
+    public string AccountOnTheFrame()
     {
         lock (_gate)
         {
-            if (_flashed is { } cached)
+            if (_onTheFrame is { } cached)
             {
                 return cached;
             }
         }
 
-        var result = _processes
-            .RunAsync("getent", ["passwd", "1000"], ProcessDeadline.Local, CancellationToken.None)
+        var answer = PasswdDatabase
+            .FindFirstOrdinaryAsync(_processes, CancellationToken.None)
             .GetAwaiter()
             .GetResult();
 
-        var name = result.Succeeded && result.StandardOutput.Split(':') is { Length: > 1 } fields
-            && fields[0].Trim() is { Length: > 0 } account
-                ? account
-                : DefaultUser;
+        if (answer.Entry is not { CanLogIn: true } account)
+        {
+            return DefaultUser;
+        }
 
         lock (_gate)
         {
-            _flashed = name;
+            _onTheFrame = account.Name;
         }
 
-        return name;
+        return account.Name;
     }
 
     private async Task<string?> UidAsync(string user, CancellationToken cancellationToken)

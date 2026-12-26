@@ -294,6 +294,17 @@ public static class CatalogEvidenceMap
         new("unit.xdg-desktop-portal.dropin-desktop", false, "units.user.dropins",
             "The drop-in, captured whole."),
 
+        new("unit.getty-tty1.enabled", false, "units.system.enabled",
+            "The line getty@.service: systemd lists an enabled instance under the template it is made from."),
+
+        new("unit.userconfig.disabled", false, "units.system.enabled",
+            "By its absence. The block lists every system unit that is enabled, and userconfig.service "
+            + "is not one of them on the v1 frame."),
+
+        new("user.framelink.account", false, "users.groups",
+            "That the account exists and that its group carries its name. The home directory, the shell and "
+            + "whether the password was locked were not captured. Verified by the resource's own Observe."),
+
         new("user.framelink.supplementary-groups", false, "users.groups",
             "Group membership by name, which is what this resource sets."),
 

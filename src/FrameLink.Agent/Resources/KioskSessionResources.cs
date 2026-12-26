@@ -295,6 +295,15 @@ public sealed class ConsoleAutologinResource : IResource
     /// <inheritdoc/>
     public string Name => ResourceName;
 
+    /// <summary>Somebody to log in, and a login that starts.</summary>
+    /// <remarks>
+    /// Both are observed again inside this entry's own look for a session, and neither has a repair
+    /// here. Without these two edges a card nobody set up by hand spent this entry's three restarts
+    /// on a file that was right the first time (decision 102).
+    /// </remarks>
+    public IReadOnlyList<string> DependsOn =>
+        [LoginAccountResource.ResourceName, ConsoleLoginEnabledResource.ResourceName];
+
     /// <inheritdoc/>
     public string Detected => "This frame does not log itself in when it starts.";
 

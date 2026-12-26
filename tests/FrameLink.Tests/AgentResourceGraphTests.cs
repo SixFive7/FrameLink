@@ -280,7 +280,11 @@ public sealed class AgentResourceGraphTests
         // `stage.page-rendered` for whether the page that should be on it ever drew anything. Both
         // keep a fast loop beside the graph, because a blank panel cannot wait five minutes; what
         // moved is who says that it went wrong, and who repairs it.
-        Assert.Equal(92, graph.Count);
+        // 95 since a card is made without anybody sitting at a keyboard (decision 102):
+        // `unit.userconfig.disabled`, `user.framelink.account` and `unit.getty-tty1.enabled`. The
+        // image's own setup questions used to do all three on their way out, once somebody had
+        // answered them, and nothing in the graph said that they had to have happened.
+        Assert.Equal(95, graph.Count);
         Assert.Contains(ArrayRecognitionResource.ResourceName, graph.Ordered.Select(resource => resource.Name));
         Assert.True(graph.Find(ArrayRecognitionResource.ResourceName)!.IsGate);
 
@@ -407,7 +411,7 @@ public sealed class AgentResourceGraphTests
         var excluded = new[] { PackageResource.Prefix + "git" };
 
         var document = ResourceCatalogDocument.Ids();
-        Assert.Equal(93, document.Count);
+        Assert.Equal(96, document.Count);
 
         using var files = new TemporaryFiles();
         var shipped = DeviceCatalog.BuildGraph(Context(files))

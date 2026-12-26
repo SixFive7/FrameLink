@@ -445,7 +445,7 @@ public sealed class AgentKioskStackTests
     }
 
     [Fact]
-    public void With_no_fleet_setting_the_user_is_the_account_the_image_was_flashed_with()
+    public void With_no_fleet_setting_the_user_is_the_account_somebody_set_the_frame_up_with()
     {
         var processes = new RecordingProcessRunner();
         processes.Answers["getent passwd 1000"] = new ProcessResult(
@@ -463,8 +463,8 @@ public sealed class AgentKioskStackTests
         Assert.Equal("pi", session.UserName);
         Assert.Equal("/home/pi", session.HomeDirectory);
 
-        // Resolved once: it cannot change under a running agent, and every user-scoped resource
-        // asks for it on every five-minute sweep.
+        // Asked once: an account that works keeps its name, and every user-scoped resource asks for
+        // it on every five-minute sweep.
         _ = session.UserName;
         Assert.Single(processes.Commands);
 

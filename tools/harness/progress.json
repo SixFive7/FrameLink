@@ -18,7 +18,7 @@
     "Ask the user for FL_PW and supply it inline (FL_PW='...' python tools/harness/fl.py <cmd>) to unlock deploy / collect / any SSH to the mule. Never store it.",
     "Ask the user for FRAMELINK_OPERATOR_PASSWORD - the Fleet Manager's single operator credential. Nothing can be adopted or watched reconciling without it.",
     "Ask the user for FL_HA_TOKEN (a long-lived token from http://10.20.30.250:8123) to unlock `fl.py power` on switch.wall_plug_25. Relay operations are cumulative mechanical wear.",
-    "THE FRONTIER (M3): the agent's graph carries 92 of the catalog's 93 resources (pkg.git is left out on purpose), and 36 of 92 can still be shown to have been reboot-verified on hardware. That is a floor, not a census - the mule has reached full convergence, and what is thin is the evidence retained for each row, not the convergence. Re-establish it against a freshly flashed card, and watch it on the panel.",
+    "THE FRONTIER (M3): the agent's graph carries 95 of the catalog's 96 resources (pkg.git is left out on purpose), and 36 of 95 can still be shown to have been reboot-verified on hardware. That is a floor, not a census - the mule has reached full convergence, and what is thin is the evidence retained for each row, not the convergence. Re-establish it against a freshly flashed card, and watch it on the panel.",
     "M2.5 is NOT done, and what is missing is the flash rather than the hardware: the generator is built and measured against the real base image, but its acceptance test is to flash a card and watch a row appear, and nothing generated has ever been written to a card. A reader has been attached since 2026-08-23. Run `fl.py cards list` before touching anything - it is the register, it says which card is blank, which is in a frame and which must never be written, and it is maintained where this sentence is not. Flash the blank one, boot it, and watch the adoption queue."
   ],
   "blockers": [
@@ -111,7 +111,7 @@
       "stateFrom": "resources",
       "evidence": {
         "how": "derived-from-the-repository",
-        "what": "The agent's graph carries 92 of the catalog's 93 resources (pkg.git is left out on purpose); 36 of 92 can still be shown to have been reboot-verified on real hardware, which is a floor and not a census. Both numbers are measured on every write, not recorded.",
+        "what": "The agent's graph carries 95 of the catalog's 96 resources (pkg.git is left out on purpose); 36 of 95 can still be shown to have been reboot-verified on real hardware, which is a floor and not a census. Both numbers are measured on every write, not recorded.",
         "notWitnessed": "The triple bar this milestone is graded on - state-diff against the frozen v1 reference, checkpoint assertions, validation battery on the mule - has not been run for any group. The state-diff harness now exists (`fl.py parity`, judged by tools/FrameLink.Parity) and is tested against fixtures, but it has never been run against a frame: no observation has ever been collected and no parity verdict has ever been issued. The other two bars have no harness."
       }
     },
@@ -199,12 +199,12 @@
     }
   },
   "resources": {
-    "catalogTotal": 93,
+    "catalogTotal": 96,
     "catalogTotalReadFrom": "reference/resource-catalog.md",
     "deliberatelyNotBuilt": [
       "pkg.git"
     ],
-    "implemented": 92,
+    "implemented": 95,
     "implementedReadFrom": "tests/FrameLink.Tests/AgentResourceGraphTests.cs",
     "remaining": 0,
     "beyondCatalog": 0,

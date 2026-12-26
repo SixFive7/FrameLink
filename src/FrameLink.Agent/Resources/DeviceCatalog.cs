@@ -269,6 +269,11 @@ public static class DeviceCatalog
             // Everything below reports to somebody through this screen.
             new ScreenOwnerResource(context.Screen),
 
+            // The fourth fact about that same screen: nobody else is painting on it. A fresh image
+            // asks its own setup questions on the terminal the agent writes on, at every start,
+            // until somebody at a keyboard answers them (decision 102).
+            new VendorSetupQuestionsResource(context.SystemControl),
+
             // The identity everything the Fleet Manager knows about this frame hangs
             // off, and the one resource whose failure a person has to resolve rather than the
             // agent — a regenerated keypair is a new device wearing the old frame's name (§3.3).
@@ -330,11 +335,18 @@ public static class DeviceCatalog
             // once something else is providing the swap.
             new NoFileSwapResource(context.Processes, context.SystemControl),
 
+            // The account everything user-scoped belongs to. A fresh image has a place for it and
+            // no account, and the graph took it for granted until decision 102. An account somebody
+            // made by hand is in sync and stays as it is.
+            new LoginAccountResource(context.Files, context.Processes, context.Session, context.Values),
+
             // Ahead of the autologin drop-in on purpose: a supplementary group
             // only reaches a process through a *new login session*, so the membership has to be
             // right before the session that will carry it is created.
             new UserGroupsResource(context.Processes, context.Session),
 
+            // Whether a login starts at all, and then what it does.
+            new ConsoleLoginEnabledResource(context.SystemControl),
             new ConsoleAutologinResource(
                 context.Files,
                 context.SystemControl,

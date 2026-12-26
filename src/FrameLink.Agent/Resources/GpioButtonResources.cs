@@ -91,6 +91,9 @@ public sealed class UserGroupsResource : IResource
     public string Name => ResourceName;
 
     /// <inheritdoc/>
+    public IReadOnlyList<string> DependsOn => [LoginAccountResource.ResourceName];
+
+    /// <inheritdoc/>
     public string Detected => "This frame's own account is missing permissions it needs.";
 
     /// <inheritdoc/>

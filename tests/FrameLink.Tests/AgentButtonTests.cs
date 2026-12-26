@@ -392,13 +392,14 @@ public sealed class AgentButtonTests
         var graph = DeviceCatalog.BuildGraph(AgentResourceGraphTests.Context(files));
         var order = graph.Ordered.Select(resource => resource.Name).ToList();
 
-        // `agent.version` is the catalog's "—" and is not a resource, so the only dependency left
-        // is the membership that reaches the hardware.
+        // The membership that reaches the hardware, and the account that holds it.
         Assert.Equal(
             [UserGroupsResource.ResourceName],
             graph.Find(GpioButtonLineResource.ResourceName)!.DependsOn);
 
-        Assert.Empty(graph.Find(UserGroupsResource.ResourceName)!.DependsOn);
+        Assert.Equal(
+            [LoginAccountResource.ResourceName],
+            graph.Find(UserGroupsResource.ResourceName)!.DependsOn);
 
         // Group membership only takes effect in a new login session, so it has to be settled before
         // the drop-in that creates one.

@@ -71,11 +71,15 @@ writing `—`. Under this definition that is the same thing, and it is kept rath
 because their whole point is running ahead of adoption; see the carve-out at the head of that
 section.
 
-**Counts.** 79 resources come from guides 3–12 or belong to a block that does; 14 more are
-cross-guide or mandated by v2 itself and are listed in their own section. Total **93**. The graph
-holds **92** of them: every one except `pkg.git`, which open question 3 settled as not needed.
+**Counts.** 79 resources come from guides 3–12 or belong to a block that does; 17 more are
+cross-guide or mandated by v2 itself and are listed in their own section. Total **96**. The graph
+holds **95** of them: every one except `pkg.git`, which open question 3 settled as not needed.
 
-**Twelve of the 93 were added here on 26 December 2026, after the graph already had them.** Ten had
+**Three are new with [decision 102](../version2.md)**: `unit.userconfig.disabled`,
+`user.framelink.account` and `unit.getty-tty1.enabled`. They hold what a person used to do in
+Raspberry Pi Imager or at the first-start questions, so that a generated card needs neither.
+
+**Twelve others were added here on 26 December 2026, after the graph already had them.** Ten had
 been in the code since August with no entry on this page: `agent.device-name`,
 `kiosk.config.albums`, `apt.daily-timers.enabled-and-active`, the four later steps of the microphone
 firmware chain and the three `unit.fl-agent.*` resources. The other two are new with
@@ -111,8 +115,8 @@ timers under guide 12.
 | 11 — GPIO button | 2 |
 | 12 — systemd & reliability | 10 |
 | **Subtotal (guides 3–12)** | **79** |
-| Cross-guide and v2-mandated | 14 |
-| **Total** | **93** |
+| Cross-guide and v2-mandated | 17 |
+| **Total** | **96** |
 
 ---
 
@@ -462,8 +466,8 @@ These are floors, not pins — see the rule above. The implementation carries th
 - **Sets** — `/etc/systemd/system/getty@tty1.service.d/autologin.conf` containing exactly `[Service]` / `ExecStart=` / `ExecStart=-/sbin/agetty --autologin framelink --noclear %I $TERM`.
 - **Observe** — `cat /etc/systemd/system/getty@tty1.service.d/autologin.conf` **and** `systemctl show getty@tty1.service -p ExecStart -p LoadState -p ActiveState` **and**, once that `ActiveState` is settled, `loginctl list-sessions` showing a session for `framelink` on `tty1`.
 - **Verify** — identical.
-- **dependsOn** — —
-- **Value source** — fleet setting `device.user` (the username; `framelink` in the running example), defaulting to the account the image was flashed with, which the frame can read off itself. **It therefore does not gate on adoption**, and that is load-bearing rather than a technicality: this file is the root of the whole user-unit layer, so an adoption edge here would block the session, labwc and the browser — and [§2.7](../version2.md)'s browser stage would then be unavailable to exactly the pending frame that is supposed to be rendering its own fingerprint on it.
+- **dependsOn** — `user.framelink.account`, `unit.getty-tty1.enabled`
+- **Value source** — fleet setting `device.user` (the username; `framelink` in the running example), defaulting to the account that is already on the frame, which it can read off itself, and otherwise to the one `user.framelink.account` makes. **It therefore does not gate on adoption**, and that is load-bearing rather than a technicality: this file is the root of the whole user-unit layer, so an adoption edge here would block the session, labwc and the browser — and [§2.7](../version2.md)'s browser stage would then be unavailable to exactly the pending frame that is supposed to be rendering its own fingerprint on it.
 - **Risk** — not brick-capable, but a wrong username means no user session, and every user unit below is then `Blocked`.
 - **Notes** — Written by `raspi-config nonint do_boot_behaviour B2`, which is a **competing owner**: any later `raspi-config` boot-behaviour call rewrites or removes this file. The empty first `ExecStart=` is required by systemd to clear the inherited value; a drop-in missing that line does not override. **The whole user-unit layer hangs off this one file** — there is no `loginctl enable-linger` anywhere in the v1 build (see open question 6).
   **The third clause was `who` until the first full provision, and the failure that replaced it is not explained.** On that provision this resource burned all five attempts, rebooted the frame five times, `Escalated`, and left twelve resources `Blocked` — with a byte-correct drop-in that systemd had loaded, and `nobody is logged in as framelink on tty1` as the only failing clause. Measured on the frame afterwards: `/run/utmp` is **absent** on Debian 13, and `who` **answers anyway**, exits 0, and prints a correct `framelink tty1` line, so Debian's `who` has another source — evidently logind. The tidy explanation, that `who` reads a file this OS no longer has and therefore cannot answer, is **false**; it was written into this entry once and is corrected here rather than replaced with a second guess.
@@ -899,7 +903,7 @@ itself and the group membership that reaches it.
 - **Sets** — the `framelink` user's supplementary group set.
 - **Observe** — `id framelink`.
 - **Verify** — identical.
-- **dependsOn** — —
+- **dependsOn** — `user.framelink.account`
 - **Value source** — fixed by the catalog.
 - **Risk** — —
 - **Notes** — v1 parity set: `adm dialout cdrom sudo audio video plugdev games users netdev input render spi i2c gpio docker`. **`docker` must be dropped** — it disappears with Docker, and a naive state-diff against the frozen v1 reference would otherwise demand it forever. Most of the rest is the stock `userconf-pi` set. Group membership only takes effect in a new login session, which for this frame means a reboot — consistent with [§2.4](../version2.md) anyway.
@@ -1111,6 +1115,39 @@ Not extracted from guides 3–12, but required for a complete catalog. Provenanc
 - **Risk** — —
 - **Notes** — **A loop beside the graph does the switching and this entry owns the verdict.** The loop looks every two seconds, because a pass every five minutes would leave a blank panel in somebody's living room for that long, and it runs once at start-up so that the first thing painted is on a screen somebody can see. A switch under way is not a fault. The wrong terminal for longer than the loop's own patience is, and so is a kernel that refuses to switch at all. A terminal somebody chose at the keyboard is left to them, and a machine without consoles has nothing to switch.
 
+**`unit.userconfig.disabled`**
+
+- **From** — [decision 102](../version2.md). Not in any guide: guide 2 has a person choose the account in Raspberry Pi Imager, and that switches the questions off.
+- **Sets** — `userconfig.service` switched off for good, and ended when it is running.
+- **Observe** — `systemctl is-enabled userconfig.service`. In sync on `masked`, `disabled` and `not-found`, the three answers that a restart does not change.
+- **Verify** — identical, across the restart.
+- **dependsOn** — —
+- **Value source** — fixed by the catalog.
+- **Risk** — —
+- **Notes** — **A fresh card asks for a keyboard layout, a user name and a password at every start, until somebody answers.** It asks on `/dev/tty8`, brings that terminal to the front and hangs it up when it ends, and `/dev/tty8` is where the agent paints its own text. So `stage.screen-owner` finds the right terminal in front with somebody else's picture on it, and this entry comes directly behind it. The Act is `systemctl mask --now`: a mask is what cloud-init leaves behind when the card carried an account, and it also stops somebody from starting the questions by hand over the frame's screen. A frame that was set up by hand has the unit disabled, and that is left as it is.
+
+**`user.framelink.account`**
+
+- **From** — [guide 2](../docs/2-sd-flash-first-boot.md), where a person types the account into Raspberry Pi Imager; [decision 102](../version2.md).
+- **Sets** — the account this frame logs in with: its home in `/home/<name>`, a login shell, a group of the same name, and a password that is locked or was chosen by somebody.
+- **Observe** — `getent passwd <name>` for the uid, the home and the shell; whether the home directory is there; `id -gn <name>`; `passwd -S <name>`, which says whether there is a password and nothing about it.
+- **Verify** — identical, across the restart.
+- **dependsOn** — `unit.userconfig.disabled`
+- **Value source** — fleet setting `device.user`, and without one the account that is already on the frame: the one behind uid 1000, when somebody can log in to it. Without either it is `framelink`. **It does not gate on adoption**, for the reason given under `boot.autologin.getty-tty1`.
+- **Risk** — —
+- **Notes** — **An account that works is never touched**, whatever its name, its password or its shell. **On a fresh card there is a place for one and no account**: `pi`, uid 1000, in all the groups below, with `nologin` for a shell and a locked password. The Act gives that place this frame's name with `usermod -l` and then takes the same steps that finish an unfinished account: the home (`usermod -d … -m`), the group (`groupmod -n`), the shell (`usermod -s`), a home directory that is missing (`mkhomedir_helper`) and an empty password (`passwd -l`). So a power cut between two steps leaves something the next Act already repairs, and so does a run of the image's own tool that was cut off after the name. That tool, `userconf`, is not used: it ends without an error whatever happened inside it, and when the name is already right it skips the home and the group for good. A machine without any ordinary account gets one from `useradd`. An account under another name that works is passed over for a second one only when `device.user` asks for the second one by name. An empty password counts as drift because the account is in `sudo`: whatever runs under it would be root. No password is written or read, here or anywhere else. **Three things are left to a person:** a name that belongs to the system, a name the image's own questions would refuse, and a home somewhere else than the image or this frame puts it.
+
+**`unit.getty-tty1.enabled`**
+
+- **From** — [decision 102](../version2.md). `raspi-config` and the image's own questions both do this on the side, so no guide names it.
+- **Sets** — `getty@tty1.service` enabled in the system manager.
+- **Observe** — `systemctl is-enabled getty@tty1.service`. In sync on `enabled`, and on `not-found`, which is a machine without a console.
+- **Verify** — identical, across the restart.
+- **dependsOn** — —
+- **Value source** — fixed by the catalog.
+- **Risk** — —
+- **Notes** — **The image leaves this login switched off** until its own questions have been answered. `boot.autologin.getty-tty1` below is what the login does, and this is whether it starts: a correct drop-in for a unit that never started cost that entry its three restarts. A **masked** unit is somebody's decision: the Act leaves it alone, and what reaches the operator names the `systemctl unmask` that a person has to run.
+
 **`stage.page-rendered`**
 
 - **From** — [§2.7](../version2.md) item 4 and [decision 96](../version2.md); [the review](outside-the-dag-review.md), item 4.
@@ -1312,17 +1349,17 @@ itself untouched. It runs ahead of the mixer values, which are read on whatever 
 | # | Phase | Resources (in order) |
 | ---: | --- | --- |
 | 1 | **The gate** | `agent.version` |
-| 2–4 | **Display — §5.5 carve-out, earliest possible slot** | `boot.config.dtoverlay-waveshare-panel` · `boot.cmdline.fbcon-rotate` · `stage.screen-owner` |
-| 5–11 | **The agent itself: identity, its log, its own service, adoption** | `agent.keypair` · `journal.storage-persistent` · `unit.fl-agent.content` · `unit.fl-agent.enabled` · `unit.fl-agent.running-matches-content` · `agent.adoption` · `agent.device-name` |
-| 12–26 | **Package set** | `pkg.labwc` · `pkg.chromium` · `pkg.wireplumber` · `pkg.pipewire-alsa` · `pkg.wlr-randr` · `pkg.xdg-desktop-portal` · `pkg.xdg-desktop-portal-gtk` · `pkg.gstreamer1.0-tools` · `pkg.gstreamer1.0-plugins-base` · `pkg.gstreamer1.0-libcamera` · `pkg.gstreamer1.0-pipewire` · `pkg.libspa-0.2-libcamera.absent` · `pkg.dfu-util` · `pkg.grim` · `pkg.unattended-upgrades` |
-| 27–41 | **System configuration** | `system.timezone` · `system.locale` · `swap.zram-active` · `swap.no-file-backed` · `user.framelink.supplementary-groups` · `boot.autologin.getty-tty1` · `mount.tmp.tmpfs` · `apt.auto-upgrades-enabled` · `apt.unattended-upgrades.allowed-origins` · `apt.daily-timers.enabled-and-active` · `identity.hostname` · `audio.modprobe.snd-usb-audio-index` · `unit.cpu-performance.content` · `unit.cpu-performance.enabled` · `cpu.governor.performance` |
-| 42–52 | **Session and kiosk stack** (front-loaded per §2.7) | `session.bash-profile-exec-labwc` · `labwc.autostart.content` · `labwc.autostart.executable` · `labwc.rc-xml.touch-map` · `display.dsi2-transform` · `unit.xdg-desktop-portal.dropin-desktop` · `app.http.local-origin` · `unit.chromium-kiosk.content` · `unit.chromium-kiosk.enabled` · `unit.chromium-kiosk.running-matches-content` · `stage.page-rendered` |
-| 53–58 | **Camera chain** | `wireplumber.conf.camera-monitors-disabled` · `unit.framelink-camera.content` · `unit.framelink-camera.enabled` · `portal.permission-store.camera` · `portal.camera-interface-published` · `camera.pipewire-node.framelink-cam` |
-| 59–72 | **Product layer: slideshow and app settings** | `kiosk.binary.pinned-release` · `kiosk.offline-cache.dir` · `kiosk.config.immich-url` · `kiosk.config.immich-api-key` · `kiosk.config.albums` · `kiosk.config.offline-mode-enabled` · `kiosk.config.offline-asset-count` · `kiosk.listen-address` · `kiosk.process.supervised` · `app.config.identity` · `app.config.room` · `app.config.livekit-url` · `app.config.livekit-token` · `app.config.immich-kiosk-url` |
-| 73–79 | **Microphone unit: tool, image and the firmware chain** | `tool.xvf-host.installed` · `firmware.xvf3800.image` · `firmware.xvf3800.recognised` · `firmware.xvf3800.authorised` · `firmware.xvf3800.consent` · `firmware.xvf3800.written` · `firmware.xvf3800.verified` |
-| 80–87 | **Audio state** | `audio.xvf3800.gpo-x0d31-amp-enable` · `audio.mixer.pcm0-playback-switch` · `audio.mixer.pcm1-playback-switch` · `audio.wireplumber.playback-volume` · `audio.mixer.pcm0-playback-volume` · `audio.mixer.pcm1-playback-volume` · `audio.mixer.headset-capture-volume` · `audio.alsa.stored-state` |
-| 88 | **Call button** | `gpio.button.line` |
-| 89–92 | **Brick-capable, unbootable risk — last** | `boot.config.camera-auto-detect` · `boot.config.dtoverlay-vc4-kms-v3d-noaudio` · `boot.cmdline.wifi-regdom` · `eeprom.config` |
+| 2–5 | **Display — §5.5 carve-out, earliest possible slot** | `boot.config.dtoverlay-waveshare-panel` · `boot.cmdline.fbcon-rotate` · `stage.screen-owner` · `unit.userconfig.disabled` |
+| 6–12 | **The agent itself: identity, its log, its own service, adoption** | `agent.keypair` · `journal.storage-persistent` · `unit.fl-agent.content` · `unit.fl-agent.enabled` · `unit.fl-agent.running-matches-content` · `agent.adoption` · `agent.device-name` |
+| 13–27 | **Package set** | `pkg.labwc` · `pkg.chromium` · `pkg.wireplumber` · `pkg.pipewire-alsa` · `pkg.wlr-randr` · `pkg.xdg-desktop-portal` · `pkg.xdg-desktop-portal-gtk` · `pkg.gstreamer1.0-tools` · `pkg.gstreamer1.0-plugins-base` · `pkg.gstreamer1.0-libcamera` · `pkg.gstreamer1.0-pipewire` · `pkg.libspa-0.2-libcamera.absent` · `pkg.dfu-util` · `pkg.grim` · `pkg.unattended-upgrades` |
+| 28–44 | **System configuration** | `system.timezone` · `system.locale` · `swap.zram-active` · `swap.no-file-backed` · `user.framelink.account` · `user.framelink.supplementary-groups` · `unit.getty-tty1.enabled` · `boot.autologin.getty-tty1` · `mount.tmp.tmpfs` · `apt.auto-upgrades-enabled` · `apt.unattended-upgrades.allowed-origins` · `apt.daily-timers.enabled-and-active` · `identity.hostname` · `audio.modprobe.snd-usb-audio-index` · `unit.cpu-performance.content` · `unit.cpu-performance.enabled` · `cpu.governor.performance` |
+| 45–55 | **Session and kiosk stack** (front-loaded per §2.7) | `session.bash-profile-exec-labwc` · `labwc.autostart.content` · `labwc.autostart.executable` · `labwc.rc-xml.touch-map` · `display.dsi2-transform` · `unit.xdg-desktop-portal.dropin-desktop` · `app.http.local-origin` · `unit.chromium-kiosk.content` · `unit.chromium-kiosk.enabled` · `unit.chromium-kiosk.running-matches-content` · `stage.page-rendered` |
+| 56–61 | **Camera chain** | `wireplumber.conf.camera-monitors-disabled` · `unit.framelink-camera.content` · `unit.framelink-camera.enabled` · `portal.permission-store.camera` · `portal.camera-interface-published` · `camera.pipewire-node.framelink-cam` |
+| 62–75 | **Product layer: slideshow and app settings** | `kiosk.binary.pinned-release` · `kiosk.offline-cache.dir` · `kiosk.config.immich-url` · `kiosk.config.immich-api-key` · `kiosk.config.albums` · `kiosk.config.offline-mode-enabled` · `kiosk.config.offline-asset-count` · `kiosk.listen-address` · `kiosk.process.supervised` · `app.config.identity` · `app.config.room` · `app.config.livekit-url` · `app.config.livekit-token` · `app.config.immich-kiosk-url` |
+| 76–82 | **Microphone unit: tool, image and the firmware chain** | `tool.xvf-host.installed` · `firmware.xvf3800.image` · `firmware.xvf3800.recognised` · `firmware.xvf3800.authorised` · `firmware.xvf3800.consent` · `firmware.xvf3800.written` · `firmware.xvf3800.verified` |
+| 83–90 | **Audio state** | `audio.xvf3800.gpo-x0d31-amp-enable` · `audio.mixer.pcm0-playback-switch` · `audio.mixer.pcm1-playback-switch` · `audio.wireplumber.playback-volume` · `audio.mixer.pcm0-playback-volume` · `audio.mixer.pcm1-playback-volume` · `audio.mixer.headset-capture-volume` · `audio.alsa.stored-state` |
+| 91 | **Call button** | `gpio.button.line` |
+| 92–95 | **Brick-capable, unbootable risk — last** | `boot.config.camera-auto-detect` · `boot.config.dtoverlay-vc4-kms-v3d-noaudio` · `boot.cmdline.wifi-regdom` · `eeprom.config` |
 
 **Not in the table: `pkg.git`**, the one entry on this page that is not built.
 
@@ -1340,14 +1377,14 @@ to its own name — and resolving that name to loopback — before anything bind
 rather than smoothing over.
 
 1. **Both boot files now have writers at opposite ends of the order.** `boot.cmdline.fbcon-rotate`
-   runs 3rd and `boot.cmdline.wifi-regdom` 91st, editing the *same single line* of `cmdline.txt`;
+   runs 3rd and `boot.cmdline.wifi-regdom` 94th, editing the *same single line* of `cmdline.txt`;
    `boot.config.dtoverlay-waveshare-panel` runs 2nd while `boot.config.camera-auto-detect` and
-   `boot.config.dtoverlay-vc4-kms-v3d-noaudio` run 89th and 90th in `config.txt`. The catalog already
+   `boot.config.dtoverlay-vc4-kms-v3d-noaudio` run 92nd and 93rd in `config.txt`. The catalog already
    asked for one line-aware editor shared by every boot-partition resource; that is now a hard
    requirement rather than good practice, because the late writer must merge into a file the early
    writer has already changed and neither may re-serialise from a stale read.
 2. **The display lines are now upstream of every apt operation in the provision.** They land at
-   positions 2–3, while `pkg.*` runs 12–26 and `apt.auto-upgrades-enabled` at 34. `raspi-firmware`,
+   positions 2–3, while `pkg.*` runs 13–27 and `apt.auto-upgrades-enabled` at 37. `raspi-firmware`,
    `raspberrypi-sys-mods` and the kernel packages carry postinst hooks that regenerate `config.txt`
    and `cmdline.txt`, so the display group is exposed to a clobber for the whole remaining provision
    instead of being written after everything that could rewrite it. Level-triggered convergence
@@ -1356,7 +1393,7 @@ rather than smoothing over.
    the one respect in which the literal §5.5 ordering was genuinely safer. It is the same interaction
    already listed as suspected-revert item 7, now with a much longer exposure window.
 3. **The riskiest write happens before persistent logging exists.** `journal.storage-persistent` sits
-   at position 6, as early as the display and the frame's identity allow, so the boot-partition writes at 2–3 run while the journal is still volatile and a
+   at position 7, as early as the display and the frame's identity allow, so the boot-partition writes at 2–3 run while the journal is still volatile and a
    failed boot takes its own evidence with it. What makes that acceptable is the agent's own progress
    journal under `/var/lib/fl-agent` ([§2.1](../version2.md)), which is on disk and survives — but for
    these two resources it is the *only* post-mortem, so it has to be flushed before the reboot rather

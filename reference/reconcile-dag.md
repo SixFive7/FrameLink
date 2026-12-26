@@ -16,7 +16,7 @@ the real catalog — the same `DeviceCatalog.Build` an agent builds at start-up 
 through the same `ResourceGraph`, and renders this file from the result. Nothing here is
 typed by hand, so nothing here can be out of date without a test going red.
 
-The catalog holds **92 resources** in 26 areas, joined by 93 dependency edges.
+The catalog holds **95 resources** in 26 areas, joined by 97 dependency edges.
 
 Two hand-written companions sit beside this one and are not generated:
 [every source of non-determinism, classified](reconcile-determinism.md), which says what can
@@ -34,7 +34,7 @@ does, and it is the whole reason the graph exists — `Blocked(dependency)` is a
 fact rather than a claim somebody maintained by hand.
 
 **One arrow is never drawn, because every resource has it.** `agent.version` is the gate:
-until the frame runs exactly the version its Fleet Manager serves, the other 91 are not
+until the frame runs exactly the version its Fleet Manager serves, the other 94 are not
 looked at and not acted on ([decision 95](../version2.md)). Where this page says that a
 resource waits for nothing, it means nothing besides the gate. Only
 `boot.config.dtoverlay-waveshare-panel` and `boot.cmdline.fbcon-rotate` may run
@@ -58,7 +58,7 @@ It has one real cost, stated rather than hidden: the session and kiosk stack is 
 subject spread across `session`, `labwc`, `unit`, `portal` and `camera`, because that is
 how its ids are spelled.
 
-**Three views, because one picture of 92 nodes is a picture nobody opens twice.** §2 is the
+**Three views, because one picture of 95 nodes is a picture nobody opens twice.** §2 is the
 area map — small enough to take in at a glance, and where the gates are. §3 is the
 numbered running order, which is the plainest statement of what happens when. §4 is one
 small diagram per area that waits on something. §5 is the whole graph in one picture, and
@@ -78,12 +78,12 @@ flowchart TD
   a_agent["agent<br/>4 resources"]
   a_boot["boot<br/>6 resources"]
   a_stage["stage<br/>2 resources"]
+  a_unit["unit<br/>13 resources"]
   a_journal["journal<br/>1 resource"]
-  a_unit["unit<br/>11 resources"]
   a_pkg["pkg<br/>15 resources"]
   a_system["system<br/>2 resources"]
   a_swap["swap<br/>2 resources"]
-  a_user["user<br/>1 resource"]
+  a_user["user<br/>2 resources"]
   a_mount["mount<br/>1 resource"]
   a_apt["apt<br/>3 resources"]
   a_identity["identity<br/>1 resource"]
@@ -103,6 +103,9 @@ flowchart TD
   a_eeprom["eeprom<br/>1 resource"]
   a_boot --> a_stage
   a_agent -->|2| a_system
+  a_unit --> a_user
+  a_user --> a_boot
+  a_unit --> a_boot
   a_pkg -->|2| a_apt
   a_agent --> a_identity
   a_unit --> a_cpu
@@ -148,94 +151,97 @@ is smaller than the one it sits beside.**
 2. `boot.config.dtoverlay-waveshare-panel` (also runs while the gate has no answer)
 3. `boot.cmdline.fbcon-rotate` (also runs while the gate has no answer) — waits for #2 `boot.config.dtoverlay-waveshare-panel`
 4. `stage.screen-owner` — waits for #2 `boot.config.dtoverlay-waveshare-panel`
-5. `agent.keypair`
-6. `journal.storage-persistent`
-7. `unit.fl-agent.content`
-8. `unit.fl-agent.enabled` — waits for #7 `unit.fl-agent.content`
-9. `unit.fl-agent.running-matches-content` — waits for #7 `unit.fl-agent.content`, #8 `unit.fl-agent.enabled`
-10. `agent.adoption`
-11. `agent.device-name` — waits for #10 `agent.adoption`
-12. `pkg.labwc`
-13. `pkg.chromium`
-14. `pkg.wireplumber`
-15. `pkg.pipewire-alsa`
-16. `pkg.wlr-randr`
-17. `pkg.xdg-desktop-portal`
-18. `pkg.xdg-desktop-portal-gtk`
-19. `pkg.gstreamer1.0-tools`
-20. `pkg.gstreamer1.0-plugins-base`
-21. `pkg.gstreamer1.0-libcamera`
-22. `pkg.gstreamer1.0-pipewire`
-23. `pkg.libspa-0.2-libcamera.absent`
-24. `pkg.dfu-util`
-25. `pkg.grim`
-26. `pkg.unattended-upgrades`
-27. `system.timezone` — waits for #10 `agent.adoption`
-28. `system.locale` — waits for #10 `agent.adoption`
-29. `swap.zram-active`
-30. `swap.no-file-backed` — waits for #29 `swap.zram-active`
-31. `user.framelink.supplementary-groups`
-32. `boot.autologin.getty-tty1`
-33. `mount.tmp.tmpfs`
-34. `apt.auto-upgrades-enabled` — waits for #26 `pkg.unattended-upgrades`
-35. `apt.unattended-upgrades.allowed-origins` — waits for #26 `pkg.unattended-upgrades`
-36. `apt.daily-timers.enabled-and-active`
-37. `identity.hostname` — waits for #10 `agent.adoption`
-38. `audio.modprobe.snd-usb-audio-index`
-39. `unit.cpu-performance.content`
-40. `unit.cpu-performance.enabled` — waits for #39 `unit.cpu-performance.content`
-41. `cpu.governor.performance` — waits for #40 `unit.cpu-performance.enabled`
-42. `session.bash-profile-exec-labwc` — waits for #12 `pkg.labwc`, #32 `boot.autologin.getty-tty1`
-43. `labwc.autostart.content` — waits for #12 `pkg.labwc`, #16 `pkg.wlr-randr`
-44. `labwc.autostart.executable` — waits for #43 `labwc.autostart.content`
-45. `labwc.rc-xml.touch-map` — waits for #12 `pkg.labwc`
-46. `display.dsi2-transform` — waits for #42 `session.bash-profile-exec-labwc`, #43 `labwc.autostart.content`, #44 `labwc.autostart.executable`
-47. `unit.xdg-desktop-portal.dropin-desktop` — waits for #17 `pkg.xdg-desktop-portal`, #32 `boot.autologin.getty-tty1`
-48. `app.http.local-origin`
-49. `unit.chromium-kiosk.content` — waits for #13 `pkg.chromium`, #32 `boot.autologin.getty-tty1`
-50. `unit.chromium-kiosk.enabled` — waits for #49 `unit.chromium-kiosk.content`
-51. `unit.chromium-kiosk.running-matches-content` — waits for #49 `unit.chromium-kiosk.content`, #50 `unit.chromium-kiosk.enabled`
-52. `stage.page-rendered` — waits for #12 `pkg.labwc`, #13 `pkg.chromium`, #48 `app.http.local-origin`
-53. `wireplumber.conf.camera-monitors-disabled` — waits for #14 `pkg.wireplumber`, #32 `boot.autologin.getty-tty1`
-54. `unit.framelink-camera.content` — waits for #19 `pkg.gstreamer1.0-tools`, #20 `pkg.gstreamer1.0-plugins-base`, #21 `pkg.gstreamer1.0-libcamera`, #22 `pkg.gstreamer1.0-pipewire`, #32 `boot.autologin.getty-tty1`
-55. `unit.framelink-camera.enabled` — waits for #54 `unit.framelink-camera.content`
-56. `portal.permission-store.camera` — waits for #18 `pkg.xdg-desktop-portal-gtk`, #32 `boot.autologin.getty-tty1`
-57. `portal.camera-interface-published` — waits for #18 `pkg.xdg-desktop-portal-gtk`, #47 `unit.xdg-desktop-portal.dropin-desktop`
-58. `camera.pipewire-node.framelink-cam` — waits for #53 `wireplumber.conf.camera-monitors-disabled`, #55 `unit.framelink-camera.enabled`
-59. `kiosk.binary.pinned-release`
-60. `kiosk.offline-cache.dir` — waits for #59 `kiosk.binary.pinned-release`
-61. `kiosk.config.immich-url` — waits for #10 `agent.adoption`, #59 `kiosk.binary.pinned-release`
-62. `kiosk.config.immich-api-key` — waits for #10 `agent.adoption`, #59 `kiosk.binary.pinned-release`
-63. `kiosk.config.albums` — waits for #10 `agent.adoption`, #59 `kiosk.binary.pinned-release`
-64. `kiosk.config.offline-mode-enabled` — waits for #59 `kiosk.binary.pinned-release`
-65. `kiosk.config.offline-asset-count` — waits for #64 `kiosk.config.offline-mode-enabled`
-66. `kiosk.listen-address` — waits for #59 `kiosk.binary.pinned-release`
-67. `kiosk.process.supervised` — waits for #61 `kiosk.config.immich-url`, #62 `kiosk.config.immich-api-key`, #66 `kiosk.listen-address`
-68. `app.config.identity` — waits for #10 `agent.adoption`
-69. `app.config.room` — waits for #10 `agent.adoption`
-70. `app.config.livekit-url` — waits for #10 `agent.adoption`
-71. `app.config.livekit-token` — waits for #68 `app.config.identity`, #69 `app.config.room`, #70 `app.config.livekit-url`
-72. `app.config.immich-kiosk-url` — waits for #66 `kiosk.listen-address`
-73. `tool.xvf-host.installed`
-74. `firmware.xvf3800.image`
-75. `firmware.xvf3800.recognised` — waits for #73 `tool.xvf-host.installed`
-76. `firmware.xvf3800.authorised` — waits for #74 `firmware.xvf3800.image`, #75 `firmware.xvf3800.recognised`
-77. `firmware.xvf3800.consent` — waits for #76 `firmware.xvf3800.authorised`
-78. `firmware.xvf3800.written` — waits for #24 `pkg.dfu-util`, #77 `firmware.xvf3800.consent`
-79. `firmware.xvf3800.verified` — waits for #78 `firmware.xvf3800.written`
-80. `audio.xvf3800.gpo-x0d31-amp-enable` — waits for #73 `tool.xvf-host.installed`
-81. `audio.mixer.pcm0-playback-switch` — waits for #38 `audio.modprobe.snd-usb-audio-index`
-82. `audio.mixer.pcm1-playback-switch` — waits for #38 `audio.modprobe.snd-usb-audio-index`
-83. `audio.wireplumber.playback-volume` — waits for #14 `pkg.wireplumber`, #32 `boot.autologin.getty-tty1`
-84. `audio.mixer.pcm0-playback-volume` — waits for #38 `audio.modprobe.snd-usb-audio-index`, #81 `audio.mixer.pcm0-playback-switch`, #83 `audio.wireplumber.playback-volume`
-85. `audio.mixer.pcm1-playback-volume` — waits for #38 `audio.modprobe.snd-usb-audio-index`, #82 `audio.mixer.pcm1-playback-switch`
-86. `audio.mixer.headset-capture-volume` — waits for #38 `audio.modprobe.snd-usb-audio-index`
-87. `audio.alsa.stored-state` — waits for #81 `audio.mixer.pcm0-playback-switch`, #82 `audio.mixer.pcm1-playback-switch`, #83 `audio.wireplumber.playback-volume`, #84 `audio.mixer.pcm0-playback-volume`, #85 `audio.mixer.pcm1-playback-volume`, #86 `audio.mixer.headset-capture-volume`
-88. `gpio.button.line` — waits for #31 `user.framelink.supplementary-groups`
-89. `boot.config.camera-auto-detect`
-90. `boot.config.dtoverlay-vc4-kms-v3d-noaudio`
-91. `boot.cmdline.wifi-regdom` — waits for #10 `agent.adoption`
-92. `eeprom.config`
+5. `unit.userconfig.disabled`
+6. `agent.keypair`
+7. `journal.storage-persistent`
+8. `unit.fl-agent.content`
+9. `unit.fl-agent.enabled` — waits for #8 `unit.fl-agent.content`
+10. `unit.fl-agent.running-matches-content` — waits for #8 `unit.fl-agent.content`, #9 `unit.fl-agent.enabled`
+11. `agent.adoption`
+12. `agent.device-name` — waits for #11 `agent.adoption`
+13. `pkg.labwc`
+14. `pkg.chromium`
+15. `pkg.wireplumber`
+16. `pkg.pipewire-alsa`
+17. `pkg.wlr-randr`
+18. `pkg.xdg-desktop-portal`
+19. `pkg.xdg-desktop-portal-gtk`
+20. `pkg.gstreamer1.0-tools`
+21. `pkg.gstreamer1.0-plugins-base`
+22. `pkg.gstreamer1.0-libcamera`
+23. `pkg.gstreamer1.0-pipewire`
+24. `pkg.libspa-0.2-libcamera.absent`
+25. `pkg.dfu-util`
+26. `pkg.grim`
+27. `pkg.unattended-upgrades`
+28. `system.timezone` — waits for #11 `agent.adoption`
+29. `system.locale` — waits for #11 `agent.adoption`
+30. `swap.zram-active`
+31. `swap.no-file-backed` — waits for #30 `swap.zram-active`
+32. `user.framelink.account` — waits for #5 `unit.userconfig.disabled`
+33. `user.framelink.supplementary-groups` — waits for #32 `user.framelink.account`
+34. `unit.getty-tty1.enabled`
+35. `boot.autologin.getty-tty1` — waits for #32 `user.framelink.account`, #34 `unit.getty-tty1.enabled`
+36. `mount.tmp.tmpfs`
+37. `apt.auto-upgrades-enabled` — waits for #27 `pkg.unattended-upgrades`
+38. `apt.unattended-upgrades.allowed-origins` — waits for #27 `pkg.unattended-upgrades`
+39. `apt.daily-timers.enabled-and-active`
+40. `identity.hostname` — waits for #11 `agent.adoption`
+41. `audio.modprobe.snd-usb-audio-index`
+42. `unit.cpu-performance.content`
+43. `unit.cpu-performance.enabled` — waits for #42 `unit.cpu-performance.content`
+44. `cpu.governor.performance` — waits for #43 `unit.cpu-performance.enabled`
+45. `session.bash-profile-exec-labwc` — waits for #13 `pkg.labwc`, #35 `boot.autologin.getty-tty1`
+46. `labwc.autostart.content` — waits for #13 `pkg.labwc`, #17 `pkg.wlr-randr`
+47. `labwc.autostart.executable` — waits for #46 `labwc.autostart.content`
+48. `labwc.rc-xml.touch-map` — waits for #13 `pkg.labwc`
+49. `display.dsi2-transform` — waits for #45 `session.bash-profile-exec-labwc`, #46 `labwc.autostart.content`, #47 `labwc.autostart.executable`
+50. `unit.xdg-desktop-portal.dropin-desktop` — waits for #18 `pkg.xdg-desktop-portal`, #35 `boot.autologin.getty-tty1`
+51. `app.http.local-origin`
+52. `unit.chromium-kiosk.content` — waits for #14 `pkg.chromium`, #35 `boot.autologin.getty-tty1`
+53. `unit.chromium-kiosk.enabled` — waits for #52 `unit.chromium-kiosk.content`
+54. `unit.chromium-kiosk.running-matches-content` — waits for #52 `unit.chromium-kiosk.content`, #53 `unit.chromium-kiosk.enabled`
+55. `stage.page-rendered` — waits for #13 `pkg.labwc`, #14 `pkg.chromium`, #51 `app.http.local-origin`
+56. `wireplumber.conf.camera-monitors-disabled` — waits for #15 `pkg.wireplumber`, #35 `boot.autologin.getty-tty1`
+57. `unit.framelink-camera.content` — waits for #20 `pkg.gstreamer1.0-tools`, #21 `pkg.gstreamer1.0-plugins-base`, #22 `pkg.gstreamer1.0-libcamera`, #23 `pkg.gstreamer1.0-pipewire`, #35 `boot.autologin.getty-tty1`
+58. `unit.framelink-camera.enabled` — waits for #57 `unit.framelink-camera.content`
+59. `portal.permission-store.camera` — waits for #19 `pkg.xdg-desktop-portal-gtk`, #35 `boot.autologin.getty-tty1`
+60. `portal.camera-interface-published` — waits for #19 `pkg.xdg-desktop-portal-gtk`, #50 `unit.xdg-desktop-portal.dropin-desktop`
+61. `camera.pipewire-node.framelink-cam` — waits for #56 `wireplumber.conf.camera-monitors-disabled`, #58 `unit.framelink-camera.enabled`
+62. `kiosk.binary.pinned-release`
+63. `kiosk.offline-cache.dir` — waits for #62 `kiosk.binary.pinned-release`
+64. `kiosk.config.immich-url` — waits for #11 `agent.adoption`, #62 `kiosk.binary.pinned-release`
+65. `kiosk.config.immich-api-key` — waits for #11 `agent.adoption`, #62 `kiosk.binary.pinned-release`
+66. `kiosk.config.albums` — waits for #11 `agent.adoption`, #62 `kiosk.binary.pinned-release`
+67. `kiosk.config.offline-mode-enabled` — waits for #62 `kiosk.binary.pinned-release`
+68. `kiosk.config.offline-asset-count` — waits for #67 `kiosk.config.offline-mode-enabled`
+69. `kiosk.listen-address` — waits for #62 `kiosk.binary.pinned-release`
+70. `kiosk.process.supervised` — waits for #64 `kiosk.config.immich-url`, #65 `kiosk.config.immich-api-key`, #69 `kiosk.listen-address`
+71. `app.config.identity` — waits for #11 `agent.adoption`
+72. `app.config.room` — waits for #11 `agent.adoption`
+73. `app.config.livekit-url` — waits for #11 `agent.adoption`
+74. `app.config.livekit-token` — waits for #71 `app.config.identity`, #72 `app.config.room`, #73 `app.config.livekit-url`
+75. `app.config.immich-kiosk-url` — waits for #69 `kiosk.listen-address`
+76. `tool.xvf-host.installed`
+77. `firmware.xvf3800.image`
+78. `firmware.xvf3800.recognised` — waits for #76 `tool.xvf-host.installed`
+79. `firmware.xvf3800.authorised` — waits for #77 `firmware.xvf3800.image`, #78 `firmware.xvf3800.recognised`
+80. `firmware.xvf3800.consent` — waits for #79 `firmware.xvf3800.authorised`
+81. `firmware.xvf3800.written` — waits for #25 `pkg.dfu-util`, #80 `firmware.xvf3800.consent`
+82. `firmware.xvf3800.verified` — waits for #81 `firmware.xvf3800.written`
+83. `audio.xvf3800.gpo-x0d31-amp-enable` — waits for #76 `tool.xvf-host.installed`
+84. `audio.mixer.pcm0-playback-switch` — waits for #41 `audio.modprobe.snd-usb-audio-index`
+85. `audio.mixer.pcm1-playback-switch` — waits for #41 `audio.modprobe.snd-usb-audio-index`
+86. `audio.wireplumber.playback-volume` — waits for #15 `pkg.wireplumber`, #35 `boot.autologin.getty-tty1`
+87. `audio.mixer.pcm0-playback-volume` — waits for #41 `audio.modprobe.snd-usb-audio-index`, #84 `audio.mixer.pcm0-playback-switch`, #86 `audio.wireplumber.playback-volume`
+88. `audio.mixer.pcm1-playback-volume` — waits for #41 `audio.modprobe.snd-usb-audio-index`, #85 `audio.mixer.pcm1-playback-switch`
+89. `audio.mixer.headset-capture-volume` — waits for #41 `audio.modprobe.snd-usb-audio-index`
+90. `audio.alsa.stored-state` — waits for #84 `audio.mixer.pcm0-playback-switch`, #85 `audio.mixer.pcm1-playback-switch`, #86 `audio.wireplumber.playback-volume`, #87 `audio.mixer.pcm0-playback-volume`, #88 `audio.mixer.pcm1-playback-volume`, #89 `audio.mixer.headset-capture-volume`
+91. `gpio.button.line` — waits for #33 `user.framelink.supplementary-groups`
+92. `boot.config.camera-auto-detect`
+93. `boot.config.dtoverlay-vc4-kms-v3d-noaudio`
+94. `boot.cmdline.wifi-regdom` — waits for #11 `agent.adoption`
+95. `eeprom.config`
 
 ---
 
@@ -245,331 +251,348 @@ One diagram per area that waits on something, showing that area's own resources 
 whatever they wait on. Nodes carry their position from §3. A **rounded** node belongs to
 another area and is drawn here only because something in this one names it.
 
-### `agent` — 4 resources, walked between #1 and #11
+### `agent` — 4 resources, walked between #1 and #12
 
 ```mermaid
 flowchart LR
   r1["1 · agent.version"]
-  r5["5 · agent.keypair"]
-  r10["10 · agent.adoption"]
-  r11["11 · agent.device-name"]
-  r10 --> r11
+  r6["6 · agent.keypair"]
+  r11["11 · agent.adoption"]
+  r12["12 · agent.device-name"]
+  r11 --> r12
 ```
 
-### `boot` — 6 resources, walked between #2 and #91
+### `boot` — 6 resources, walked between #2 and #94
 
 ```mermaid
 flowchart LR
   r2["2 · boot.config.dtoverlay-waveshare-panel"]
   r3["3 · boot.cmdline.fbcon-rotate"]
-  r32["32 · boot.autologin.getty-tty1"]
-  r89["89 · boot.config.camera-auto-detect"]
-  r90["90 · boot.config.dtoverlay-vc4-kms-v3d-noaudio"]
-  r91["91 · boot.cmdline.wifi-regdom"]
-  r10(["10 · agent.adoption"])
+  r35["35 · boot.autologin.getty-tty1"]
+  r92["92 · boot.config.camera-auto-detect"]
+  r93["93 · boot.config.dtoverlay-vc4-kms-v3d-noaudio"]
+  r94["94 · boot.cmdline.wifi-regdom"]
+  r11(["11 · agent.adoption"])
+  r32(["32 · user.framelink.account"])
+  r34(["34 · unit.getty-tty1.enabled"])
   r2 --> r3
-  r10 --> r91
+  r32 --> r35
+  r34 --> r35
+  r11 --> r94
 ```
 
-### `stage` — 2 resources, walked between #4 and #52
+### `stage` — 2 resources, walked between #4 and #55
 
 ```mermaid
 flowchart LR
   r4["4 · stage.screen-owner"]
-  r52["52 · stage.page-rendered"]
+  r55["55 · stage.page-rendered"]
   r2(["2 · boot.config.dtoverlay-waveshare-panel"])
-  r12(["12 · pkg.labwc"])
-  r13(["13 · pkg.chromium"])
-  r48(["48 · app.http.local-origin"])
+  r13(["13 · pkg.labwc"])
+  r14(["14 · pkg.chromium"])
+  r51(["51 · app.http.local-origin"])
   r2 --> r4
-  r12 --> r52
-  r13 --> r52
-  r48 --> r52
+  r13 --> r55
+  r14 --> r55
+  r51 --> r55
 ```
 
-### `unit` — 11 resources, walked between #7 and #55
+### `unit` — 13 resources, walked between #5 and #58
 
 ```mermaid
 flowchart LR
-  r7["7 · unit.fl-agent.content"]
-  r8["8 · unit.fl-agent.enabled"]
-  r9["9 · unit.fl-agent.running-matches-content"]
-  r39["39 · unit.cpu-performance.content"]
-  r40["40 · unit.cpu-performance.enabled"]
-  r47["47 · unit.xdg-desktop-portal.dropin-desktop"]
-  r49["49 · unit.chromium-kiosk.content"]
-  r50["50 · unit.chromium-kiosk.enabled"]
-  r51["51 · unit.chromium-kiosk.running-matches-content"]
-  r54["54 · unit.framelink-camera.content"]
-  r55["55 · unit.framelink-camera.enabled"]
-  r13(["13 · pkg.chromium"])
-  r17(["17 · pkg.xdg-desktop-portal"])
-  r19(["19 · pkg.gstreamer1.0-tools"])
-  r20(["20 · pkg.gstreamer1.0-plugins-base"])
-  r21(["21 · pkg.gstreamer1.0-libcamera"])
-  r22(["22 · pkg.gstreamer1.0-pipewire"])
-  r32(["32 · boot.autologin.getty-tty1"])
-  r7 --> r8
-  r7 --> r9
+  r5["5 · unit.userconfig.disabled"]
+  r8["8 · unit.fl-agent.content"]
+  r9["9 · unit.fl-agent.enabled"]
+  r10["10 · unit.fl-agent.running-matches-content"]
+  r34["34 · unit.getty-tty1.enabled"]
+  r42["42 · unit.cpu-performance.content"]
+  r43["43 · unit.cpu-performance.enabled"]
+  r50["50 · unit.xdg-desktop-portal.dropin-desktop"]
+  r52["52 · unit.chromium-kiosk.content"]
+  r53["53 · unit.chromium-kiosk.enabled"]
+  r54["54 · unit.chromium-kiosk.running-matches-content"]
+  r57["57 · unit.framelink-camera.content"]
+  r58["58 · unit.framelink-camera.enabled"]
+  r14(["14 · pkg.chromium"])
+  r18(["18 · pkg.xdg-desktop-portal"])
+  r20(["20 · pkg.gstreamer1.0-tools"])
+  r21(["21 · pkg.gstreamer1.0-plugins-base"])
+  r22(["22 · pkg.gstreamer1.0-libcamera"])
+  r23(["23 · pkg.gstreamer1.0-pipewire"])
+  r35(["35 · boot.autologin.getty-tty1"])
   r8 --> r9
-  r39 --> r40
-  r17 --> r47
-  r32 --> r47
-  r13 --> r49
-  r32 --> r49
-  r49 --> r50
-  r49 --> r51
-  r50 --> r51
-  r19 --> r54
-  r20 --> r54
-  r21 --> r54
-  r22 --> r54
-  r32 --> r54
-  r54 --> r55
+  r8 --> r10
+  r9 --> r10
+  r42 --> r43
+  r18 --> r50
+  r35 --> r50
+  r14 --> r52
+  r35 --> r52
+  r52 --> r53
+  r52 --> r54
+  r53 --> r54
+  r20 --> r57
+  r21 --> r57
+  r22 --> r57
+  r23 --> r57
+  r35 --> r57
+  r57 --> r58
 ```
 
-### `system` — 2 resources, walked between #27 and #28
+### `system` — 2 resources, walked between #28 and #29
 
 ```mermaid
 flowchart LR
-  r27["27 · system.timezone"]
-  r28["28 · system.locale"]
-  r10(["10 · agent.adoption"])
-  r10 --> r27
-  r10 --> r28
+  r28["28 · system.timezone"]
+  r29["29 · system.locale"]
+  r11(["11 · agent.adoption"])
+  r11 --> r28
+  r11 --> r29
 ```
 
-### `swap` — 2 resources, walked between #29 and #30
+### `swap` — 2 resources, walked between #30 and #31
 
 ```mermaid
 flowchart LR
-  r29["29 · swap.zram-active"]
-  r30["30 · swap.no-file-backed"]
-  r29 --> r30
+  r30["30 · swap.zram-active"]
+  r31["31 · swap.no-file-backed"]
+  r30 --> r31
 ```
 
-### `apt` — 3 resources, walked between #34 and #36
+### `user` — 2 resources, walked between #32 and #33
 
 ```mermaid
 flowchart LR
-  r34["34 · apt.auto-upgrades-enabled"]
-  r35["35 · apt.unattended-upgrades.allowed-origins"]
-  r36["36 · apt.daily-timers.enabled-and-active"]
-  r26(["26 · pkg.unattended-upgrades"])
-  r26 --> r34
-  r26 --> r35
+  r32["32 · user.framelink.account"]
+  r33["33 · user.framelink.supplementary-groups"]
+  r5(["5 · unit.userconfig.disabled"])
+  r5 --> r32
+  r32 --> r33
 ```
 
-### `identity` — 1 resource, walked at #37
+### `apt` — 3 resources, walked between #37 and #39
 
 ```mermaid
 flowchart LR
-  r37["37 · identity.hostname"]
-  r10(["10 · agent.adoption"])
-  r10 --> r37
+  r37["37 · apt.auto-upgrades-enabled"]
+  r38["38 · apt.unattended-upgrades.allowed-origins"]
+  r39["39 · apt.daily-timers.enabled-and-active"]
+  r27(["27 · pkg.unattended-upgrades"])
+  r27 --> r37
+  r27 --> r38
 ```
 
-### `audio` — 9 resources, walked between #38 and #87
+### `identity` — 1 resource, walked at #40
 
 ```mermaid
 flowchart LR
-  r38["38 · audio.modprobe.snd-usb-audio-index"]
-  r80["80 · audio.xvf3800.gpo-x0d31-amp-enable"]
-  r81["81 · audio.mixer.pcm0-playback-switch"]
-  r82["82 · audio.mixer.pcm1-playback-switch"]
-  r83["83 · audio.wireplumber.playback-volume"]
-  r84["84 · audio.mixer.pcm0-playback-volume"]
-  r85["85 · audio.mixer.pcm1-playback-volume"]
-  r86["86 · audio.mixer.headset-capture-volume"]
-  r87["87 · audio.alsa.stored-state"]
-  r14(["14 · pkg.wireplumber"])
-  r32(["32 · boot.autologin.getty-tty1"])
-  r73(["73 · tool.xvf-host.installed"])
-  r73 --> r80
-  r38 --> r81
-  r38 --> r82
-  r14 --> r83
-  r32 --> r83
-  r38 --> r84
-  r81 --> r84
-  r83 --> r84
-  r38 --> r85
-  r82 --> r85
-  r38 --> r86
+  r40["40 · identity.hostname"]
+  r11(["11 · agent.adoption"])
+  r11 --> r40
+```
+
+### `audio` — 9 resources, walked between #41 and #90
+
+```mermaid
+flowchart LR
+  r41["41 · audio.modprobe.snd-usb-audio-index"]
+  r83["83 · audio.xvf3800.gpo-x0d31-amp-enable"]
+  r84["84 · audio.mixer.pcm0-playback-switch"]
+  r85["85 · audio.mixer.pcm1-playback-switch"]
+  r86["86 · audio.wireplumber.playback-volume"]
+  r87["87 · audio.mixer.pcm0-playback-volume"]
+  r88["88 · audio.mixer.pcm1-playback-volume"]
+  r89["89 · audio.mixer.headset-capture-volume"]
+  r90["90 · audio.alsa.stored-state"]
+  r15(["15 · pkg.wireplumber"])
+  r35(["35 · boot.autologin.getty-tty1"])
+  r76(["76 · tool.xvf-host.installed"])
+  r76 --> r83
+  r41 --> r84
+  r41 --> r85
+  r15 --> r86
+  r35 --> r86
+  r41 --> r87
   r84 --> r87
-  r85 --> r87
   r86 --> r87
-  r81 --> r87
-  r82 --> r87
-  r83 --> r87
+  r41 --> r88
+  r85 --> r88
+  r41 --> r89
+  r87 --> r90
+  r88 --> r90
+  r89 --> r90
+  r84 --> r90
+  r85 --> r90
+  r86 --> r90
 ```
 
-### `cpu` — 1 resource, walked at #41
+### `cpu` — 1 resource, walked at #44
 
 ```mermaid
 flowchart LR
-  r41["41 · cpu.governor.performance"]
-  r40(["40 · unit.cpu-performance.enabled"])
-  r40 --> r41
-```
-
-### `session` — 1 resource, walked at #42
-
-```mermaid
-flowchart LR
-  r42["42 · session.bash-profile-exec-labwc"]
-  r12(["12 · pkg.labwc"])
-  r32(["32 · boot.autologin.getty-tty1"])
-  r12 --> r42
-  r32 --> r42
-```
-
-### `labwc` — 3 resources, walked between #43 and #45
-
-```mermaid
-flowchart LR
-  r43["43 · labwc.autostart.content"]
-  r44["44 · labwc.autostart.executable"]
-  r45["45 · labwc.rc-xml.touch-map"]
-  r12(["12 · pkg.labwc"])
-  r16(["16 · pkg.wlr-randr"])
-  r12 --> r43
-  r16 --> r43
+  r44["44 · cpu.governor.performance"]
+  r43(["43 · unit.cpu-performance.enabled"])
   r43 --> r44
-  r12 --> r45
 ```
 
-### `display` — 1 resource, walked at #46
+### `session` — 1 resource, walked at #45
 
 ```mermaid
 flowchart LR
-  r46["46 · display.dsi2-transform"]
-  r42(["42 · session.bash-profile-exec-labwc"])
-  r43(["43 · labwc.autostart.content"])
-  r44(["44 · labwc.autostart.executable"])
-  r43 --> r46
-  r44 --> r46
-  r42 --> r46
+  r45["45 · session.bash-profile-exec-labwc"]
+  r13(["13 · pkg.labwc"])
+  r35(["35 · boot.autologin.getty-tty1"])
+  r13 --> r45
+  r35 --> r45
 ```
 
-### `app` — 6 resources, walked between #48 and #72
+### `labwc` — 3 resources, walked between #46 and #48
 
 ```mermaid
 flowchart LR
-  r48["48 · app.http.local-origin"]
-  r68["68 · app.config.identity"]
-  r69["69 · app.config.room"]
-  r70["70 · app.config.livekit-url"]
-  r71["71 · app.config.livekit-token"]
-  r72["72 · app.config.immich-kiosk-url"]
-  r10(["10 · agent.adoption"])
-  r66(["66 · kiosk.listen-address"])
-  r10 --> r68
-  r10 --> r69
-  r10 --> r70
-  r68 --> r71
-  r69 --> r71
-  r70 --> r71
-  r66 --> r72
+  r46["46 · labwc.autostart.content"]
+  r47["47 · labwc.autostart.executable"]
+  r48["48 · labwc.rc-xml.touch-map"]
+  r13(["13 · pkg.labwc"])
+  r17(["17 · pkg.wlr-randr"])
+  r13 --> r46
+  r17 --> r46
+  r46 --> r47
+  r13 --> r48
 ```
 
-### `wireplumber` — 1 resource, walked at #53
+### `display` — 1 resource, walked at #49
 
 ```mermaid
 flowchart LR
-  r53["53 · wireplumber.conf.camera-monitors-disabled"]
-  r14(["14 · pkg.wireplumber"])
-  r32(["32 · boot.autologin.getty-tty1"])
-  r14 --> r53
-  r32 --> r53
+  r49["49 · display.dsi2-transform"]
+  r45(["45 · session.bash-profile-exec-labwc"])
+  r46(["46 · labwc.autostart.content"])
+  r47(["47 · labwc.autostart.executable"])
+  r46 --> r49
+  r47 --> r49
+  r45 --> r49
 ```
 
-### `portal` — 2 resources, walked between #56 and #57
+### `app` — 6 resources, walked between #51 and #75
 
 ```mermaid
 flowchart LR
-  r56["56 · portal.permission-store.camera"]
-  r57["57 · portal.camera-interface-published"]
-  r18(["18 · pkg.xdg-desktop-portal-gtk"])
-  r32(["32 · boot.autologin.getty-tty1"])
-  r47(["47 · unit.xdg-desktop-portal.dropin-desktop"])
-  r18 --> r56
-  r32 --> r56
-  r47 --> r57
-  r18 --> r57
+  r51["51 · app.http.local-origin"]
+  r71["71 · app.config.identity"]
+  r72["72 · app.config.room"]
+  r73["73 · app.config.livekit-url"]
+  r74["74 · app.config.livekit-token"]
+  r75["75 · app.config.immich-kiosk-url"]
+  r11(["11 · agent.adoption"])
+  r69(["69 · kiosk.listen-address"])
+  r11 --> r71
+  r11 --> r72
+  r11 --> r73
+  r71 --> r74
+  r72 --> r74
+  r73 --> r74
+  r69 --> r75
 ```
 
-### `camera` — 1 resource, walked at #58
+### `wireplumber` — 1 resource, walked at #56
 
 ```mermaid
 flowchart LR
-  r58["58 · camera.pipewire-node.framelink-cam"]
-  r53(["53 · wireplumber.conf.camera-monitors-disabled"])
-  r55(["55 · unit.framelink-camera.enabled"])
-  r55 --> r58
-  r53 --> r58
+  r56["56 · wireplumber.conf.camera-monitors-disabled"]
+  r15(["15 · pkg.wireplumber"])
+  r35(["35 · boot.autologin.getty-tty1"])
+  r15 --> r56
+  r35 --> r56
 ```
 
-### `kiosk` — 9 resources, walked between #59 and #67
+### `portal` — 2 resources, walked between #59 and #60
 
 ```mermaid
 flowchart LR
-  r59["59 · kiosk.binary.pinned-release"]
-  r60["60 · kiosk.offline-cache.dir"]
-  r61["61 · kiosk.config.immich-url"]
-  r62["62 · kiosk.config.immich-api-key"]
-  r63["63 · kiosk.config.albums"]
-  r64["64 · kiosk.config.offline-mode-enabled"]
-  r65["65 · kiosk.config.offline-asset-count"]
-  r66["66 · kiosk.listen-address"]
-  r67["67 · kiosk.process.supervised"]
-  r10(["10 · agent.adoption"])
-  r59 --> r60
-  r59 --> r61
-  r10 --> r61
-  r59 --> r62
-  r10 --> r62
-  r59 --> r63
-  r10 --> r63
-  r59 --> r64
-  r64 --> r65
-  r59 --> r66
-  r66 --> r67
-  r61 --> r67
+  r59["59 · portal.permission-store.camera"]
+  r60["60 · portal.camera-interface-published"]
+  r19(["19 · pkg.xdg-desktop-portal-gtk"])
+  r35(["35 · boot.autologin.getty-tty1"])
+  r50(["50 · unit.xdg-desktop-portal.dropin-desktop"])
+  r19 --> r59
+  r35 --> r59
+  r50 --> r60
+  r19 --> r60
+```
+
+### `camera` — 1 resource, walked at #61
+
+```mermaid
+flowchart LR
+  r61["61 · camera.pipewire-node.framelink-cam"]
+  r56(["56 · wireplumber.conf.camera-monitors-disabled"])
+  r58(["58 · unit.framelink-camera.enabled"])
+  r58 --> r61
+  r56 --> r61
+```
+
+### `kiosk` — 9 resources, walked between #62 and #70
+
+```mermaid
+flowchart LR
+  r62["62 · kiosk.binary.pinned-release"]
+  r63["63 · kiosk.offline-cache.dir"]
+  r64["64 · kiosk.config.immich-url"]
+  r65["65 · kiosk.config.immich-api-key"]
+  r66["66 · kiosk.config.albums"]
+  r67["67 · kiosk.config.offline-mode-enabled"]
+  r68["68 · kiosk.config.offline-asset-count"]
+  r69["69 · kiosk.listen-address"]
+  r70["70 · kiosk.process.supervised"]
+  r11(["11 · agent.adoption"])
+  r62 --> r63
+  r62 --> r64
+  r11 --> r64
+  r62 --> r65
+  r11 --> r65
+  r62 --> r66
+  r11 --> r66
   r62 --> r67
+  r67 --> r68
+  r62 --> r69
+  r69 --> r70
+  r64 --> r70
+  r65 --> r70
 ```
 
-### `firmware` — 6 resources, walked between #74 and #79
+### `firmware` — 6 resources, walked between #77 and #82
 
 ```mermaid
 flowchart LR
-  r74["74 · firmware.xvf3800.image"]
-  r75["75 · firmware.xvf3800.recognised"]
-  r76["76 · firmware.xvf3800.authorised"]
-  r77["77 · firmware.xvf3800.consent"]
-  r78["78 · firmware.xvf3800.written"]
-  r79["79 · firmware.xvf3800.verified"]
-  r24(["24 · pkg.dfu-util"])
-  r73(["73 · tool.xvf-host.installed"])
-  r73 --> r75
-  r74 --> r76
-  r75 --> r76
-  r76 --> r77
-  r77 --> r78
-  r24 --> r78
+  r77["77 · firmware.xvf3800.image"]
+  r78["78 · firmware.xvf3800.recognised"]
+  r79["79 · firmware.xvf3800.authorised"]
+  r80["80 · firmware.xvf3800.consent"]
+  r81["81 · firmware.xvf3800.written"]
+  r82["82 · firmware.xvf3800.verified"]
+  r25(["25 · pkg.dfu-util"])
+  r76(["76 · tool.xvf-host.installed"])
+  r76 --> r78
+  r77 --> r79
   r78 --> r79
+  r79 --> r80
+  r80 --> r81
+  r25 --> r81
+  r81 --> r82
 ```
 
-### `gpio` — 1 resource, walked at #88
+### `gpio` — 1 resource, walked at #91
 
 ```mermaid
 flowchart LR
-  r88["88 · gpio.button.line"]
-  r31(["31 · user.framelink.supplementary-groups"])
-  r31 --> r88
+  r91["91 · gpio.button.line"]
+  r33(["33 · user.framelink.supplementary-groups"])
+  r33 --> r91
 ```
 
-**No diagram for 6 areas:** `journal`, `pkg`, `user`, `mount`, `tool`, `eeprom`. Nothing in them declares a
+**No diagram for 5 areas:** `journal`, `pkg`, `mount`, `tool`, `eeprom`. Nothing in them declares a
 dependency, so there is no picture to draw — every resource in them is reached at its
 position in §3 as soon as the gate is open.
 
@@ -577,248 +600,255 @@ position in §3 as soon as the gate is open.
 
 ## 5. The whole graph in one picture
 
-**This one is dense, and that is the honest description of it.** 81 of the catalog's
-92 resources touch an edge besides the gate's; 10 are listed underneath rather than drawn, because a
+**This one is dense, and that is the honest description of it.** 84 of the catalog's
+95 resources touch an edge besides the gate's; 10 are listed underneath rather than drawn, because a
 node with no arrows is a row in §3 and not a shape. Boxes group by area. Use §2 and §4
 first — this is here for the times somebody needs the whole thing at once.
 
 ```mermaid
 flowchart TD
   subgraph a_agent["agent"]
-    r10["10 · agent.adoption"]
-    r11["11 · agent.device-name"]
+    r11["11 · agent.adoption"]
+    r12["12 · agent.device-name"]
   end
   subgraph a_boot["boot"]
     r2["2 · boot.config.dtoverlay-waveshare-panel"]
     r3["3 · boot.cmdline.fbcon-rotate"]
-    r32["32 · boot.autologin.getty-tty1"]
-    r91["91 · boot.cmdline.wifi-regdom"]
+    r35["35 · boot.autologin.getty-tty1"]
+    r94["94 · boot.cmdline.wifi-regdom"]
   end
   subgraph a_stage["stage"]
     r4["4 · stage.screen-owner"]
-    r52["52 · stage.page-rendered"]
+    r55["55 · stage.page-rendered"]
   end
   subgraph a_unit["unit"]
-    r7["7 · unit.fl-agent.content"]
-    r8["8 · unit.fl-agent.enabled"]
-    r9["9 · unit.fl-agent.running-matches-content"]
-    r39["39 · unit.cpu-performance.content"]
-    r40["40 · unit.cpu-performance.enabled"]
-    r47["47 · unit.xdg-desktop-portal.dropin-desktop"]
-    r49["49 · unit.chromium-kiosk.content"]
-    r50["50 · unit.chromium-kiosk.enabled"]
-    r51["51 · unit.chromium-kiosk.running-matches-content"]
-    r54["54 · unit.framelink-camera.content"]
-    r55["55 · unit.framelink-camera.enabled"]
+    r5["5 · unit.userconfig.disabled"]
+    r8["8 · unit.fl-agent.content"]
+    r9["9 · unit.fl-agent.enabled"]
+    r10["10 · unit.fl-agent.running-matches-content"]
+    r34["34 · unit.getty-tty1.enabled"]
+    r42["42 · unit.cpu-performance.content"]
+    r43["43 · unit.cpu-performance.enabled"]
+    r50["50 · unit.xdg-desktop-portal.dropin-desktop"]
+    r52["52 · unit.chromium-kiosk.content"]
+    r53["53 · unit.chromium-kiosk.enabled"]
+    r54["54 · unit.chromium-kiosk.running-matches-content"]
+    r57["57 · unit.framelink-camera.content"]
+    r58["58 · unit.framelink-camera.enabled"]
   end
   subgraph a_pkg["pkg"]
-    r12["12 · pkg.labwc"]
-    r13["13 · pkg.chromium"]
-    r14["14 · pkg.wireplumber"]
-    r16["16 · pkg.wlr-randr"]
-    r17["17 · pkg.xdg-desktop-portal"]
-    r18["18 · pkg.xdg-desktop-portal-gtk"]
-    r19["19 · pkg.gstreamer1.0-tools"]
-    r20["20 · pkg.gstreamer1.0-plugins-base"]
-    r21["21 · pkg.gstreamer1.0-libcamera"]
-    r22["22 · pkg.gstreamer1.0-pipewire"]
-    r24["24 · pkg.dfu-util"]
-    r26["26 · pkg.unattended-upgrades"]
+    r13["13 · pkg.labwc"]
+    r14["14 · pkg.chromium"]
+    r15["15 · pkg.wireplumber"]
+    r17["17 · pkg.wlr-randr"]
+    r18["18 · pkg.xdg-desktop-portal"]
+    r19["19 · pkg.xdg-desktop-portal-gtk"]
+    r20["20 · pkg.gstreamer1.0-tools"]
+    r21["21 · pkg.gstreamer1.0-plugins-base"]
+    r22["22 · pkg.gstreamer1.0-libcamera"]
+    r23["23 · pkg.gstreamer1.0-pipewire"]
+    r25["25 · pkg.dfu-util"]
+    r27["27 · pkg.unattended-upgrades"]
   end
   subgraph a_system["system"]
-    r27["27 · system.timezone"]
-    r28["28 · system.locale"]
+    r28["28 · system.timezone"]
+    r29["29 · system.locale"]
   end
   subgraph a_swap["swap"]
-    r29["29 · swap.zram-active"]
-    r30["30 · swap.no-file-backed"]
+    r30["30 · swap.zram-active"]
+    r31["31 · swap.no-file-backed"]
   end
   subgraph a_user["user"]
-    r31["31 · user.framelink.supplementary-groups"]
+    r32["32 · user.framelink.account"]
+    r33["33 · user.framelink.supplementary-groups"]
   end
   subgraph a_apt["apt"]
-    r34["34 · apt.auto-upgrades-enabled"]
-    r35["35 · apt.unattended-upgrades.allowed-origins"]
+    r37["37 · apt.auto-upgrades-enabled"]
+    r38["38 · apt.unattended-upgrades.allowed-origins"]
   end
   subgraph a_identity["identity"]
-    r37["37 · identity.hostname"]
+    r40["40 · identity.hostname"]
   end
   subgraph a_audio["audio"]
-    r38["38 · audio.modprobe.snd-usb-audio-index"]
-    r80["80 · audio.xvf3800.gpo-x0d31-amp-enable"]
-    r81["81 · audio.mixer.pcm0-playback-switch"]
-    r82["82 · audio.mixer.pcm1-playback-switch"]
-    r83["83 · audio.wireplumber.playback-volume"]
-    r84["84 · audio.mixer.pcm0-playback-volume"]
-    r85["85 · audio.mixer.pcm1-playback-volume"]
-    r86["86 · audio.mixer.headset-capture-volume"]
-    r87["87 · audio.alsa.stored-state"]
+    r41["41 · audio.modprobe.snd-usb-audio-index"]
+    r83["83 · audio.xvf3800.gpo-x0d31-amp-enable"]
+    r84["84 · audio.mixer.pcm0-playback-switch"]
+    r85["85 · audio.mixer.pcm1-playback-switch"]
+    r86["86 · audio.wireplumber.playback-volume"]
+    r87["87 · audio.mixer.pcm0-playback-volume"]
+    r88["88 · audio.mixer.pcm1-playback-volume"]
+    r89["89 · audio.mixer.headset-capture-volume"]
+    r90["90 · audio.alsa.stored-state"]
   end
   subgraph a_cpu["cpu"]
-    r41["41 · cpu.governor.performance"]
+    r44["44 · cpu.governor.performance"]
   end
   subgraph a_session["session"]
-    r42["42 · session.bash-profile-exec-labwc"]
+    r45["45 · session.bash-profile-exec-labwc"]
   end
   subgraph a_labwc["labwc"]
-    r43["43 · labwc.autostart.content"]
-    r44["44 · labwc.autostart.executable"]
-    r45["45 · labwc.rc-xml.touch-map"]
+    r46["46 · labwc.autostart.content"]
+    r47["47 · labwc.autostart.executable"]
+    r48["48 · labwc.rc-xml.touch-map"]
   end
   subgraph a_display["display"]
-    r46["46 · display.dsi2-transform"]
+    r49["49 · display.dsi2-transform"]
   end
   subgraph a_app["app"]
-    r48["48 · app.http.local-origin"]
-    r68["68 · app.config.identity"]
-    r69["69 · app.config.room"]
-    r70["70 · app.config.livekit-url"]
-    r71["71 · app.config.livekit-token"]
-    r72["72 · app.config.immich-kiosk-url"]
+    r51["51 · app.http.local-origin"]
+    r71["71 · app.config.identity"]
+    r72["72 · app.config.room"]
+    r73["73 · app.config.livekit-url"]
+    r74["74 · app.config.livekit-token"]
+    r75["75 · app.config.immich-kiosk-url"]
   end
   subgraph a_wireplumber["wireplumber"]
-    r53["53 · wireplumber.conf.camera-monitors-disabled"]
+    r56["56 · wireplumber.conf.camera-monitors-disabled"]
   end
   subgraph a_portal["portal"]
-    r56["56 · portal.permission-store.camera"]
-    r57["57 · portal.camera-interface-published"]
+    r59["59 · portal.permission-store.camera"]
+    r60["60 · portal.camera-interface-published"]
   end
   subgraph a_camera["camera"]
-    r58["58 · camera.pipewire-node.framelink-cam"]
+    r61["61 · camera.pipewire-node.framelink-cam"]
   end
   subgraph a_kiosk["kiosk"]
-    r59["59 · kiosk.binary.pinned-release"]
-    r60["60 · kiosk.offline-cache.dir"]
-    r61["61 · kiosk.config.immich-url"]
-    r62["62 · kiosk.config.immich-api-key"]
-    r63["63 · kiosk.config.albums"]
-    r64["64 · kiosk.config.offline-mode-enabled"]
-    r65["65 · kiosk.config.offline-asset-count"]
-    r66["66 · kiosk.listen-address"]
-    r67["67 · kiosk.process.supervised"]
+    r62["62 · kiosk.binary.pinned-release"]
+    r63["63 · kiosk.offline-cache.dir"]
+    r64["64 · kiosk.config.immich-url"]
+    r65["65 · kiosk.config.immich-api-key"]
+    r66["66 · kiosk.config.albums"]
+    r67["67 · kiosk.config.offline-mode-enabled"]
+    r68["68 · kiosk.config.offline-asset-count"]
+    r69["69 · kiosk.listen-address"]
+    r70["70 · kiosk.process.supervised"]
   end
   subgraph a_tool["tool"]
-    r73["73 · tool.xvf-host.installed"]
+    r76["76 · tool.xvf-host.installed"]
   end
   subgraph a_firmware["firmware"]
-    r74["74 · firmware.xvf3800.image"]
-    r75["75 · firmware.xvf3800.recognised"]
-    r76["76 · firmware.xvf3800.authorised"]
-    r77["77 · firmware.xvf3800.consent"]
-    r78["78 · firmware.xvf3800.written"]
-    r79["79 · firmware.xvf3800.verified"]
+    r77["77 · firmware.xvf3800.image"]
+    r78["78 · firmware.xvf3800.recognised"]
+    r79["79 · firmware.xvf3800.authorised"]
+    r80["80 · firmware.xvf3800.consent"]
+    r81["81 · firmware.xvf3800.written"]
+    r82["82 · firmware.xvf3800.verified"]
   end
   subgraph a_gpio["gpio"]
-    r88["88 · gpio.button.line"]
+    r91["91 · gpio.button.line"]
   end
   r2 --> r3
   r2 --> r4
-  r7 --> r8
-  r7 --> r9
   r8 --> r9
-  r10 --> r11
-  r10 --> r27
-  r10 --> r28
-  r29 --> r30
-  r26 --> r34
-  r26 --> r35
-  r10 --> r37
-  r39 --> r40
-  r40 --> r41
-  r12 --> r42
-  r32 --> r42
-  r12 --> r43
-  r16 --> r43
+  r8 --> r10
+  r9 --> r10
+  r11 --> r12
+  r11 --> r28
+  r11 --> r29
+  r30 --> r31
+  r5 --> r32
+  r32 --> r33
+  r32 --> r35
+  r34 --> r35
+  r27 --> r37
+  r27 --> r38
+  r11 --> r40
+  r42 --> r43
   r43 --> r44
-  r12 --> r45
-  r43 --> r46
-  r44 --> r46
-  r42 --> r46
-  r17 --> r47
-  r32 --> r47
-  r13 --> r49
-  r32 --> r49
-  r49 --> r50
-  r49 --> r51
-  r50 --> r51
-  r12 --> r52
-  r13 --> r52
-  r48 --> r52
-  r14 --> r53
-  r32 --> r53
-  r19 --> r54
-  r20 --> r54
-  r21 --> r54
-  r22 --> r54
-  r32 --> r54
-  r54 --> r55
-  r18 --> r56
-  r32 --> r56
-  r47 --> r57
-  r18 --> r57
-  r55 --> r58
-  r53 --> r58
-  r59 --> r60
-  r59 --> r61
-  r10 --> r61
-  r59 --> r62
-  r10 --> r62
-  r59 --> r63
-  r10 --> r63
-  r59 --> r64
-  r64 --> r65
-  r59 --> r66
-  r66 --> r67
-  r61 --> r67
+  r13 --> r45
+  r35 --> r45
+  r13 --> r46
+  r17 --> r46
+  r46 --> r47
+  r13 --> r48
+  r46 --> r49
+  r47 --> r49
+  r45 --> r49
+  r18 --> r50
+  r35 --> r50
+  r14 --> r52
+  r35 --> r52
+  r52 --> r53
+  r52 --> r54
+  r53 --> r54
+  r13 --> r55
+  r14 --> r55
+  r51 --> r55
+  r15 --> r56
+  r35 --> r56
+  r20 --> r57
+  r21 --> r57
+  r22 --> r57
+  r23 --> r57
+  r35 --> r57
+  r57 --> r58
+  r19 --> r59
+  r35 --> r59
+  r50 --> r60
+  r19 --> r60
+  r58 --> r61
+  r56 --> r61
+  r62 --> r63
+  r62 --> r64
+  r11 --> r64
+  r62 --> r65
+  r11 --> r65
+  r62 --> r66
+  r11 --> r66
   r62 --> r67
-  r10 --> r68
-  r10 --> r69
-  r10 --> r70
-  r68 --> r71
-  r69 --> r71
-  r70 --> r71
-  r66 --> r72
-  r73 --> r75
-  r74 --> r76
-  r75 --> r76
-  r76 --> r77
-  r77 --> r78
-  r24 --> r78
+  r67 --> r68
+  r62 --> r69
+  r69 --> r70
+  r64 --> r70
+  r65 --> r70
+  r11 --> r71
+  r11 --> r72
+  r11 --> r73
+  r71 --> r74
+  r72 --> r74
+  r73 --> r74
+  r69 --> r75
+  r76 --> r78
+  r77 --> r79
   r78 --> r79
-  r73 --> r80
-  r38 --> r81
-  r38 --> r82
-  r14 --> r83
-  r32 --> r83
-  r38 --> r84
-  r81 --> r84
-  r83 --> r84
-  r38 --> r85
-  r82 --> r85
-  r38 --> r86
+  r79 --> r80
+  r80 --> r81
+  r25 --> r81
+  r81 --> r82
+  r76 --> r83
+  r41 --> r84
+  r41 --> r85
+  r15 --> r86
+  r35 --> r86
+  r41 --> r87
   r84 --> r87
-  r85 --> r87
   r86 --> r87
-  r81 --> r87
-  r82 --> r87
-  r83 --> r87
-  r31 --> r88
-  r10 --> r91
+  r41 --> r88
+  r85 --> r88
+  r41 --> r89
+  r87 --> r90
+  r88 --> r90
+  r89 --> r90
+  r84 --> r90
+  r85 --> r90
+  r86 --> r90
+  r33 --> r91
+  r11 --> r94
 ```
 
 **Not drawn — 10 resources with no edge besides the gate's.** They wait for `agent.version` alone
 and nothing waits for them, so their position in §3 is the whole of what there is to say:
 
-- #5 `agent.keypair`
-- #6 `journal.storage-persistent`
-- #15 `pkg.pipewire-alsa`
-- #23 `pkg.libspa-0.2-libcamera.absent`
-- #25 `pkg.grim`
-- #33 `mount.tmp.tmpfs`
-- #36 `apt.daily-timers.enabled-and-active`
-- #89 `boot.config.camera-auto-detect`
-- #90 `boot.config.dtoverlay-vc4-kms-v3d-noaudio`
-- #92 `eeprom.config`
+- #6 `agent.keypair`
+- #7 `journal.storage-persistent`
+- #16 `pkg.pipewire-alsa`
+- #24 `pkg.libspa-0.2-libcamera.absent`
+- #26 `pkg.grim`
+- #36 `mount.tmp.tmpfs`
+- #39 `apt.daily-timers.enabled-and-active`
+- #92 `boot.config.camera-auto-detect`
+- #93 `boot.config.dtoverlay-vc4-kms-v3d-noaudio`
+- #95 `eeprom.config`
 
 ---
 
@@ -826,17 +856,17 @@ and nothing waits for them, so their position in §3 is the whole of what there 
 
 | | |
 |---|---|
-| Resources in the catalog | **92** |
-| Dependency edges, the gate's not counted | **93** |
-| Resources that declare at least one dependency | **57** |
-| Resources something else waits on, the gate not counted | **52** |
+| Resources in the catalog | **95** |
+| Dependency edges, the gate's not counted | **97** |
+| Resources that declare at least one dependency | **60** |
+| Resources something else waits on, the gate not counted | **55** |
 | Resources that wait for the gate alone and that nothing waits for | **10** |
 | Areas | **26** |
 | Longest chain, in resources | **6** |
 
 **Behind the gate the graph is wide, not deep.** The longest chain in it is 6 resources long:
 
-#73 `tool.xvf-host.installed` → #75 `firmware.xvf3800.recognised` → #76 `firmware.xvf3800.authorised` → #77 `firmware.xvf3800.consent` → #78 `firmware.xvf3800.written` → #79 `firmware.xvf3800.verified`
+#5 `unit.userconfig.disabled` → #32 `user.framelink.account` → #35 `boot.autologin.getty-tty1` → #52 `unit.chromium-kiosk.content` → #53 `unit.chromium-kiosk.enabled` → #54 `unit.chromium-kiosk.running-matches-content`
 
 So no resource in this catalog is more than 5 hops from something that gates nothing.
 Depth is not what the DAG is for here; refusing to attempt doomed work is.
@@ -848,14 +878,14 @@ stopped acting. The first row is the gate, which nobody has to name.
 
 | Position | Resource | Waiting on it directly | Blocked behind it |
 |---|---|---|---|
-| 1 | `agent.version` | 91 | 91 |
-| 32 | `boot.autologin.getty-tty1` | 7 | 15 |
-| 10 | `agent.adoption` | 11 | 13 |
-| 59 | `kiosk.binary.pinned-release` | 6 | 9 |
-| 12 | `pkg.labwc` | 4 | 6 |
-| 38 | `audio.modprobe.snd-usb-audio-index` | 5 | 6 |
-| 73 | `tool.xvf-host.installed` | 2 | 6 |
-| 14 | `pkg.wireplumber` | 2 | 5 |
-| 13 | `pkg.chromium` | 2 | 4 |
-| 74 | `firmware.xvf3800.image` | 1 | 4 |
+| 1 | `agent.version` | 94 | 94 |
+| 5 | `unit.userconfig.disabled` | 1 | 19 |
+| 32 | `user.framelink.account` | 2 | 18 |
+| 34 | `unit.getty-tty1.enabled` | 1 | 16 |
+| 35 | `boot.autologin.getty-tty1` | 7 | 15 |
+| 11 | `agent.adoption` | 11 | 13 |
+| 62 | `kiosk.binary.pinned-release` | 6 | 9 |
+| 13 | `pkg.labwc` | 4 | 6 |
+| 41 | `audio.modprobe.snd-usb-audio-index` | 5 | 6 |
+| 76 | `tool.xvf-host.installed` | 2 | 6 |
 
