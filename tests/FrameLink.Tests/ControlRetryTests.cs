@@ -99,6 +99,10 @@ public sealed class ControlRetryTests
         Assert.Null(body.Resource);
         Assert.Contains("restart and try again", body.Detail, StringComparison.Ordinal);
 
+        // The server knows only that the request arrived. The frame decides, and it refuses during a
+        // firmware write and during an installation.
+        Assert.Contains("the frame refuses this, stays on and resets nothing", body.Detail, StringComparison.Ordinal);
+
         var request = await WaitForRetryAsync(agent);
 
         Assert.NotNull(request);

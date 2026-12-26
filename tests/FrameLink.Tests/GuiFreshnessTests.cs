@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace FrameLink.Tests;
 
@@ -120,6 +121,27 @@ public sealed class GuiFreshnessTests
         Assert.True(
             offenders.Count == 0,
             "The GUI bundle reaches outside the container:\n" + string.Join('\n', offenders));
+    }
+
+    [Fact]
+    public void The_page_promises_neither_power_action_without_its_exception()
+    {
+        // Decision 107: a frame refuses both during a firmware write and during an installation. The
+        // sentence under each button stands there before the press, so it may not say that the frame
+        // goes down whatever it is doing.
+        var wwwroot = Path.Combine(RepositoryRoot(), "src", "FrameLink.Control", "wwwroot");
+        var sentences = Directory.EnumerateFiles(wwwroot, "*.js", SearchOption.AllDirectories)
+            .SelectMany(file => Regex.Matches(File.ReadAllText(file), "goes down as soon as it is asked[^<`]*"))
+            .Select(match => match.Value)
+            .ToList();
+
+        Assert.Equal(2, sentences.Count);
+        Assert.All(sentences, sentence =>
+        {
+            Assert.Contains("firmware is being written", sentence, StringComparison.Ordinal);
+            Assert.Contains("software is being installed", sentence, StringComparison.Ordinal);
+            Assert.Contains("the frame then refuses", sentence, StringComparison.Ordinal);
+        });
     }
 
     [Fact]

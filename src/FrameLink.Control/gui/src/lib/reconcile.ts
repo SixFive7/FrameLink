@@ -139,7 +139,7 @@ const EVENT: Record<DeviceEventKind, Presentation> = {
 		icon: 'alert',
 		meaning:
 			'An attempt budget ran out and you were notified, or the frame has been refused a restart ' +
-			'it needs for an hour. The record says which.'
+			'it needs for an hour, or it cannot look at its own memory. The record says which.'
 	},
 	boot: {
 		label: 'Boot',

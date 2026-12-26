@@ -276,7 +276,9 @@
 						<p class="retry-said" in:collapse>{restartSaid}</p>
 					{:else}
 						<p class="retry-note">
-							The frame goes down as soon as it is asked and comes back in about a minute.
+							The frame goes down as soon as it is asked and comes back in about a minute, unless
+							firmware is being written to its microphone unit or software is being installed on
+							it. Neither may be cut off, so the frame then refuses the restart and says why.
 						</p>
 					{/if}
 				</div>

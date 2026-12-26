@@ -235,7 +235,10 @@ public static class RetryEndpoints
             Detail = outcome is RetryOutcome.Sent
                 ? reboot
                     ? "This frame has been asked to restart and try again. Its attempt budgets are reset and it is "
-                        + "going down now; it comes back in about a minute and starts reconciling from the top."
+                        + "going down now; it comes back in about a minute and starts reconciling from the top. One "
+                        + "exception: if firmware is being written to its microphone unit right now, or software is "
+                        + "being installed on it, the frame refuses this, stays on and resets nothing, because cutting "
+                        + "either off can break it. It then says so in the list of frames."
                     : named is null
                         ? "This frame has been asked to try every setting it gave up on again. Its attempt budgets are "
                             + "reset; the next reconcile pass picks them up."
