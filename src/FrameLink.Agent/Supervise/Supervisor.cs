@@ -225,6 +225,12 @@ public sealed class Supervisor
     private readonly List<(SupervisionWindow Window, IReadOnlyList<string> Resources)> _watching = [];
 
     private DateTimeOffset? _lastMemoryCheck;
+
+    // Since when the look at the memory gets no answer, how often, and whether somebody was told.
+    private DateTimeOffset? _memorySilentSince;
+    private int _memorySilentLooks;
+    private bool _memorySilenceTold;
+
     private DateTimeOffset? _lastLivenessRestart;
     private DateTimeOffset? _lastPageRefresh;
     private DateOnly? _lastDailyRestart;
@@ -326,6 +332,9 @@ public sealed class Supervisor
             // through an outage, which is the offline half of §1.2 principle 2.
             LastStandDown = "the product is not running, so there is nothing to keep alive";
             _callEndsPending = 0;
+
+            // Nobody looks while it stands down, so that time is not time without an answer.
+            _memorySilentSince = null;
             return 0;
         }
 
@@ -358,9 +367,7 @@ public sealed class Supervisor
             {
                 // A supervisor that dies takes the memory watchdog with it, which is how v1 died
                 // every ninety minutes. §1.2.3 forbids repairing invisibly, not surviving loudly:
-                // the reason is recorded and the next tick happens on schedule. A ps that did not
-                // answer in time is no different (decision 107): it measured nothing, so nothing is
-                // concluded from it and it is asked again.
+                // the reason is recorded and the next tick happens on schedule.
                 _services.Log.Warn($"A supervision tick failed and was skipped: {exception.Message}");
             }
 
@@ -390,7 +397,33 @@ public sealed class Supervisor
 
         _lastMemoryCheck = now;
 
-        var sample = await _services.Memory.SampleAsync(cancellationToken).ConfigureAwait(false);
+        MemorySample sample;
+
+        try
+        {
+            sample = await _services.Memory.SampleAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (ProcessTimeoutException exception)
+        {
+            // It measured nothing, so nothing is concluded from it, and it is asked again at the next
+            // tick instead of a whole interval later (decision 107). It ends this look and not the
+            // tick: the other four behaviours do not need ps.
+            _lastMemoryCheck = previousCheck;
+            await NoteMemorySilenceAsync(exception.Message, now, cancellationToken).ConfigureAwait(false);
+            return 0;
+        }
+
+        if (_memorySilentLooks > 0)
+        {
+            _services.Log.Info(string.Create(
+                CultureInfo.InvariantCulture,
+                $"The memory of the browser can be looked at again. Looks without an answer: {_memorySilentLooks}."));
+
+            _memorySilentSince = null;
+            _memorySilentLooks = 0;
+            _memorySilenceTold = false;
+        }
+
         var overCeiling = sample.BrowserTreeRssKb > settings.BrowserTreeRssCeilingKb;
 
         // -1 means /proc/meminfo could not be read. Treating that as "under the floor" would
@@ -424,6 +457,57 @@ public sealed class Supervisor
         // stood aside for had finished, with the memory still climbing.
         _lastMemoryCheck = previousCheck;
         return 0;
+    }
+
+    /// <summary>
+    /// Counts a look at the memory that got no answer, and tells somebody once when that lasts.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The pass asks <c>systemctl</c>, <c>pgrep</c> and the package database itself and keeps the count
+    /// of what it finds. Nothing there asks <c>ps</c>, so a <c>ps</c> that never answers would leave
+    /// this frame without its last defence against a full memory, and nobody would know.
+    /// </para>
+    /// <para>
+    /// It is told after one whole <see cref="SupervisionSettings.MemoryCheckInterval"/>, which is how
+    /// long the watchdog may go without a measurement, and then not again until a look has succeeded.
+    /// The kind is <see cref="DeviceEventKinds.Escalation"/>, because that is the one the Fleet Manager
+    /// brings to somebody.
+    /// </para>
+    /// </remarks>
+    private async Task NoteMemorySilenceAsync(string why, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        LastStandDown = why;
+        _memorySilentLooks++;
+        _services.Log.Warn($"A look at the memory of the browser was skipped, and the next tick takes it again: {why}");
+
+        var since = _memorySilentSince ??= now;
+
+        if (_memorySilenceTold || now - since < _services.Settings.MemoryCheckInterval)
+        {
+            return;
+        }
+
+        _memorySilenceTold = true;
+
+        var summary = string.Create(
+            CultureInfo.InvariantCulture,
+            $"For {(int)(now - since).TotalMinutes} minutes this frame has not been able to see how much memory its browser uses, so nothing restarts the browser before the memory is full. It keeps looking. If this frame gets slow or its photos stop, restart it.");
+
+        _services.Log.Fail($"{summary} {why}");
+
+        await _services.Telemetry.EventAsync(
+            new DeviceEvent
+            {
+                DeviceId = _services.DeviceId,
+                Kind = DeviceEventKinds.Escalation,
+                OccurredUtc = now,
+                Resource = MemoryWatchdog,
+                Summary = summary,
+                Delta = $"expected a measurement, observed: {why}",
+                Attempts = _memorySilentLooks,
+            },
+            cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<int> DailyTickAsync(DateTimeOffset now, CancellationToken cancellationToken)

@@ -18,7 +18,8 @@ namespace FrameLink.Agent.Hosting;
 /// one <c>pgrep</c> that took more than thirty seconds while <c>apt</c> was busy ended the loop
 /// <c>screen-handover</c> and stopped a frame on which nothing was wrong. A program that has stopped
 /// answering for good is found by the checks of the pass, which ask the same service manager, the
-/// same package database and the same microphone unit, and which keep the count.
+/// same package database and the same microphone unit, and which keep the count. Nothing in the pass
+/// asks <c>ps</c>, so the supervision counts that one itself and tells somebody.
 /// </para>
 /// <para>
 /// <b>Only a look throws it.</b> A command that changes something and does not answer in time is

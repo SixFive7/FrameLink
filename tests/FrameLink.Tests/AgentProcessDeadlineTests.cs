@@ -9,6 +9,7 @@ using FrameLink.Agent.Stage;
 using FrameLink.Agent.State;
 using FrameLink.Agent.Supervise;
 using FrameLink.Agent.Telemetry;
+using FrameLink.Protocol;
 
 namespace FrameLink.Tests;
 
@@ -777,6 +778,107 @@ public sealed class AgentProcessDeadlineTests
         Assert.Equal(1, await supervisor.TickAsync(TestContext.Current.CancellationToken));
         Assert.Contains(telemetry.Events, sent => sent.Summary.Contains("did not answer within", StringComparison.Ordinal));
         Assert.Equal(0, await supervisor.TickAsync(TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task A_memory_look_without_an_answer_is_taken_again_at_the_next_tick()
+    {
+        var clock = new ManualClock();
+        var probe = new SilentPs { Silent = true };
+        var supervisor = Watchdog(probe, clock, new RecordingTelemetry());
+
+        Assert.Equal(0, await supervisor.TickAsync(TestContext.Current.CancellationToken));
+
+        // One slow ps used to cost the whole interval of five minutes, with the browser far over its
+        // ceiling and the memory still climbing.
+        probe.Silent = false;
+        clock.UtcNow += SupervisionSettings.Defaults.KioskCheckInterval;
+
+        Assert.Equal(1, await supervisor.TickAsync(TestContext.Current.CancellationToken));
+        Assert.Equal(2, probe.Looks);
+    }
+
+    [Fact]
+    public async Task A_ps_that_never_answers_is_told_to_somebody_once_and_switches_nothing_else_off()
+    {
+        var clock = new ManualClock();
+        var probe = new SilentPs { Silent = true };
+        var telemetry = new RecordingTelemetry();
+        var channel = new LocalChannel();
+        var supervisor = Watchdog(probe, clock, telemetry, channel);
+
+        async Task<int> TicksAsync(TimeSpan lasting)
+        {
+            var acted = 0;
+
+            for (var until = clock.UtcNow + lasting; clock.UtcNow < until;)
+            {
+                // The page is there, so nothing is done for its sake.
+                channel.Receive(new PageMessage { Kind = PageMessage.KindAlive }, clock.UtcNow);
+                acted += await supervisor.TickAsync(TestContext.Current.CancellationToken);
+                clock.UtcNow += SupervisionSettings.Defaults.KioskCheckInterval;
+            }
+
+            return acted;
+        }
+
+        // Not for one that is slow for a moment.
+        Assert.Equal(0, await TicksAsync(TimeSpan.FromMinutes(4)));
+        Assert.Empty(telemetry.Events);
+
+        await TicksAsync(TimeSpan.FromHours(3));
+        var told = Assert.Single(telemetry.OfKind(DeviceEventKinds.Escalation));
+        Assert.Equal(Supervisor.MemoryWatchdog, told.Resource);
+        Assert.Contains("did not answer within", told.Delta, StringComparison.Ordinal);
+
+        // The behaviours after it in the same tick go on: a call that ends still gets its camera back.
+        channel.Receive(new PageMessage { Kind = PageMessage.KindCallEnded }, clock.UtcNow);
+        Assert.Equal(1, await supervisor.TickAsync(TestContext.Current.CancellationToken));
+        Assert.Contains(telemetry.Events, sent => sent.Resource == Supervisor.CameraRecycle);
+
+        // Once per time that it lasts, so a look that succeeds in between makes the next one news.
+        probe.Silent = false;
+        probe.Sample = new MemorySample(200_000, 4, 900_000);
+        await TicksAsync(TimeSpan.FromMinutes(1));
+        probe.Silent = true;
+        await TicksAsync(TimeSpan.FromMinutes(30));
+        Assert.Equal(2, telemetry.OfKind(DeviceEventKinds.Escalation).Count());
+    }
+
+    private static Supervisor Watchdog(
+        IMemoryProbe probe,
+        ManualClock clock,
+        RecordingTelemetry telemetry,
+        LocalChannel? channel = null) => new(new SupervisionServices
+        {
+            Channel = channel ?? new LocalChannel(),
+            Session = new FakeUserSession(),
+            Memory = probe,
+            Interlock = new SupervisionInterlock(),
+            Hub = new AgentStatusHub(AgentStatusFactory.Green()),
+            Telemetry = telemetry,
+            Clock = clock,
+            Log = new RecordingLog(),
+            TimeZone = TimeZoneInfo.Utc,
+        });
+
+    /// <summary>A browser far over its ceiling, on a frame whose <c>ps</c> can stop answering.</summary>
+    private sealed class SilentPs : IMemoryProbe
+    {
+        public bool Silent { get; set; }
+
+        public int Looks { get; private set; }
+
+        public MemorySample Sample { get; set; } = new(9_000_000, 4, 900_000);
+
+        public async ValueTask<MemorySample> SampleAsync(CancellationToken cancellationToken)
+        {
+            Looks++;
+
+            return Silent
+                ? await new ProcMemoryProbe(new MemorySystemFiles(), new TimingOutRunner()).SampleAsync(cancellationToken)
+                : Sample;
+        }
     }
 
     private static ProcessResult SilentSystemctl() => ProcessResult.DeadlineExceeded(

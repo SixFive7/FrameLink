@@ -76,7 +76,7 @@ public static class DeviceEventKinds
 
     /// <summary>
     /// An attempt budget was exhausted and the operator has been notified (§2.5), or a restart the frame
-    /// needs has been refused for an hour (decision 107).
+    /// needs has been refused for an hour, or the frame cannot look at its own memory (decision 107).
     /// </summary>
     public const string Escalation = "escalation";
 
