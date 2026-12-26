@@ -104,6 +104,7 @@ Key design decisions and the reasoning behind them:
 - [Kiosk Switching Architecture](research/kiosk-architecture.md): why SPA with iframe over tab switching
 - [Camera & Audio](research/camera-audio.md): libcamera + PipeWire for Camera Module 3, ReSpeaker XVF3800 mic array + enclosed speaker for audio
 - [2GB RAM Feasibility](research/ram-feasibility.md): budget analysis, mitigations, and mandatory hardware validation plan
+- [Slideshow Video Storage](research/slideshow-video-storage.md): where the frame should keep slideshow videos, what that costs the SD card, and why the stored photos never change (open, no decision yet)
 
 ## Build Guide
 
