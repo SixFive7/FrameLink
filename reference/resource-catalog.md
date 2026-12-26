@@ -767,7 +767,7 @@ The resources below are the v2 shape of what guide 9's Compose file configured.
 - **Value source** — fleet setting `slideshow.offlineMode` (default `true`).
 - **Risk** — —
 - **Notes** — Two settings cooperate for offline operation and only one of them is here: this one makes Kiosk **download and cache**; `use_offline_mode=true` inside `app.config.immich-kiosk-url` makes Kiosk **serve from that cache**. Either alone leaves the frame blank when Immich is unreachable — which [§2.6](../version2.md) says must never happen in someone else's house.
-  **The stored photos are replaced every 24 hours.** The agent starts Kiosk with `KIOSK_OFFLINE_MODE_EXPIRATION_HOURS=24` (`KioskProcess.OfflineRefreshHours`), which is fixed and not a setting. Kiosk refills its store only when that store is empty or expired, and expiry is off by default, so without it a frame kept the first 200 photos it ever downloaded: a new photo never appeared and a change of album changed nothing. When Immich cannot be reached, an expired store is kept until it can. Read in the v0.42.0 source, not yet seen on a frame.
+  **The stored photos are replaced every 24 hours, by the agent** (`KioskPhotoRefresh`, [decision 104](../version2.md)). Kiosk refills its store only when that store is empty or expired. Without a refresh a frame kept the first 200 photos it ever downloaded: a new photo never appeared, a deleted one never left and a change of album changed nothing. Kiosk's own expiry throws the photos away before it knows whether it can fetch new ones, so the agent starts it with `KIOSK_OFFLINE_MODE_EXPIRATION_HOURS=0` (`KioskProcessSettings.OfflineExpirationHours`), which is never. Once an hour the agent looks whether the store is a day old. If it is, the agent asks Kiosk for one photo straight from Immich and empties the store only when that photo has come. Neither value is a setting. Read in the v0.42.0 source, not yet seen on a frame.
 
 **`kiosk.config.offline-asset-count`**
 
@@ -793,7 +793,7 @@ The resources below are the v2 shape of what guide 9's Compose file configured.
 **`kiosk.process.supervised`**
 
 - **From** — [guide 9 steps 3–4](../docs/9-immich-kiosk.md#3-start-the-immich-kiosk-container) (the `restart: always` policy and the `HTTP 200` check)
-- **Sets** — the kiosk child process running under the agent's supervision and answering `HTTP 200`, with an environment that also has it replace its stored photos every 24 hours (see `kiosk.config.offline-mode-enabled`).
+- **Sets** — the kiosk child process running under the agent's supervision and answering `HTTP 200`, with an environment that also keeps it from throwing its stored photos away by itself (see `kiosk.config.offline-mode-enabled`).
 - **Observe** — child process alive **and** `curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:3000` → `200`.
 - **Verify** — identical.
 - **dependsOn** — `kiosk.listen-address`, `kiosk.config.immich-url`, `kiosk.config.immich-api-key`

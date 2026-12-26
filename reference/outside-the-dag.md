@@ -235,6 +235,9 @@ hurry was no longer enough: the restart that follows every act cut the download 
 performs the update and waits for it. This loop stays outside, every hour, for the reason above: a
 frame that has stopped still has to receive the release that repairs it. The two take turns.
 
+The interlock with a firmware write is asked a third time, in the instant before the restart, and
+that time it also takes the frame, so no write begins behind it ([decision 104](../version2.md)).
+
 ---
 
 ### A5 — The reconcile loop itself
@@ -477,6 +480,11 @@ and `firmware.xvf3800.image` are already resources it needs. What breaks, and ea
    These four are answerable — decision 91's interlocks all become graph concepts — but they are
    the whole of the work, and none of them is a reason not to.
 
+**Since then (2026-12-26): the interlock works in both directions**
+([decision 104](../version2.md)). `ArrayFlashWindow` decides in one step whether a write or a restart
+has the frame. A write is refused while an update is being fetched, and while a repair, an update or
+a person is taking the frame down.
+
 ---
 
 ### A12 — Call button watch
@@ -564,6 +572,12 @@ supervised behaviour either.
 (`Resources/KioskResources.cs:661`) already carries everything reportable. Moving the *starting*
 in produces the non-converging loop the remark describes.
 
+**Since then (2026-12-26): a loop of its own replaces the stored photos once a day**
+([decision 104](../version2.md)). `KioskPhotoRefresh` looks every hour and removes the photos in
+Kiosk's store when they are a day old and Kiosk has just fetched a new one from Immich. It is outside
+the graph because a photo that is a day old is no fault of the frame: there is nothing to repair and
+nothing to restart for. The list of loops holds sixteen since then.
+
 ---
 
 ## 3. Started by the process, but not in that list of fourteen
@@ -622,6 +636,9 @@ loop and touches nothing but the journal … the worst case is one extra pass be
 
 **Why it is outside — (i).** It is a transport. `LocalChannel.cs:6-11` states it is deliberately not
 a second control protocol.
+
+**Since then (2026-12-26): it is open to the frame's own page only.** `LocalOrigin` refuses a
+connection whose `Origin` header names another page ([decision 104](../version2.md)).
 
 ---
 

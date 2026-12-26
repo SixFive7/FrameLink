@@ -856,3 +856,18 @@ reads as written, and the set it applies to is the whole graph.
 **A publish no longer runs its subscribers.** Where this document or the two beside it reason that a
 blocked subscriber blocks the pass, that is over: each subscriber has a lane of its own and is told
 the newest state.
+
+**One thing changes the order of a walk** ([decision 104](../version2.md)). While somebody's yes to a
+firmware write stands, `firmware.xvf3800.written` and everything it depends on are walked first, and
+the rest follows. Both parts keep the declaration order inside, so nothing comes before what it
+depends on, and the same frame in the same state still makes the same walk.
+
+**Four more bounds came with that decision.** The 10 s of `DefaultAnswerDeadline` above now hold for
+each address of the Fleet Manager.
+
+| Value | Where | What fires | Kind |
+|---|---|---|---|
+| 15 min | `VerifiedFetch.DefaultDeadline`, for the slideshow program and the microphone's control program | The download counts as failed, and the attempt counts | M |
+| 24 h | `KioskPhotoRefresh.MaximumAge` | The stored photos are replaced, if a new one can be fetched | C |
+| 1 h | `KioskPhotoRefresh.Interval` | The age of the stored photos is looked at again | C |
+| 2 min | `KioskPhotoRefresh.AnswerDeadline` | Immich has not given a photo: the stored ones stay | M |
