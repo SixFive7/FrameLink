@@ -67,8 +67,8 @@ public static class ArrayFlashPin
         "Nobody will be standing at this frame while its microphone is written.",
         "Mains loss during the write is unguardable at the device: no interlock in this product can reach it, and a "
             + "write interrupted by loss of power can leave the microphone unusable until somebody recovers it by hand.",
-        "Recovery needs physical access — power the unit off, hold Mute, power it back on — so a frame nobody can "
-            + "reach is a frame nobody can recover.",
+        "This product has no recovery for a microphone that no longer starts: somebody has to go to the frame and "
+            + "replace it or repair it by hand.",
         "This applies to one write on one named frame. It is spent the instant the write starts and authorises "
             + "nothing afterwards.",
     ];
