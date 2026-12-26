@@ -267,6 +267,42 @@ public sealed class AgentScreenHandoverTests
     }
 
     [Fact]
+    public async Task A_terminal_brought_forward_by_hand_is_left_there_and_is_no_fault()
+    {
+        // §2.7 promises Ctrl+Alt+F8 as the way to read the narration behind the photos. The panel
+        // is then on the wrong one of the two by every reading but one: the right one had been
+        // confirmed, so this is a person and not a switch that never happened.
+        using var frame = new Panel();
+        frame.Processes.CompositorRunning = true;
+        Assert.Equal(ScreenOwner.Product, await frame.Handover.ReconcileAsync(None));
+
+        frame.Terminals.Active = TtyTerminal.AgentTerminal;
+        frame.Clock.UtcNow += TimeSpan.FromHours(1);
+        await frame.Handover.ReconcileAsync(None);
+
+        Assert.Equal(TtyTerminal.AgentTerminal, frame.Terminals.Active);
+        Assert.Equal(ScreenState.SomebodyElse, (await frame.Handover.LookAsync(None)).State);
+    }
+
+    [Fact]
+    public async Task A_look_at_the_panel_changes_nothing_and_keeps_its_own_clock()
+    {
+        using var frame = new Panel(foreground: TtyTerminal.AgentTerminal);
+        frame.Processes.CompositorRunning = true;
+
+        var first = await frame.Handover.LookAsync(None);
+        Assert.Equal(ScreenState.Switching, first.State);
+        Assert.Equal(TtyTerminal.ProductTerminal, first.WantedTerminal);
+
+        // No loop ran in between, and that is the point: one that has died must not be able to
+        // keep a stuck panel "under way".
+        frame.Clock.UtcNow += frame.Handover.MayTake;
+
+        Assert.Equal(ScreenState.Stuck, (await frame.Handover.LookAsync(None)).State);
+        Assert.Empty(frame.Terminals.Activated);
+    }
+
+    [Fact]
     public async Task Finding_the_terminal_already_in_front_counts_as_holding_it()
     {
         // The kernel is asked nothing when the answer is already right, which is what keeps a

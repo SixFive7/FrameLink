@@ -190,6 +190,18 @@ public sealed class Supervisor
     public static IReadOnlyList<string> BrowserResources { get; } =
         [ChromiumKioskRunningResource.ResourceName];
 
+    /// <summary>
+    /// What a browser restart may make untrue for a moment: the process, and the page it showed.
+    /// </summary>
+    /// <remarks>
+    /// The window covers both and the stand-down asks only about <see cref="BrowserResources"/>.
+    /// Between the old page and the new one <c>stage.page-rendered</c> has nothing to look at, and
+    /// a supervised restart must not stop the product for that. But a page that is waited for is
+    /// not something the reconciler is working on, so it is no reason to leave a browser alone.
+    /// </remarks>
+    public static IReadOnlyList<string> DisturbedByABrowserRestart { get; } =
+        [.. BrowserResources, PageRenderedResource.ResourceName];
+
     /// <summary>The resources a camera recycle transiently disturbs.</summary>
     /// <remarks>
     /// These were named here before the camera block existed, as strings; now that it does they are
@@ -657,7 +669,11 @@ public sealed class Supervisor
             return false;
         }
 
-        var window = _services.Interlock.Open(behaviour, BrowserResources, now, _services.Settings.RecoveryDeadline);
+        var window = _services.Interlock.Open(
+            behaviour,
+            DisturbedByABrowserRestart,
+            now,
+            _services.Settings.RecoveryDeadline);
         Watch(window, BrowserResources);
 
         // The page that was there is gone. Forgetting its last check-in is what stops the liveness

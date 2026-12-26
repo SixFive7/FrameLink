@@ -508,6 +508,11 @@ public sealed class AgentHost
             Button = button,
             Kiosk = kiosk,
 
+            // Decision 96. The two things that decide what is on the panel keep their own fast
+            // loops below, and the graph asks both of them how that is going.
+            Screen = screen,
+            Page = () => browserStage,
+
             // Decisions 91 and 93, moved into the graph. The catalog holds the six rungs of the
             // firmware chain and this is what the last two of them act and ask through; the
             // interlocks themselves never left ArrayFirmwareFlash.

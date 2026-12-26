@@ -2,6 +2,7 @@ using FrameLink.Agent.Hosting;
 using FrameLink.Agent.Kiosk;
 using FrameLink.Agent.Local;
 using FrameLink.Agent.Reconcile;
+using FrameLink.Agent.Stage;
 using FrameLink.Agent.Update;
 
 namespace FrameLink.Agent.Resources;
@@ -38,6 +39,24 @@ public sealed record DeviceCatalogContext
 
     /// <summary>Whether anything can show a picture.</summary>
     public required IDisplayProbe Display { get; init; }
+
+    /// <summary>
+    /// What moves the panel between the agent's text and the product, where there is a panel.
+    /// </summary>
+    /// <remarks>
+    /// Optional for the reason <see cref="Button"/> is: it is a live object with a loop behind it.
+    /// <c>stage.screen-owner</c> reports its absence as a machine with no screen to switch.
+    /// </remarks>
+    public ScreenHandover? Screen { get; init; }
+
+    /// <summary>
+    /// The stage that waits for the page, once it exists.
+    /// </summary>
+    /// <remarks>
+    /// Late for the reason <see cref="ArrayFlash"/> is: it needs the supervisor's channel and
+    /// window, and is built after the catalog.
+    /// </remarks>
+    public Func<BrowserStage?> Page { get; init; } = () => null;
 
     /// <summary>How a reboot is told from a service restart.</summary>
     public required IBootIdentity Boot { get; init; }
@@ -265,7 +284,12 @@ public static class DeviceCatalog
             new DisplayPanelOverlayResource(context.Files, guard, context.Display, context.Log),
             new ConsoleRotationResource(context.Files, guard, context.Log),
 
-            // Position 4. The identity everything the Fleet Manager knows about this frame hangs
+            // Directly after the two that light the panel, because it is the third fact about the
+            // same thing: there is a picture, it is the right way up, and it is the right picture.
+            // Everything below reports to somebody through this screen.
+            new ScreenOwnerResource(context.Screen),
+
+            // Position 5. The identity everything the Fleet Manager knows about this frame hangs
             // off, and the one resource whose failure a person has to resolve rather than the
             // agent — a regenerated keypair is a new device wearing the old frame's name (§3.3).
             new AgentKeypairResource(context.Store, context.Files, context.DeviceId),
@@ -449,6 +473,12 @@ public static class DeviceCatalog
             kioskUnit,
             new ChromiumKioskEnabledResource(context.Session),
             new ChromiumKioskRunningResource(context.Files, context.Session, kioskUnit),
+
+            // The end of the browser block and the only entry in it that knows whether anybody can
+            // see anything. Ahead of everything that also lives in the login session, on purpose:
+            // a session that is held down makes some of those wrong too, and repairing them first
+            // would spend this frame's reboots on consequences.
+            new PageRenderedResource(context.Page),
 
             // Positions 48–53, the camera chain. It sits after the browser and before the product
             // layer, and its own order is the catalog's: switch WirePlumber's camera hunting off

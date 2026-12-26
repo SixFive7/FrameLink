@@ -13,6 +13,50 @@ public enum ScreenOwner
     Product,
 }
 
+/// <summary>How what the panel shows compares with what it should show.</summary>
+public enum ScreenState
+{
+    /// <summary>The right terminal is in front.</summary>
+    Right,
+
+    /// <summary>The machine has no virtual consoles, so there is nothing to switch.</summary>
+    NoConsoles,
+
+    /// <summary>
+    /// Somebody chose another terminal at the keyboard: a third one, or the other of the two after
+    /// the right one had been in front (§5.5).
+    /// </summary>
+    SomebodyElse,
+
+    /// <summary>The wrong one is in front, for no longer than a switch may take.</summary>
+    Switching,
+
+    /// <summary>The wrong one is in front, and it is not going to change by itself.</summary>
+    Stuck,
+}
+
+/// <summary>One look at the panel, for <c>stage.screen-owner</c>.</summary>
+public sealed record ScreenReading
+{
+    /// <summary>How the two compare.</summary>
+    public required ScreenState State { get; init; }
+
+    /// <summary>Whose the panel should be.</summary>
+    public required ScreenOwner Wanted { get; init; }
+
+    /// <summary>The terminal that belongs to <see cref="Wanted"/>.</summary>
+    public required int WantedTerminal { get; init; }
+
+    /// <summary>The terminal the kernel says is in front, or null when it does not say.</summary>
+    public int? Foreground { get; init; }
+
+    /// <summary>Whether the kernel takes a request to switch.</summary>
+    public bool CanSwitch { get; init; } = true;
+
+    /// <summary>How long the wrong terminal has been in front.</summary>
+    public TimeSpan WrongFor { get; init; }
+}
+
 /// <summary>
 /// <b>Moves the panel between §2.7's two stages</b> — the agent's console terminal and the
 /// product's.
@@ -54,6 +98,13 @@ public enum ScreenOwner
 /// edge-triggered handover would have exactly one attempt per transition and no way to notice it
 /// failed.
 /// </para>
+/// <para>
+/// <b>This is the hand and <c>stage.screen-owner</c> is the judge</b> (decision 96). The loop stays
+/// outside the graph because it has to act within seconds and a pass runs every five minutes. What
+/// it could not do from there is say that it had failed, so the graph has an entry that reads the
+/// same two facts through <see cref="LookAsync"/>, reports a panel that stays wrong, and repairs it
+/// the way everything else is repaired.
+/// </para>
 /// </remarks>
 public sealed class ScreenHandover : IDisposable
 {
@@ -66,7 +117,9 @@ public sealed class ScreenHandover : IDisposable
     private readonly IAgentLog _log;
     private readonly Func<BrowserStagePhase> _phase;
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly Lock _looking = new();
 
+    private DateTimeOffset? _wrongSince;
     private DateTimeOffset _nextAttemptUtc = DateTimeOffset.MinValue;
     private DateTimeOffset? _wantedAgentSince;
     private int? _standingAsideOn;
@@ -145,6 +198,16 @@ public sealed class ScreenHandover : IDisposable
     /// </remarks>
     public TimeSpan CoverAfter { get; init; } = TimeSpan.FromSeconds(5);
 
+    /// <summary>
+    /// How long the wrong terminal may be in front before that is a fault and not a switch.
+    /// </summary>
+    /// <remarks>
+    /// The sum of everything the loop may rightly be waiting for, so it cannot be shorter than the
+    /// loop's own patience: the grace before the console covers a compositor, the pause after an
+    /// attempt, the attempt itself, and a tick on either side.
+    /// </remarks>
+    public TimeSpan MayTake => CoverAfter + Settle + SwitchDeadline + PollInterval + PollInterval;
+
     /// <summary>Whose the panel was last <i>confirmed</i> to be, or null if never confirmed.</summary>
     public ScreenOwner? Held { get; private set; }
 
@@ -202,6 +265,21 @@ public sealed class ScreenHandover : IDisposable
         }
     }
 
+    /// <summary>
+    /// What the panel shows now and what it should show, without changing either.
+    /// </summary>
+    /// <remarks>
+    /// Read from the kernel and from <c>pgrep</c> at this moment. The one thing taken from before is
+    /// since when the panel has been wrong, which the loop and this method keep together: a loop
+    /// that has stopped looking must not be able to stop the clock.
+    /// </remarks>
+    public async Task<ScreenReading> LookAsync(CancellationToken cancellationToken)
+    {
+        var wanted = Decide(await CompositorIsRunningAsync(cancellationToken).ConfigureAwait(false), _phase());
+
+        return Read(wanted, _terminals.Foreground(), _clock.UtcNow);
+    }
+
     /// <summary>Asks who the panel should belong to and makes it so, once.</summary>
     /// <returns>Whose the panel is now confirmed to be, or null if that is not known.</returns>
     public async Task<ScreenOwner?> ReconcileAsync(CancellationToken cancellationToken)
@@ -215,6 +293,10 @@ public sealed class ScreenHandover : IDisposable
         var now = _clock.UtcNow;
 
         _wantedAgentSince = wanted is ScreenOwner.Agent ? _wantedAgentSince ?? now : null;
+
+        // Only the clock is kept here. What the loop does is still decided against what it last
+        // confirmed, so a terminal somebody brought forward by hand stays where they put it.
+        Read(wanted, _terminals.Foreground(), now);
 
         if (wanted == Held || now < _nextAttemptUtc)
         {
@@ -300,6 +382,52 @@ public sealed class ScreenHandover : IDisposable
         }
     }
 
+    private int TerminalOf(ScreenOwner owner) => owner is ScreenOwner.Agent ? AgentTerminal : ProductTerminal;
+
+    /// <summary>Compares the two, and keeps the clock on a panel that is wrong.</summary>
+    /// <remarks>
+    /// The right terminal was confirmed in front and now another one is, without this object having
+    /// asked for it: that is Ctrl+Alt+F8 to read the narration behind the photos, or Ctrl+Alt+F1 to
+    /// log in behind the narration. §2.7 promises both, so it is not a fault. A switch that never
+    /// happened looks different, because then nothing was confirmed.
+    /// </remarks>
+    private ScreenReading Read(ScreenOwner wanted, int? foreground, DateTimeOffset now)
+    {
+        var terminal = TerminalOf(wanted);
+        var reading = new ScreenReading
+        {
+            State = ScreenState.Right,
+            Wanted = wanted,
+            WantedTerminal = terminal,
+            Foreground = foreground,
+            CanSwitch = Switchable,
+        };
+
+        lock (_looking)
+        {
+            var state = foreground == terminal ? ScreenState.Right
+                : foreground is null && !Switchable ? ScreenState.NoConsoles
+                : foreground is { } other
+                    && (Held == wanted || (other != AgentTerminal && other != ProductTerminal)) ? ScreenState.SomebodyElse
+                : ScreenState.Switching;
+
+            if (state is not ScreenState.Switching)
+            {
+                _wrongSince = null;
+                return reading with { State = state };
+            }
+
+            _wrongSince ??= now;
+            var wrongFor = now - _wrongSince.Value;
+
+            return reading with
+            {
+                State = Switchable && wrongFor < MayTake ? ScreenState.Switching : ScreenState.Stuck,
+                WrongFor = wrongFor,
+            };
+        }
+    }
+
     /// <summary>Whether a compositor holds the product's terminal.</summary>
     /// <remarks>
     /// <c>pgrep -x labwc</c>, exactly as <c>session.bash-profile-exec-labwc</c> observes it. A
@@ -328,7 +456,7 @@ public sealed class ScreenHandover : IDisposable
             return false;
         }
 
-        var target = owner is ScreenOwner.Agent ? AgentTerminal : ProductTerminal;
+        var target = TerminalOf(owner);
         var foreground = _terminals.Foreground();
 
         if (foreground == target)

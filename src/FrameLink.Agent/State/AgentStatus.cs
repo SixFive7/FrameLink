@@ -194,6 +194,17 @@ public sealed record AgentStatus
     /// </remarks>
     public bool Drifted { get; init; }
 
+    /// <summary>
+    /// Whether the photo page has been taken off the screen because it did not render (§2.7).
+    /// </summary>
+    /// <remarks>
+    /// Its own fact beside <see cref="Drifted"/>, because the stage knows it within seconds and the
+    /// loop, which owns that one, only at its next pass. Without it a frame that had just replaced
+    /// an empty desktop with an explanation printed that explanation under a headline saying the
+    /// photos were showing.
+    /// </remarks>
+    public bool PageDown { get; init; }
+
     /// <summary>§2.10's annotation, when supervision has acted.</summary>
     public SupervisionAnnotation? Supervision { get; init; }
 
@@ -232,5 +243,5 @@ public sealed record AgentStatus
     public OperatorContact? Contact { get; init; }
 
     /// <summary>Whether the product app may run (§2.6).</summary>
-    public bool ProductRuns => Condition.ProductRuns && !Drifted;
+    public bool ProductRuns => Condition.ProductRuns && !Drifted && !PageDown;
 }

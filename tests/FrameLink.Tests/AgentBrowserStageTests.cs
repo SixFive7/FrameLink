@@ -158,7 +158,7 @@ public sealed class AgentBrowserStageTests
     }
 
     [Fact]
-    public async Task A_second_failure_falls_through_to_ordinary_drift_rather_than_looping_quietly()
+    public async Task A_second_failure_is_held_and_left_to_the_graph()
     {
         using var frame = new StagedFrame();
         frame.BrowserIs("active");
@@ -166,15 +166,65 @@ public sealed class AgentBrowserStageTests
         await frame.Stage.TickAsync(None);
         frame.Clock.UtcNow += TimeSpan.FromSeconds(61);
         await frame.Stage.TickAsync(None);
+        Assert.Equal(PageState.TryingAgain, (await frame.Stage.LookAsync(None)).State);
 
-        // §2.10 clause 3 as the designed escape: the window covers the cool-off and the retry, and
-        // when the page still never renders it expires. From that instant the reconciler owns the
-        // condition, the device leaves InSync, and the repair gets the full §2.7 narration and a
-        // reboot.
-        frame.Clock.UtcNow += TimeSpan.FromMinutes(2) + TimeSpan.FromSeconds(61);
+        // The one retry the stage makes by itself. The page is only judged once the panel is back
+        // with the product, so the handover has to have done its half.
+        frame.Clock.UtcNow += TimeSpan.FromMinutes(2);
+        frame.Processes.CompositorRunning = true;
+        await frame.Stage.TickAsync(None);
+        await frame.Screen.ReconcileAsync(None);
+        await frame.Stage.TickAsync(None);
+        frame.Clock.UtcNow += TimeSpan.FromSeconds(61);
 
-        Assert.False(frame.Interlock.Excuses(BashProfileLabwcResource.ResourceName, frame.Clock.UtcNow));
-        Assert.NotEmpty(frame.Interlock.Expire(frame.Clock.UtcNow));
+        Assert.Equal(BrowserStagePhase.TornDown, await frame.Stage.TickAsync(None));
+        Assert.True(frame.Stage.HoldsTheSessionDown);
+
+        // Decision 96: from here it is stage.page-rendered's fault to repair, so the stage starts
+        // nothing any more. What it does keep doing is vouching for the units it is holding down,
+        // or the reconciler would repair those and never get to the page.
+        var starts = frame.Systemd.Commands.Count(command => command.StartsWith("start", StringComparison.Ordinal));
+
+        for (var tick = 0; tick < 720; tick++)
+        {
+            frame.Clock.UtcNow += TimeSpan.FromSeconds(5);
+            Assert.Equal(BrowserStagePhase.TornDown, await frame.Stage.TickAsync(None));
+            Assert.All(
+                BrowserStage.SessionResources,
+                resource => Assert.True(frame.Interlock.Excuses(resource, frame.Clock.UtcNow)));
+        }
+
+        Assert.Equal(
+            starts,
+            frame.Systemd.Commands.Count(command => command.StartsWith("start", StringComparison.Ordinal)));
+        Assert.Equal(PageState.Failed, (await frame.Stage.LookAsync(None)).State);
+
+        // The entry itself is never excused. It is the one row that has to say this out loud.
+        Assert.False(frame.Interlock.Excuses(PageRenderedResource.ResourceName, frame.Clock.UtcNow));
+
+        // And the cover is a promise that somebody is behind it: when the ticks stop, it ends.
+        frame.Clock.UtcNow += BrowserStage.HoldCover;
+        Assert.False(frame.Interlock.Excuses(ConsoleAutologinResource.ResourceName, frame.Clock.UtcNow));
+    }
+
+    [Fact]
+    public async Task A_browser_restarted_on_purpose_does_not_stop_the_product()
+    {
+        using var frame = new StagedFrame();
+        frame.BrowserIs("active");
+        await frame.Stage.TickAsync(None);
+        frame.Channel.Receive(new PageMessage { Kind = PageMessage.KindHello }, frame.Clock.UtcNow);
+        Assert.Equal(BrowserStagePhase.Live, await frame.Stage.TickAsync(None));
+        Assert.Equal(0, await frame.Supervisor.TickAsync(None));
+
+        frame.Clock.UtcNow += TimeSpan.FromHours(23) + TimeSpan.FromMinutes(52);
+        frame.Channel.Receive(new PageMessage { Kind = PageMessage.KindHello }, frame.Clock.UtcNow);
+        Assert.Equal(1, await frame.Supervisor.TickAsync(None));
+
+        // Between the old page and the new one there is nothing to look at (§2.10 clause 2). And a
+        // page that is waited for is no reason for supervision to leave the browser alone.
+        Assert.True(frame.Interlock.Excuses(PageRenderedResource.ResourceName, frame.Clock.UtcNow));
+        Assert.DoesNotContain(PageRenderedResource.ResourceName, Supervisor.BrowserResources);
     }
 
     [Fact]

@@ -3,6 +3,7 @@ using FrameLink.Agent.Hosting;
 using FrameLink.Agent.Local;
 using FrameLink.Agent.Reconcile;
 using FrameLink.Agent.Resources;
+using FrameLink.Agent.Stage;
 
 namespace FrameLink.Tests;
 
@@ -163,6 +164,44 @@ public sealed class AgentResourceGraphTests
     }
 
     [Fact]
+    public void The_page_never_waits_for_anything_that_goes_down_with_it()
+    {
+        using var files = new TemporaryFiles();
+        var graph = DeviceCatalog.BuildGraph(Context(files));
+
+        // Decision 96. When a page fails the stage holds the session down, which makes these wrong
+        // for as long as it does. If the entry that brings the session back waited for one of
+        // them, however far away, the frame would sit on its explanation for ever.
+        var closure = new HashSet<string>(StringComparer.Ordinal);
+        var open = new Queue<string>([PageRenderedResource.ResourceName]);
+
+        while (open.TryDequeue(out var name))
+        {
+            foreach (var dependency in graph.DependenciesOf(graph.Find(name)!))
+            {
+                if (closure.Add(dependency))
+                {
+                    open.Enqueue(dependency);
+                }
+            }
+        }
+
+        Assert.DoesNotContain(closure, name => BrowserStage.SessionResources.Contains(name));
+        Assert.Contains(LocalOriginResource.ResourceName, closure);
+
+        // Nor may it be excused by the window over them, or nobody would ever hear of it.
+        Assert.DoesNotContain(PageRenderedResource.ResourceName, BrowserStage.SessionResources);
+
+        // The graph's order, for the same reason: other things live in that session too, and they
+        // are repaired after it and not instead of it.
+        var order = graph.Ordered.Select(resource => resource.Name).ToList();
+        Assert.Equal(
+            order.IndexOf(ChromiumKioskRunningResource.ResourceName) + 1,
+            order.IndexOf(PageRenderedResource.ResourceName));
+        Assert.Equal(3, order.IndexOf(ScreenOwnerResource.ResourceName));
+    }
+
+    [Fact]
     public void A_root_that_could_never_open_is_refused_at_construction()
     {
         // Three ways to write a graph in which everything waits for ever. Each is a mistake in the
@@ -241,7 +280,12 @@ public sealed class AgentResourceGraphTests
         // invisible until the boot that does not come back, after which nothing is left to report
         // it. All three are repairable only while the agent is running, which is why they are
         // declared as early in the walk as anything that is not the display or the journal.
-        Assert.Equal(90, graph.Count);
+        // 92 since the two things that decide what is on the panel got an entry each (decision 96):
+        // `stage.screen-owner` for which of the two terminals is in front, start-up included, and
+        // `stage.page-rendered` for whether the page that should be on it ever drew anything. Both
+        // keep a fast loop beside the graph, because a blank panel cannot wait five minutes; what
+        // moved is who says that it went wrong, and who repairs it.
+        Assert.Equal(92, graph.Count);
         Assert.Contains(ArrayRecognitionResource.ResourceName, graph.Ordered.Select(resource => resource.Name));
         Assert.True(graph.Find(ArrayRecognitionResource.ResourceName)!.IsGate);
 
@@ -390,6 +434,8 @@ public sealed class AgentResourceGraphTests
         // they are a decision taken after the document rather than a gap in it.
         var extra = new[]
         {
+            ScreenOwnerResource.ResourceName,
+            PageRenderedResource.ResourceName,
             "agent.device-name",
             "kiosk.config.albums",
             AptDailyTimersResource.ResourceName,

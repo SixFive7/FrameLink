@@ -26,6 +26,30 @@ public enum BrowserStagePhase
     TornDown,
 }
 
+/// <summary>What can be said about the page right now.</summary>
+public enum PageState
+{
+    /// <summary>The page said it is on the screen.</summary>
+    Rendered,
+
+    /// <summary>The browser is up and its page still has time.</summary>
+    Due,
+
+    /// <summary>A page did not render in time, and the session is being tried once more.</summary>
+    TryingAgain,
+
+    /// <summary>Two pages in a row did not render. The session stays down until a restart.</summary>
+    Failed,
+
+    /// <summary>No browser is running, so there is no page to say anything about.</summary>
+    NoBrowser,
+}
+
+/// <summary>One look at the page, for <c>stage.page-rendered</c>.</summary>
+/// <param name="State">What can be said about it.</param>
+/// <param name="Observed">The same in words.</param>
+public sealed record PageReading(PageState State, string Observed);
+
 /// <summary>Everything the browser stage needs.</summary>
 public sealed record BrowserStageServices
 {
@@ -120,12 +144,14 @@ public sealed record BrowserStageServices
 /// again.
 /// </para>
 /// <para>
-/// <b>And it retries, because "console forever" is also a broken frame.</b> After the cool-off the
-/// getty is started again and the deadline is measured afresh. The interlock window opened over
-/// the session resources covers exactly that span, so the reconciler does not fight the teardown
-/// while it is deliberate — and when the window expires without the page ever rendering, §2.10
-/// clause 3 applies as written: it becomes ordinary drift, the reconciler owns it, and the repair
-/// gets the full §2.7 narration and a reboot.
+/// <b>It retries once, and then the graph has it</b> (decision 96). After the cool-off the getty is
+/// started again and the deadline is measured afresh, because a page that was only slow deserves a
+/// second look that costs no reboot. The interlock window opened over the session resources covers
+/// that span, so the reconciler does not fight the teardown while it is deliberate. When the second
+/// page fails as well the stage stops: it holds the session down, keeps the window open for as long
+/// as it holds, and leaves the repair to <c>stage.page-rendered</c>, which reads
+/// <see cref="LookAsync"/> and restarts the frame, three times at most. It used to retry every two
+/// minutes for ever, and nobody but the panel ever heard of it.
 /// </para>
 /// <para>
 /// <b>The stage owns its own arming, and that is a decision rather than an accident.</b> The
@@ -194,8 +220,21 @@ public sealed class BrowserStage
         ConsoleAutologinResource.ResourceName,
     ];
 
+    /// <summary>How many pages in a row may fail before the session stays down.</summary>
+    public const int PagesBeforeHolding = 2;
+
+    /// <summary>How far ahead the window reaches while the session is held down.</summary>
+    /// <remarks>
+    /// Renewed by every tick that finds it half spent. Not one long window, because a window is a
+    /// promise that somebody is behind the wrongness it excuses: when the ticks stop, so does the
+    /// excuse, a minute later.
+    /// </remarks>
+    public static readonly TimeSpan HoldCover = TimeSpan.FromMinutes(1);
+
     private readonly BrowserStageServices _services;
     private readonly IDisposable _subscription;
+
+    private int _failedInARow;
 
     private DateTimeOffset? _armedUtc;
     private DateTimeOffset? _retryAtUtc;
@@ -222,6 +261,11 @@ public sealed class BrowserStage
 
     /// <summary>Why the session was last torn down, in plain language.</summary>
     public string? TeardownReason { get; private set; }
+
+    /// <summary>
+    /// Whether the stage has stopped trying and leaves the session down until the frame restarts.
+    /// </summary>
+    public bool HoldsTheSessionDown { get; private set; }
 
     /// <summary>The deadline this frame gives a page to render.</summary>
     public TimeSpan CheckInDeadline =>
@@ -323,6 +367,36 @@ public sealed class BrowserStage
     /// </remarks>
     public static string PhaseNameOf(ArrayFlashPhase phase) => ArrayFlashVoice.NameOf(phase);
 
+    /// <summary>What can be said about the page right now, without changing anything.</summary>
+    public async Task<PageReading> LookAsync(CancellationToken cancellationToken)
+    {
+        if (HoldsTheSessionDown)
+        {
+            return new PageReading(PageState.Failed, string.Create(
+                CultureInfo.InvariantCulture,
+                $"{TeardownReason}, {PagesBeforeHolding} times in a row, so this frame is showing text instead"));
+        }
+
+        if (_failedInARow > 0)
+        {
+            return new PageReading(PageState.TryingAgain, $"{TeardownReason}, and it is being tried once more");
+        }
+
+        if (Phase is BrowserStagePhase.Live && _services.Channel.LastCheckInUtc is not null)
+        {
+            return new PageReading(PageState.Rendered, "the page said it is on the screen");
+        }
+
+        // The phase is up to one tick old and the first tick may not have run yet, so whether there
+        // is a browser at all is asked here and not read back.
+        return await BrowserIsRunningAsync(cancellationToken).ConfigureAwait(false)
+            ? new PageReading(PageState.Due, "the browser is up and its page still has time to say it is on the screen")
+            : new PageReading(PageState.NoBrowser, "no browser is running, so there is no page to ask");
+    }
+
+    /// <summary>Makes sure the panel shows the explanation until the frame restarts.</summary>
+    public Task KeepExplainingAsync(CancellationToken cancellationToken) => TakeScreenAsync(cancellationToken);
+
     /// <summary>Runs one evaluation of §2.7's stage 2 and its fallback rule.</summary>
     public async Task<BrowserStagePhase> TickAsync(CancellationToken cancellationToken)
     {
@@ -330,6 +404,12 @@ public sealed class BrowserStage
 
         if (Phase is BrowserStagePhase.TornDown)
         {
+            if (HoldsTheSessionDown)
+            {
+                KeepTheWindowOpen(now);
+                return Phase;
+            }
+
             if (_retryAtUtc is { } retryAt && now < retryAt)
             {
                 return Phase;
@@ -386,7 +466,14 @@ public sealed class BrowserStage
             if (Phase is not BrowserStagePhase.Live)
             {
                 Phase = BrowserStagePhase.Live;
+                _failedInARow = 0;
                 CloseWindow();
+
+                if (_services.Hub.Current.PageDown)
+                {
+                    _services.Hub.Publish(status => status with { PageDown = false });
+                }
+
                 _services.Log.Info(string.Create(
                     CultureInfo.InvariantCulture,
                     $"The page checked in after {(int)(checkIn - armed).TotalSeconds} s. The browser is now the frame's screen."));
@@ -451,19 +538,18 @@ public sealed class BrowserStage
     {
         Teardowns++;
         TeardownReason = reason;
+        _failedInARow++;
+        HoldsTheSessionDown = _failedInARow >= PagesBeforeHolding;
         Phase = BrowserStagePhase.TornDown;
         _armedUtc = null;
         _retryAtUtc = now + RetryDelay;
 
         // The window covers the teardown *and* the retry that follows it, so the reconciler does
-        // not repair a session the agent is deliberately holding down. If the retry also fails,
-        // the window expires under §2.10 clause 3 and this becomes ordinary drift — which is the
-        // designed escape from "console forever".
-        _window = _services.Interlock?.Open(
-            "browser-stage-fallback",
-            SessionResources,
-            now,
-            RetryDelay + CheckInDeadline);
+        // not repair a session the agent is deliberately holding down. If the retry also fails the
+        // session stays down, and the window is renewed for as long as it does: the four entries
+        // under it are wrong because of this, and the entry that says so, and repairs it, is
+        // stage.page-rendered. That one is never under this window.
+        Cover(now, HoldsTheSessionDown ? HoldCover : RetryDelay + CheckInDeadline);
 
         // Before anything is stopped, and that ordering is the whole reason this call is here
         // rather than left to the handover's next tick. Stopping the getty kills the compositor,
@@ -494,6 +580,10 @@ public sealed class BrowserStage
         // §2.7 item 1 and 2, on the console the teardown has just uncovered.
         _services.Hub.Publish(status => status with
         {
+            // The headline too, and not only the sentence under it. Until the next pass has walked,
+            // nothing else on this frame knows that its photos are not on the screen, and "your
+            // photos are showing" is the one thing this screen must not say.
+            PageDown = true,
             Narration = new Narration
             {
                 Detected = "The screen came up but nothing was drawn on it.",
@@ -509,7 +599,7 @@ public sealed class BrowserStage
                 DeviceId = _services.DeviceId,
                 Kind = DeviceEventKinds.Display,
                 OccurredUtc = now,
-                Resource = ChromiumKioskUnitResource.ResourceName,
+                Resource = PageRenderedResource.ResourceName,
                 Summary = "The graphical session was taken down because the page never rendered.",
                 Delta = reason,
                 Attempts = Teardowns,
@@ -555,6 +645,26 @@ public sealed class BrowserStage
                 "The graphical session is being taken down but the panel could not be moved to the "
                 + "agent's console, so the explanation may not be on screen. The journal and the "
                 + "Fleet Manager still have it.");
+        }
+    }
+
+    /// <summary>Opens the window over the session, and only then lets go of the one before it.</summary>
+    private void Cover(DateTimeOffset now, TimeSpan howLong)
+    {
+        var previous = _window;
+        _window = _services.Interlock?.Open("browser-stage-fallback", SessionResources, now, howLong);
+
+        if (previous is not null)
+        {
+            _services.Interlock?.Close(previous);
+        }
+    }
+
+    private void KeepTheWindowOpen(DateTimeOffset now)
+    {
+        if (_window is not { } window || window.DeadlineUtc - now < HoldCover / 2)
+        {
+            Cover(now, HoldCover);
         }
     }
 
