@@ -14,7 +14,7 @@
 # Inputs:
 #   FRAMELINK_OPERATOR_PASSWORD   to sign in with; never an argument, never printed   (required)
 #   FL_SERVER       the Fleet Manager to ask           (default http://127.0.0.1:5199)
-#   FL_CONTROL_URL  the address the new frame will dial, written into the image
+#   FL_CONTROL_URL  the address the new frame will dial, written into the image, without a path
 #                                                      (default http://10.20.30.200:5199/)
 #   FL_SAVE_TO      the file to save                   (default ~/framelink-card.img)
 #

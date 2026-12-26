@@ -72,7 +72,8 @@ public sealed record ImageSeed
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Three refusals, and each one is a way something that must not reach a card reaches a card.
+    /// Four refusals. Three are ways something that must not reach a card reaches a card, and the last
+    /// is an address no frame can use.
     /// </para>
     /// <list type="number">
     /// <item><description>
@@ -89,6 +90,11 @@ public sealed record ImageSeed
     /// <b>Control characters.</b> The seed is rendered as a <c>key=value</c> file, so a newline
     /// inside a value does not corrupt the file — it <i>appends a line to it</i>, which is an
     /// injection of arbitrary further keys into a file the agent trusts on first boot.
+    /// </description></item>
+    /// <item><description>
+    /// <b>A path.</b> The Fleet Manager's console and its routes live at the root of its address, and
+    /// so does the download address it gives a frame. A frame sent to <c>https://host/framelink/</c>
+    /// would connect there and look for its software at <c>https://host/</c>, for ever.
     /// </description></item>
     /// </list>
     /// </remarks>
@@ -197,6 +203,14 @@ public sealed record ImageSeed
         {
             problem = $"The {label} carries a query or fragment. The agent reads it as an endpoint, "
                 + $"and that is where an adoption token would be smuggled onto a card (decision 17).";
+            return false;
+        }
+
+        if (parsed.AbsolutePath != "/")
+        {
+            problem = $"The {label} has a path, '{parsed.AbsolutePath}'. The Fleet Manager only works at the "
+                + $"root of an address, so give it a host name of its own, such as "
+                + $"https://framelink.example.org/.";
             return false;
         }
 

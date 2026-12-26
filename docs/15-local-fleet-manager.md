@@ -544,7 +544,7 @@ Download the operating system once, let the Fleet Manager turn it into a ready-m
 
 Line 1 downloads the operating system into the volume for card images, about half a gigabyte. The version is fixed in this repository together with its checksum. The script checks the download, unpacks it, checks the result, and does nothing when the right file is already there. The Fleet Manager itself checks it again and refuses any other file.
 
-Line 2 signs in with the password from this window, asks for an image, waits for it and saves it as `framelink-card.img` in your own folder; the web console has no page for this yet. The Fleet Manager works on a copy, never on the download, and checks the file system before it hands the image out. `FL_CONTROL_URL` sets another address for the frame, `FL_SAVE_TO` another file and `FL_SERVER` another Fleet Manager.
+Line 2 signs in with the password from this window, asks for an image, waits for it and saves it as `framelink-card.img` in your own folder; the web console has no page for this yet. The Fleet Manager works on a copy, never on the download, and checks the file system before it hands the image out. `FL_CONTROL_URL` sets another address for the frame, which is a name or number with a port if it needs one and nothing after that, `FL_SAVE_TO` another file and `FL_SERVER` another Fleet Manager.
 
 Then write the file to a card of 4 GB or more with Raspberry Pi Imager: choose **Use custom** as the operating system and answer no when it offers to change settings.
 

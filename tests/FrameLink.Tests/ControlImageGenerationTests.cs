@@ -215,6 +215,21 @@ public sealed class ControlImageGenerationTests
     }
 
     [Theory]
+    [InlineData("https://host.example/framelink/")]
+    [InlineData("https://host.example/framelink")]
+    [InlineData("http://192.168.1.50:8080/a/b")]
+    public void A_control_url_with_a_path_is_refused_because_no_frame_can_use_it(string url)
+    {
+        // A frame would reach the server there and be sent to the root of the host for its software,
+        // and so would the agent for every update. Neither the console nor the server knows a prefix.
+        Assert.False(ImageSeed.TryCreate(url, null, out _, out var problem));
+        Assert.Contains("control URL has a path", problem, StringComparison.Ordinal);
+
+        Assert.False(ImageSeed.TryCreate(ControlUrl, url, out _, out problem));
+        Assert.Contains("LAN address", problem, StringComparison.Ordinal);
+    }
+
+    [Theory]
     [InlineData("https://framelink.example/\ncontrol-lan-url=http://evil.example/")]
     [InlineData("https://framelink.example/\rmore=1")]
     public void A_newline_in_the_url_cannot_append_a_line_to_the_seed_file(string url)
