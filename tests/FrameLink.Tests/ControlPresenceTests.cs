@@ -339,6 +339,201 @@ public sealed class ControlPresenceTests
         Assert.True(socket.Aborted);
     }
 
+    public static TheoryData<string> WaysNeverToEnd => ["stops when asked", "does not stop", "holds the thread"];
+
+    [Theory]
+    [MemberData(nameof(WaysNeverToEnd))]
+    public async Task A_message_the_server_is_never_done_with_costs_the_connection(string how)
+    {
+        // A frame is not called silent while the server is busy, so without a limit on being busy it
+        // stayed online for ever, on the news of the day the work got stuck (decision 106).
+        var clock = new SteppedClock();
+        using var socket = new ScriptedSocket();
+        using var thread = new ManualResetEventSlim();
+        var begun = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var never = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await using var connection = new AgentConnection(
+            "AAAA-AAAA-AAAA-AAAA",
+            socket,
+            Shipped,
+            clock,
+            NullLogger<AgentConnection>.Instance)
+        {
+            OnInbound = (_, _, cancel) =>
+            {
+                begun.SetResult();
+
+                if (how == "holds the thread")
+                {
+                    thread.Wait(CancellationToken.None);
+                }
+
+                return how == "stops when asked" ? never.Task.WaitAsync(cancel) : never.Task;
+            },
+        };
+
+        // There before the server starts to read, as the first word of a frame often is.
+        socket.Deliver(
+            ControlWire.KindAgentStatus,
+            new AgentStatusUpdate { DeviceId = connection.DeviceId, Status = "InSync(linux-arm64)" },
+            ProtocolJson.Default.AgentStatusUpdate);
+        var running = Task.Run(() => connection.RunAsync(Token), Token);
+        await clock.WaitForTimerAsync(Shipped.PingInterval);
+        await begun.Task.WaitAsync(Patience.Limit, Token);
+
+        var turns = 0;
+        while (!socket.Aborted && turns < 100)
+        {
+            clock.Advance(Shipped.PingInterval);
+            turns++;
+            await Task.WhenAny(socket.NextSentAsync(ControlWire.KindPing), socket.AbortedAsync());
+        }
+
+        // Five minutes of it, and the turn before that in which it was noticed.
+        Assert.Equal(13, turns);
+
+        if (how != "stops when asked")
+        {
+            await clock.WaitForTimerAsync(Shipped.CloseTimeout);
+            clock.Advance(Shipped.CloseTimeout);
+        }
+
+        await running.WaitAsync(Patience.Limit, Token);
+        thread.Set();
+        never.SetResult();
+    }
+
+    [Fact]
+    public async Task A_server_that_slept_was_not_busy()
+    {
+        var clock = new SteppedClock();
+        using var socket = new ScriptedSocket();
+        var begun = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stored = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await using var connection = new AgentConnection(
+            "AAAA-AAAA-AAAA-AAAA",
+            socket,
+            Shipped,
+            clock,
+            NullLogger<AgentConnection>.Instance)
+        {
+            OnInbound = (_, _, _) =>
+            {
+                begun.SetResult();
+                return stored.Task;
+            },
+        };
+
+        var running = connection.RunAsync(Token);
+        await clock.WaitForTimerAsync(Shipped.PingInterval);
+        socket.Deliver(
+            ControlWire.KindAgentStatus,
+            new AgentStatusUpdate { DeviceId = connection.DeviceId, Status = "InSync(linux-arm64)" },
+            ProtocolJson.Default.AgentStatusUpdate);
+        await begun.Task.WaitAsync(Patience.Limit, Token);
+        clock.Advance(Shipped.PingInterval);
+        await socket.NextSentAsync(ControlWire.KindPing);
+
+        clock.Sleep(TimeSpan.FromHours(1));
+        await socket.NextSentAsync(ControlWire.KindPing);
+
+        Assert.False(socket.Aborted);
+        stored.SetResult();
+        connection.RequestClose();
+        await running.WaitAsync(Patience.Limit, Token);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_peer_that_never_answers_a_close_does_not_keep_its_connection(bool adopted)
+    {
+        // Closing waits for the other side, and the address is open to the internet: a stranger who
+        // said hello and then nothing used to hold a connection for as long as they liked.
+        var clock = new SteppedClock();
+        await using var server = await ControlServer.StartAsync(Password, Liveness, clock: clock);
+        using var key = DeviceIdentity.CreateKeyPair();
+        var deviceId = DeviceIdentity.FingerprintOf(key.ExportSubjectPublicKeyInfo());
+
+        if (adopted)
+        {
+            await AdoptedDeviceAsync(server, key);
+        }
+
+        using var socket = new ScriptedSocket { AnswersAClose = false };
+        Answer(socket, key, deviceId);
+        var run = server.Services.GetRequiredService<AgentSocketHandler>().HandleAsync(socket, "127.0.0.1", Token);
+
+        if (adopted)
+        {
+            await clock.WaitForTimerAsync(Shipped.PingInterval);
+            server.ConnectionOf(deviceId)!.RequestClose();
+        }
+
+        await clock.WaitForTimerAsync(Shipped.CloseTimeout);
+        Assert.False(run.IsCompleted);
+
+        // The first may be the wait for the server's own work, which is over at once.
+        for (var limit = 0; limit < 3 && !socket.Aborted; limit++)
+        {
+            clock.Advance(Shipped.CloseTimeout);
+            await Task.WhenAny(run, clock.WaitForTimerAsync(Shipped.CloseTimeout));
+        }
+
+        await run.WaitAsync(Patience.Limit, Token);
+        Assert.True(socket.Aborted);
+        Assert.Null(server.ConnectionOf(deviceId));
+    }
+
+    [Fact]
+    public async Task An_attempt_that_was_held_up_does_not_push_out_the_newer_one()
+    {
+        // The frame gave the first attempt up and made another, and the first one's answer got
+        // through the server last. It used to take the place of the live connection.
+        await using var server = await ControlServer.StartAsync(Password);
+        using var key = DeviceIdentity.CreateKeyPair();
+        var deviceId = await AdoptedDeviceAsync(server, key);
+
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stalled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var old = new ScriptedSocket();
+        using var newer = new ScriptedSocket();
+        var handler = server.Services.GetRequiredService<AgentSocketHandler>();
+
+        Answer(old, key, deviceId, async () =>
+        {
+            stalled.TrySetResult();
+            await release.Task;
+        });
+        var oldRun = handler.HandleAsync(old, "127.0.0.1", Token);
+        await stalled.Task.WaitAsync(Patience.Limit, Token);
+
+        Answer(newer, key, deviceId);
+        var newerRun = handler.HandleAsync(newer, "127.0.0.1", Token);
+        await newer.NextSentAsync(ControlWire.KindSettings);
+        var held = server.ConnectionOf(deviceId);
+        Assert.NotNull(held);
+
+        release.SetResult();
+        await oldRun.WaitAsync(Patience.Limit, Token);
+
+        Assert.Same(held, server.ConnectionOf(deviceId));
+        Assert.False(newerRun.IsCompleted);
+        Assert.Equal(WebSocketState.Open, newer.State);
+
+        // And one that arrives after it still takes its place.
+        using var newest = new ScriptedSocket();
+        Answer(newest, key, deviceId);
+        var newestRun = handler.HandleAsync(newest, "127.0.0.1", Token);
+        await newerRun.WaitAsync(Patience.Limit, Token);
+        Assert.NotSame(held, server.ConnectionOf(deviceId));
+
+        server.ConnectionOf(deviceId)!.RequestClose();
+        await newestRun.WaitAsync(Patience.Limit, Token);
+    }
+
     [Fact]
     public async Task The_server_actually_sends_pings_rather_than_only_expecting_pongs()
     {
@@ -596,6 +791,41 @@ public sealed class ControlPresenceTests
         Assert.True(await server.WaitForDeviceAsync(connection.DeviceId, d => !d.Online));
     }
 
+    /// <summary>Has a socket say what a frame says in the handshake, and stop at the answer if asked.</summary>
+    private static void Answer(ScriptedSocket socket, ECDsa key, string deviceId, Func<Task>? beforeTheResult = null)
+    {
+        var nonce = DeviceIdentity.NewNonce();
+        socket.WhenSent = async envelope =>
+        {
+            if (envelope.Kind == WireMessage.KindChallenge)
+            {
+                var challenge = envelope.PayloadAs(ProtocolJson.Default.HandshakeChallenge)!;
+                var signature = key.SignData(
+                    DeviceIdentity.ChallengeBytes(nonce, challenge.Nonce, deviceId), HashAlgorithmName.SHA256);
+                socket.Deliver(
+                    WireMessage.KindProof,
+                    new HandshakeProof { Signature = Convert.ToBase64String(signature) },
+                    ProtocolJson.Default.HandshakeProof);
+            }
+            else if (envelope.Kind == WireMessage.KindResult && beforeTheResult is not null)
+            {
+                await beforeTheResult();
+            }
+        };
+
+        socket.Deliver(
+            WireMessage.KindHello,
+            new HandshakeHello
+            {
+                ProtocolVersion = ProtocolConstants.Version,
+                AgentVersion = "0.0.1+test",
+                DeviceId = deviceId,
+                PublicKey = Convert.ToBase64String(key.ExportSubjectPublicKeyInfo()),
+                Nonce = nonce,
+            },
+            ProtocolJson.Default.HandshakeHello);
+    }
+
     private static async Task<SettingsPush> NextSettingsAsync(TestAgent agent)
     {
         var envelope = await agent.ReceiveKindAsync(ControlWire.KindSettings);
@@ -652,6 +882,9 @@ internal sealed class ScriptedSocket : WebSocket
     /// <summary>Whether the server gave up on this socket rather than closing it.</summary>
     public bool Aborted => _aborted.IsCancellationRequested;
 
+    /// <summary>Whether the other side answers when the server closes.</summary>
+    public bool AnswersAClose { get; init; } = true;
+
     /// <inheritdoc/>
     public override WebSocketCloseStatus? CloseStatus => null;
 
@@ -692,6 +925,14 @@ internal sealed class ScriptedSocket : WebSocket
                 return envelope;
             }
         }
+    }
+
+    /// <summary>Waits until the server has given up on this socket.</summary>
+    public async Task AbortedAsync()
+    {
+        var aborted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var registration = _aborted.Token.Register(aborted.SetResult);
+        await aborted.Task.WaitAsync(Patience.Limit, TestContext.Current.CancellationToken);
     }
 
     /// <summary>Waits until the server has dealt with everything delivered and is asking for more.</summary>
@@ -763,6 +1004,12 @@ internal sealed class ScriptedSocket : WebSocket
         string? statusDescription,
         CancellationToken cancellationToken)
     {
+        if (!AnswersAClose)
+        {
+            _state = WebSocketState.CloseSent;
+            return Task.Delay(Timeout.Infinite, cancellationToken);
+        }
+
         _state = WebSocketState.Closed;
         return Task.CompletedTask;
     }

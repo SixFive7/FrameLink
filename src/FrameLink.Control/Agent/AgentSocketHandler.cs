@@ -34,6 +34,7 @@ public sealed class AgentSocketHandler(
     {
         ArgumentNullException.ThrowIfNull(socket);
 
+        var arrival = registry.NextArrival();
         var decision = await NegotiateAsync(socket, remoteAddress, cancellationToken).ConfigureAwait(false);
         if (decision is null || !decision.KeepOpen || decision.Device is null)
         {
@@ -49,7 +50,9 @@ public sealed class AgentSocketHandler(
             // Answered and finished. Everything except `ok` closes here, so no pending,
             // blocked, unconfigured or version-mismatched device ever holds a socket, a
             // registry slot or a ping timer (§3.3: a pending record allocates no resources).
-            await CloseQuietlyAsync(socket).ConfigureAwait(false);
+            await WireSocket
+                .CloseAsync(socket, "handshake complete", options.CloseTimeout, clock)
+                .ConfigureAwait(false);
             return;
         }
 
@@ -62,9 +65,17 @@ public sealed class AgentSocketHandler(
             loggerFactory.CreateLogger<AgentConnection>())
         {
             OnInbound = telemetry.HandleAsync,
+            Arrival = arrival,
         };
 
         var displaced = registry.Register(connection);
+        if (ReferenceEquals(displaced, connection))
+        {
+            logger.OlderAttemptRefused(deviceId);
+            await connection.DisposeAsync().ConfigureAwait(false);
+            return;
+        }
+
         if (displaced is not null)
         {
             logger.DisplacedPreviousSocket(deviceId);
@@ -199,23 +210,6 @@ public sealed class AgentSocketHandler(
         {
             logger.HandshakeTransportFailed(exception, remoteAddress);
             return null;
-        }
-    }
-
-    private static async Task CloseQuietlyAsync(WebSocket socket)
-    {
-        try
-        {
-            if (socket.State is WebSocketState.Open)
-            {
-                await socket
-                    .CloseAsync(WebSocketCloseStatus.NormalClosure, "handshake complete", CancellationToken.None)
-                    .ConfigureAwait(false);
-            }
-        }
-        catch (WebSocketException)
-        {
-            // The peer left first.
         }
     }
 }

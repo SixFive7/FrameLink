@@ -26,13 +26,21 @@ public sealed class AgentConnection(
     private long _lastInbound = clock.GetTimestamp();
     private long _pingSequence;
     private long _answeredPing;
-    private bool _handling;
+
+    // Which message is being handled, by number, and 0 while none is.
+    private long _handling;
+    private long _messages;
 
     /// <summary>The proven identity this socket is bound to.</summary>
     public string DeviceId { get; } = deviceId;
 
     /// <summary>When the socket was adopted into the registry.</summary>
     public DateTimeOffset ConnectedUtc { get; } = clock.GetUtcNow();
+
+    /// <summary>
+    /// When the socket arrived, as <see cref="AgentConnectionRegistry.NextArrival"/> counts.
+    /// </summary>
+    public long Arrival { get; init; }
 
     /// <summary>The last ping this device has answered, or zero before its first answer.</summary>
     /// <remarks>
@@ -94,8 +102,10 @@ public sealed class AgentConnection(
         await linked.CancelAsync().ConfigureAwait(false);
 
         // Both loops are awaited even though only one of them ended the connection, so that
-        // neither is left running against a socket that is about to be disposed.
-        await SwallowAsync(receiving).ConfigureAwait(false);
+        // neither is left running against a socket that is about to be disposed. Work on a message
+        // that does not stop when it is asked to is left behind: the connection has to end all the
+        // same, because until it does the device reads as online (decision 106).
+        await SwallowAsync(receiving.WaitAsync(options.CloseTimeout, clock, CancellationToken.None)).ConfigureAwait(false);
         await SwallowAsync(probing).ConfigureAwait(false);
     }
 
@@ -119,23 +129,7 @@ public sealed class AgentConnection(
     /// <summary>Closes the socket politely if it is still open, then releases everything.</summary>
     public async ValueTask DisposeAsync()
     {
-        try
-        {
-            if (socket.State is WebSocketState.Open)
-            {
-                await socket
-                    .CloseAsync(WebSocketCloseStatus.NormalClosure, "closing", CancellationToken.None)
-                    .ConfigureAwait(false);
-            }
-        }
-        catch (WebSocketException)
-        {
-            // The peer is already gone. Nothing to say and nobody to say it to.
-        }
-        catch (OperationCanceledException)
-        {
-            // Same.
-        }
+        await WireSocket.CloseAsync(socket, "closing", options.CloseTimeout, clock).ConfigureAwait(false);
 
         _closing.Dispose();
         _sendLock.Dispose();
@@ -143,6 +137,10 @@ public sealed class AgentConnection(
 
     private async Task ReceiveLoopAsync(CancellationToken cancellationToken)
     {
+        // On a thread of its own. The first message may be here already, and a write to a disk that
+        // hangs holds the thread, which would otherwise be the one that starts the liveness loop.
+        await Task.Yield();
+
         while (!cancellationToken.IsCancellationRequested)
         {
             var envelope = await WireSocket
@@ -180,7 +178,7 @@ public sealed class AgentConnection(
         {
             // Nothing is read from the socket until the handler is done, so an answer that arrives
             // meanwhile lies waiting. That wait is this server's, and the liveness loop leaves it out.
-            Volatile.Write(ref _handling, true);
+            Volatile.Write(ref _handling, ++_messages);
             try
             {
                 await handler(DeviceId, envelope, cancellationToken).ConfigureAwait(false);
@@ -188,7 +186,7 @@ public sealed class AgentConnection(
             finally
             {
                 Interlocked.Exchange(ref _lastInbound, clock.GetTimestamp());
-                Volatile.Write(ref _handling, false);
+                Volatile.Write(ref _handling, 0);
             }
         }
     }
@@ -215,6 +213,8 @@ public sealed class AgentConnection(
         using var timer = new PeriodicTimer(options.PingInterval, clock);
 
         var silence = TimeSpan.Zero;
+        var busy = TimeSpan.Zero;
+        var busyWith = 0L;
         var countedTo = clock.GetTimestamp();
         var lastHeard = Interlocked.Read(ref _lastInbound);
 
@@ -224,10 +224,19 @@ public sealed class AgentConnection(
             var heard = Interlocked.Read(ref _lastInbound);
             var now = clock.GetTimestamp();
 
-            if (handling)
+            if (handling != 0)
             {
+                // Counted like the silence, and for the same reason: a server that slept was not busy.
+                busy = handling == busyWith ? busy + Counted(countedTo, now) : TimeSpan.Zero;
                 silence = TimeSpan.Zero;
                 countedTo = now;
+
+                if (busy >= options.MessageDeadline)
+                {
+                    logger.MessageDeadlineMissed(DeviceId, busy);
+                    socket.Abort();
+                    return;
+                }
             }
             else if (heard != lastHeard)
             {
@@ -235,10 +244,10 @@ public sealed class AgentConnection(
                 countedTo = heard;
             }
 
-            var passed = clock.GetElapsedTime(countedTo, now);
-            silence += passed < options.PingInterval ? passed : options.PingInterval;
+            silence += Counted(countedTo, now);
             countedTo = now;
             lastHeard = heard;
+            busyWith = handling;
 
             if (silence >= options.PongDeadline)
             {
@@ -267,6 +276,13 @@ public sealed class AgentConnection(
         }
     }
 
+    /// <summary>The time between two moments, as at most one interval between pings.</summary>
+    private TimeSpan Counted(long from, long to)
+    {
+        var passed = clock.GetElapsedTime(from, to);
+        return passed < options.PingInterval ? passed : options.PingInterval;
+    }
+
     private static async Task SwallowAsync(Task task)
     {
         try
@@ -280,6 +296,10 @@ public sealed class AgentConnection(
         catch (WebSocketException)
         {
             // Expected: the peer vanished mid-read or mid-write.
+        }
+        catch (TimeoutException)
+        {
+            // Left behind on purpose.
         }
     }
 }

@@ -95,6 +95,23 @@ public sealed record ControlOptions
     /// <summary>How long the handshake may take before the connection is abandoned.</summary>
     public TimeSpan HandshakeTimeout { get; init; } = TimeSpan.FromSeconds(15);
 
+    /// <summary>
+    /// How long this server may work on one message of a device before it gives up the connection.
+    /// </summary>
+    /// <remarks>
+    /// A device is not called silent while the server is busy with what it said, so work that never
+    /// ends would keep it online for ever with old news (decision 106). A message is a write to the
+    /// database, and each of those has a limit of thirty seconds.
+    /// </remarks>
+    public TimeSpan MessageDeadline { get; init; } = TimeSpan.FromMinutes(5);
+
+    /// <summary>How long ending a connection waits for whoever is still busy with it.</summary>
+    /// <remarks>
+    /// The other side, which has to answer a close, on an endpoint that is open to the internet; and
+    /// this server's own work on the last message (decision 106).
+    /// </remarks>
+    public TimeSpan CloseTimeout { get; init; } = TimeSpan.FromSeconds(5);
+
     /// <summary>Largest single wire frame accepted, so a hostile peer cannot exhaust memory.</summary>
     public int MaxFrameBytes { get; init; } = 256 * 1024;
 

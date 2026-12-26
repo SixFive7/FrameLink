@@ -151,6 +151,18 @@ internal static partial class ControlLog
         string computed);
 
     [LoggerMessage(
+        EventId = 1308,
+        Level = LogLevel.Error,
+        Message = "This server has been busy with one message of device {DeviceId} for {Busy} and is not done. Closing the socket; the device connects again.")]
+    public static partial void MessageDeadlineMissed(this ILogger logger, string deviceId, TimeSpan busy);
+
+    [LoggerMessage(
+        EventId = 1309,
+        Level = LogLevel.Information,
+        Message = "Device {DeviceId} has a newer connection already; closing this older attempt.")]
+    public static partial void OlderAttemptRefused(this ILogger logger, string deviceId);
+
+    [LoggerMessage(
         EventId = 1502,
         Level = LogLevel.Information,
         Message = "Rolled off {Count} device events older than the retention window.")]

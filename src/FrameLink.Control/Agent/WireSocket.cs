@@ -66,6 +66,37 @@ public static class WireSocket
         }
     }
 
+    /// <summary>Closes a socket politely, and gives up on a peer that does not answer.</summary>
+    /// <remarks>
+    /// Closing waits for the other side to close too, and the other side may be a stranger who never
+    /// does. After <paramref name="patience"/> the connection is dropped instead (decision 106).
+    /// </remarks>
+    public static async Task CloseAsync(WebSocket socket, string reason, TimeSpan patience, TimeProvider clock)
+    {
+        ArgumentNullException.ThrowIfNull(socket);
+
+        if (socket.State is not WebSocketState.Open)
+        {
+            return;
+        }
+
+        using var limit = new CancellationTokenSource(patience, clock);
+        try
+        {
+            await socket
+                .CloseAsync(WebSocketCloseStatus.NormalClosure, reason, limit.Token)
+                .ConfigureAwait(false);
+        }
+        catch (WebSocketException)
+        {
+            // The peer is already gone. Nothing to say and nobody to say it to.
+        }
+        catch (OperationCanceledException)
+        {
+            socket.Abort();
+        }
+    }
+
     /// <summary>Wraps a payload in the frozen envelope and sends it as one text message.</summary>
     public static Task SendAsync<TPayload>(
         WebSocket socket,

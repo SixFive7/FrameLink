@@ -26,18 +26,32 @@ namespace FrameLink.Control.Agent;
 public sealed class AgentConnectionRegistry(FleetEvents? events = null)
 {
     private readonly ConcurrentDictionary<string, AgentConnection> _connections = new(StringComparer.Ordinal);
+    private long _arrivals;
 
     /// <summary>How many devices are online right now.</summary>
     public int Count => _connections.Count;
 
+    /// <summary>A number for a socket that has just arrived, higher than that of any before it.</summary>
+    public long NextArrival() => Interlocked.Increment(ref _arrivals);
+
     /// <summary>
     /// Registers a connection, displacing any earlier one for the same device.
     /// </summary>
-    /// <returns>The displaced connection, which the caller must close.</returns>
+    /// <returns>
+    /// The connection that has to go, which the caller must close, or null. That is the earlier one,
+    /// or <paramref name="connection"/> itself when the device has arrived again since.
+    /// </returns>
     /// <remarks>
+    /// <para>
     /// A device reconnecting while the server still believes the previous socket is alive is
     /// the normal shape of recovery from a network drop, and one device must never hold two
     /// sockets — the second would receive settings pushes the first never saw.
+    /// </para>
+    /// <para>
+    /// The newer of two is the one that arrived last, not the one that gets here last. A device makes
+    /// one attempt at a time, so an attempt that was held up on the way is one it has given up, and
+    /// registering that would put a dead socket in the place of a live one (decision 106).
+    /// </para>
     /// </remarks>
     public AgentConnection? Register(AgentConnection connection)
     {
@@ -49,9 +63,15 @@ public sealed class AgentConnectionRegistry(FleetEvents? events = null)
             connection,
             (_, existing) =>
             {
-                displaced = existing;
-                return connection;
+                var older = connection.Arrival < existing.Arrival;
+                displaced = older ? connection : existing;
+                return older ? existing : connection;
             });
+
+        if (ReferenceEquals(displaced, connection))
+        {
+            return connection;
+        }
 
         events?.Publish(connection.DeviceId);
         return displaced;
