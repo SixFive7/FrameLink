@@ -24,7 +24,7 @@ namespace FrameLink.Agent.Hosting;
 /// <b>Only a look throws it.</b> A command that changes something and does not answer in time is
 /// reported by its caller like one that was refused, because it may well have been carried out. A
 /// resource reads <see cref="ProcessResult.TimedOut"/> as ordinary failure data, and the two that
-/// look through a loop's own eyes turn this exception into an observation that could not be made.
+/// look through a loop's own eyes leave their row standing on what was last known.
 /// </para>
 /// </remarks>
 public sealed class ProcessTimeoutException : Exception

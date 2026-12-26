@@ -696,9 +696,41 @@ public sealed class AgentProcessDeadlineTests
         {
             var observed = await entry.ObserveAsync(TestContext.Current.CancellationToken);
 
-            Assert.Equal(ObservationOutcome.Unevaluable, observed.Outcome);
+            // Nor does it take the photos away: what was last known goes on standing.
+            Assert.Equal(ObservationOutcome.Standing, observed.Outcome);
             Assert.Contains("did not answer within", observed.Observed, StringComparison.Ordinal);
         }
+    }
+
+    [Theory]
+    [InlineData(ScreenOwnerResource.ResourceName)]
+    [InlineData(PageRenderedResource.ResourceName)]
+    public async Task One_slow_look_in_the_pass_leaves_the_photos_where_they_are(string name)
+    {
+        var screen = new ScreenHandover(
+            new RecordingVirtualTerminals(TtyTerminal.ProductTerminal),
+            new TimingOutRunner(),
+            new ManualClock(),
+            new RecordingLog());
+        var stage = Stage(new FakeUserSession { Default = SilentSystemctl() }, new RecordingSystemControl());
+        IResource slow = name == ScreenOwnerResource.ResourceName
+            ? new ScreenOwnerResource(screen)
+            : new PageRenderedResource(() => stage);
+
+        using var harness = new ReconcileHarness(
+            new ReconcileOptions { Countdown = TimeSpan.Zero },
+            [.. slow.DependsOn.Select(needed => new ScriptedResource(needed, "x", "x")), slow]);
+        harness.Hub.Publish(_ => AgentStatusFactory.Green());
+
+        // The compositor or the browser was there a moment ago and one program took too long to say
+        // so. That is no reason to put the repair screen up, and the Fleet Manager has no part in it.
+        var outcome = await harness.PassAsync();
+        var row = ReconcileHarness.StatusOf(outcome, name);
+
+        Assert.Equal(ResourceStatusKind.InSync, row.Kind);
+        Assert.Null(row.BlockedBy);
+        Assert.Equal(PassResult.Converged, outcome.Result);
+        Assert.True(harness.Hub.Current.ProductRuns);
     }
 
     [Fact]

@@ -80,8 +80,10 @@ public sealed class ScreenOwnerResource : IResource
         catch (ProcessTimeoutException exception)
         {
             // Silence is no answer and so no fault: nothing is known about the panel, and a restart
-            // would be spent on a slow pgrep (decision 107).
-            return ResourceObservation.Unevaluable("the right terminal in front", exception.Message);
+            // would be spent on a slow pgrep (decision 107). What was last known goes on standing.
+            // Reported as waiting, the row would take the photos away for that one pgrep and name the
+            // Fleet Manager as what this frame waits for.
+            return ResourceObservation.Standing("the right terminal in front", exception.Message);
         }
 
         var expected = string.Create(
@@ -223,7 +225,8 @@ public sealed class PageRenderedResource : IResource
         }
         catch (ProcessTimeoutException exception)
         {
-            return ResourceObservation.Unevaluable(Expected, exception.Message);
+            // One slow systemctl says nothing about a page that was on the screen a moment ago.
+            return ResourceObservation.Standing(Expected, exception.Message);
         }
 
         return reading.State switch
