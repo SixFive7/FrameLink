@@ -22,6 +22,11 @@ public sealed record PasswdEntry(string Name, int Uid, string Home, string Shell
     public bool CanLogIn =>
         !Shell.EndsWith("/nologin", StringComparison.Ordinal) && !Shell.EndsWith("/false", StringComparison.Ordinal);
 
+    /// <summary>
+    /// Whether the password is kept in <c>/etc/shadow</c>, which is what an <c>x</c> in its place means.
+    /// </summary>
+    public bool Shadowed { get; init; }
+
     /// <summary>Reads one line of <c>getent passwd</c>, or null when it is not one.</summary>
     public static PasswdEntry? Parse(string line)
     {
@@ -32,7 +37,7 @@ public sealed record PasswdEntry(string Name, int Uid, string Home, string Shell
         return fields.Length == 7
             && fields[0].Length > 0
             && int.TryParse(fields[2], NumberStyles.None, CultureInfo.InvariantCulture, out var uid)
-                ? new PasswdEntry(fields[0], uid, fields[5], fields[6])
+                ? new PasswdEntry(fields[0], uid, fields[5], fields[6]) { Shadowed = fields[1] == "x" }
                 : null;
     }
 }

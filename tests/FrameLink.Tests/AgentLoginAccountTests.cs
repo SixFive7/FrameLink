@@ -169,6 +169,76 @@ public sealed class AgentLoginAccountTests
     }
 
     [Theory]
+    [InlineData("framelink", "passwd 1000")]
+    [InlineData("framelink", "passwd framelink")]
+    [InlineData("alice", "passwd 1000")]
+    public async Task A_frame_that_works_is_not_restarted_because_nobody_answered(string name, string question)
+    {
+        using var frame = new Frame();
+        frame.Accounts.Add(name, 1000, $"/home/{name}", "/bin/bash", password: "P");
+        frame.Accounts.SilentFor = "getent " + question;
+        using var loop = new ReconcileHarness(
+            new ScriptedResource(VendorSetupQuestionsResource.ResourceName, "off", "off"),
+            frame.Account());
+
+        for (var pass = 0; pass < 5; pass++)
+        {
+            var status = ReconcileHarness.StatusOf(await loop.PassAsync(), LoginAccountResource.ResourceName);
+
+            Assert.Equal(0, status.Attempts);
+            Assert.Contains("could not be determined", status.Delta, StringComparison.Ordinal);
+            loop.Clock.UtcNow = status.NextAttemptUtc!.Value;
+        }
+
+        Assert.Empty(loop.Boundary.Crossings);
+        Assert.Empty(frame.Accounts.Changes);
+
+        frame.Accounts.SilentFor = null;
+        Assert.Equal(
+            ResourceStatusKind.InSync,
+            ReconcileHarness.StatusOf(await loop.PassAsync(), LoginAccountResource.ResourceName).Kind);
+    }
+
+    [Theory]
+    [InlineData("mqtt", "/var/lib/mqtt", null, "framelink")]
+    [InlineData("framelink", "/home/framelink", "attic", "attic")]
+    public async Task An_account_that_is_not_the_images_own_place_keeps_its_name(
+        string name,
+        string path,
+        string? asked,
+        string made)
+    {
+        // A service nobody can log in to, and an account that was being made when the frame got
+        // another name for it.
+        using var frame = new Frame { DeviceUser = asked };
+        frame.Accounts.Add(name, 1000, path, "/usr/sbin/nologin", password: "L");
+        var before = frame.Accounts[name];
+
+        var action = await frame.Account().ActAsync(None);
+
+        Assert.Equal([$"useradd -m -U -s /bin/bash {made}"], frame.Accounts.Changes);
+        Assert.Equal(frame.Accounts.Changes[0], action.Change);
+        Assert.Equal(before, frame.Accounts[name]);
+        Assert.True((await frame.Account().ObserveAsync(None)).InSync);
+    }
+
+    [Fact]
+    public async Task What_was_done_is_told_when_it_goes_no_further()
+    {
+        // `useradd` puts homes where the machine is told to put them, and here that is not /home.
+        using var frame = new Frame();
+        frame.Accounts.HomeRoot = "/srv";
+
+        var action = await frame.Account().ActAsync(None);
+
+        Assert.Equal(["useradd -m -U -s /bin/bash framelink"], frame.Accounts.Changes);
+        Assert.StartsWith(
+            "useradd -m -U -s /bin/bash framelink; after that nothing changed: the home of framelink is /srv/framelink",
+            action.Change,
+            StringComparison.Ordinal);
+    }
+
+    [Theory]
     [InlineData("root")]
     [InlineData("daemon")]
     [InlineData("service")]
@@ -254,6 +324,78 @@ public sealed class AgentLoginAccountTests
     }
 
     [Fact]
+    public async Task An_unfinished_account_that_is_logged_in_is_finished_as_well()
+    {
+        // A frame logs its account in on the first terminal at every start, so an account with that
+        // login is in use at every one of the three attempts.
+        using var frame = Frame.Fresh();
+        frame.Accounts.Rename("pi", "framelink");
+        frame.Accounts.SetShell("framelink", "/bin/bash");
+        frame.Accounts.LogIn("framelink");
+
+        var action = await frame.Account().ActAsync(None);
+
+        Assert.Equal(
+            "usermod -d /home/framelink -m framelink (refused: usermod: user framelink is currently used by process 705); "
+                + "systemctl stop getty@tty1.service user-1000.slice; "
+                + "usermod -d /home/framelink -m framelink; groupmod -n framelink pi",
+            action.Change);
+        Assert.True((await frame.Account().ObserveAsync(None)).InSync);
+    }
+
+    [Fact]
+    public async Task A_place_that_is_logged_in_gets_its_name_as_well()
+    {
+        using var frame = Frame.Fresh();
+        frame.Accounts.LogIn("pi");
+
+        await frame.Account().ActAsync(None);
+
+        Assert.Equal(
+            ["usermod -l framelink pi", "systemctl stop getty@tty1.service user-1000.slice", "usermod -l framelink pi"],
+            frame.Accounts.Changes.Take(3));
+        Assert.True((await frame.Account().ObserveAsync(None)).InSync);
+    }
+
+    [Fact]
+    public async Task A_new_name_that_only_reached_the_first_file_is_finished()
+    {
+        // `usermod -l` cut off between /etc/passwd and /etc/shadow. Every login refuses such an
+        // account, and `passwd -S` calls it one with a password.
+        using var frame = Frame.Fresh();
+        frame.Accounts.Rename("pi", "framelink");
+        frame.Accounts.LoseShadowLine("framelink");
+
+        await frame.Account().ActAsync(None);
+
+        Assert.Equal("usermod -p ! framelink", frame.Accounts.Changes[^1]);
+        Assert.True((await frame.Account().ObserveAsync(None)).InSync);
+
+        // And when nothing else is wrong with it, because an earlier try finished the rest.
+        frame.Accounts.LoseShadowLine("framelink");
+        var before = await frame.Account().ObserveAsync(None);
+        frame.Accounts.Changes.Clear();
+        await frame.Account().ActAsync(None);
+
+        Assert.False(before.InSync);
+        Assert.Equal("framelink has no line in /etc/shadow, so every login refuses it", before.Observed);
+        Assert.Equal(["usermod -p ! framelink"], frame.Accounts.Changes);
+        Assert.Contains("password locked", (await frame.Account().ObserveAsync(None)).Observed, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_password_that_is_kept_in_the_first_file_is_one_somebody_chose()
+    {
+        using var frame = new Frame();
+        frame.Accounts.Add("framelink", 1000, "/home/framelink", "/bin/bash", password: "P");
+        frame.Accounts.LoseShadowLine("framelink", shadowed: false);
+
+        var observed = await frame.Account().ObserveAsync(None);
+
+        Assert.True(observed.InSync, observed.Observed);
+    }
+
+    [Fact]
     public async Task A_home_that_is_only_missing_from_the_card_is_made()
     {
         using var frame = new Frame();
@@ -325,14 +467,15 @@ public sealed class AgentLoginAccountTests
     public async Task A_tool_that_refused_is_named_with_what_it_said()
     {
         using var frame = Frame.Fresh();
-        frame.Accounts.Refuse = "usermod: user pi is currently used by process 812";
+        frame.Accounts.Refuse = "usermod: cannot lock /etc/passwd; try again later.";
 
         var action = await frame.Account().ActAsync(None);
 
         Assert.Contains(
-            "usermod -l framelink pi (refused: usermod: user pi is currently used by process 812)",
+            "usermod -l framelink pi (refused: usermod: cannot lock /etc/passwd; try again later.)",
             action.Change,
             StringComparison.Ordinal);
+        Assert.DoesNotContain("systemctl stop", action.Change, StringComparison.Ordinal);
         Assert.False((await frame.Account().ObserveAsync(None)).InSync);
     }
 
@@ -473,10 +616,18 @@ public sealed class AgentLoginAccountTests
         /// <summary>What every tool that changes something refuses with.</summary>
         public string? Refuse { get; set; }
 
+        /// <summary>Where <c>useradd</c> puts a new home.</summary>
+        public string HomeRoot { get; set; } = "/home";
+
         /// <summary>How many changes still happen before the power goes.</summary>
         public int? StopAfter { get; set; }
 
+        /// <summary>The uid of whoever is logged in, which keeps <c>usermod</c> from moving them.</summary>
+        private int? _loggedIn;
+
         public Account? this[string name] => _accounts.GetValueOrDefault(name);
+
+        public void LogIn(string name) => _loggedIn = _accounts[name].Uid;
 
         public void Add(string name, int uid, string path, string shell, string password, bool home = true)
         {
@@ -494,6 +645,10 @@ public sealed class AgentLoginAccountTests
             _accounts.Remove(from);
         }
 
+        /// <summary>The account as it is without a line in <c>/etc/shadow</c>.</summary>
+        public void LoseShadowLine(string name, bool shadowed = true) =>
+            _accounts[name] = _accounts[name] with { InShadow = false, Shadowed = shadowed };
+
         public void SetShell(string name, string shell) => _accounts[name] = _accounts[name] with { Shell = shell };
 
         public Task<ProcessResult> RunAsync(
@@ -510,7 +665,9 @@ public sealed class AgentLoginAccountTests
                 "getent" => Find(arguments[1]) is { } found ? Said(found.Line) : new ProcessResult(2, string.Empty, string.Empty),
                 "id" when arguments[0] == "-gn" => Find(arguments[1]) is { } found ? Said(found.Group) : No("no such user"),
                 "passwd" when arguments[0] == "-S" => Find(arguments[1]) is { } found
-                    ? Said($"{found.Name} {found.Password} 2026-06-18 0 99999 7 -1")
+                    ? Said(found.InShadow
+                        ? $"{found.Name} {found.Password} 2026-06-18 0 99999 7 -1"
+                        : $"{found.Name} {(found.Shadowed ? "P" : found.Password)}")
                     : No($"passwd: user '{arguments[1]}' does not exist"),
                 _ => Change(line, executable, arguments),
             });
@@ -527,13 +684,22 @@ public sealed class AgentLoginAccountTests
 
             if (Refuse is { } refusal)
             {
-                return new ProcessResult(8, string.Empty, refusal);
+                return new ProcessResult(1, string.Empty, refusal);
             }
 
             var name = arguments[^1];
 
             switch (tool, arguments[0])
             {
+                // Its own exit code, and nothing has changed yet.
+                case ("usermod", "-l" or "-d") when this[name] is { } busy && busy.Uid == _loggedIn:
+                    return new ProcessResult(8, string.Empty, $"usermod: user {name} is currently used by process 705");
+
+                // The slice alone is not enough: the terminal logs the account in again.
+                case ("systemctl", "stop") when arguments.Contains("getty@tty1.service") && arguments.Contains($"user-{_loggedIn}.slice"):
+                    _loggedIn = null;
+                    return Said(string.Empty);
+
                 case ("usermod", "-l") when this[name] is not null && this[arguments[1]] is null:
                     Rename(name, arguments[1]);
                     return Said(string.Empty);
@@ -562,14 +728,18 @@ public sealed class AgentLoginAccountTests
                     return Said(string.Empty);
 
                 case ("useradd", _) when this[name] is null:
-                    Add(name, _accounts.Values.Select(account => account.Uid).DefaultIfEmpty(999).Max() + 1, $"/home/{name}", "/bin/bash", "L");
+                    Add(name, _accounts.Values.Select(account => account.Uid).DefaultIfEmpty(999).Max() + 1, $"{HomeRoot}/{name}", "/bin/bash", "L");
                     return Said(string.Empty);
 
                 case ("mkhomedir_helper", _) when this[arguments[0]] is { } account:
                     files.EnsureDirectory(account.Home);
                     return Said(string.Empty);
 
-                case ("passwd", "-l") when this[name] is { } account:
+                case ("usermod", "-p") when this[name] is not null && arguments[1] == "!":
+                    _accounts[name] = _accounts[name] with { InShadow = true, Password = "L" };
+                    return Said(string.Empty);
+
+                case ("passwd", "-l") when this[name] is { InShadow: true } account:
                     _accounts[name] = account with { Password = "L" };
                     return Said("passwd: password changed.");
 
@@ -587,9 +757,15 @@ public sealed class AgentLoginAccountTests
 
         internal sealed record Account(string Name, int Uid, string Home, string Shell, string Group, string Password)
         {
+            /// <summary>Whether <c>/etc/shadow</c> has a line for it.</summary>
+            public bool InShadow { get; init; } = true;
+
+            /// <summary>Whether <c>/etc/passwd</c> says that is where to look.</summary>
+            public bool Shadowed { get; init; } = true;
+
             public string Line => string.Create(
                 System.Globalization.CultureInfo.InvariantCulture,
-                $"{Name}:x:{Uid}:{Uid}::{Home}:{Shell}");
+                $"{Name}:{(Shadowed ? "x" : "kept-here")}:{Uid}:{Uid}::{Home}:{Shell}");
         }
     }
 }

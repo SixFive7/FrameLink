@@ -109,7 +109,13 @@ public sealed class VendorSetupQuestionsResource : IResource
 /// carries its name, in the database and on the card, because every file for that session is written
 /// there. The shell is one that logs in. The group has its name, because files are handed over to
 /// <c>name:name</c>. And there is a password that somebody chose, or a lock; never nothing, because
-/// the account is in <c>sudo</c> and an empty password makes everything that runs under it root.
+/// the account is in <c>sudo</c> and an empty password makes everything that runs under it root, and
+/// never an account <c>/etc/shadow</c> does not know, because every login refuses that one.
+/// </para>
+/// <para>
+/// <b>Silence is not a fault.</b> When the accounts cannot be read there is nothing to conclude, so
+/// nothing is changed, no restart is spent and the question is put again. The three restarts of this
+/// entry would otherwise stop a frame on which nothing was ever wrong.
 /// </para>
 /// <para>
 /// <b>An account that works is never touched.</b> A frame that was set up by hand is in sync with
@@ -122,9 +128,23 @@ public sealed class VendorSetupQuestionsResource : IResource
 /// a locked password. The Act gives it this frame's name and then goes on with the steps that finish
 /// an unfinished account, in the order in which the image's own tool takes them. So a frame that
 /// lost its power between two of them, or a card on which that tool was cut off after the name,
-/// comes back to an account that is unfinished in a way the next Act already repairs. The image's
-/// own tool is not used: it ends without an error whatever happened inside it, and when the name is
-/// already right it skips everything that comes after the name.
+/// comes back to an account that is unfinished in a way the next Act already repairs. That holds
+/// inside the new name too: it is written to one file after another, and a cut between the first two
+/// leaves an account without a line in <c>/etc/shadow</c>. The image's own tool is not used: it
+/// ends without an error whatever happened inside it, and when the name is already right it skips
+/// everything that comes after the name.
+/// </para>
+/// <para>
+/// <b>Nobody can be moved while they are logged in.</b> <c>usermod</c> gives no new name and no new
+/// home to an account that runs anything, and a frame logs its account in on the first terminal at
+/// every start. So an unfinished account that already has that login would refuse all three
+/// attempts. The Act then ends the login and asks once more, and the restart behind every change
+/// brings the login back.
+/// </para>
+/// <para>
+/// <b>Only the place the image keeps gets this frame's name.</b> Its home says which one that is. An
+/// account under uid 1000 that nobody can log in to and that lives anywhere else belongs to a
+/// service, and this frame's own account is made beside it.
 /// </para>
 /// <para>
 /// <b>Three things are left to a person.</b> A name that belongs to the system, a name the image's
@@ -145,6 +165,9 @@ public sealed class LoginAccountResource : IResource
 
     /// <summary>The shell this agent gives an account that has none to log in with.</summary>
     public const string LoginShell = "/bin/bash";
+
+    /// <summary>What <c>usermod</c> ends with when the account it should change is running something.</summary>
+    private const int IsInUse = 8;
 
     /// <summary>The longest name the image's own questions take.</summary>
     private const int LongestName = 32;
@@ -208,15 +231,19 @@ public sealed class LoginAccountResource : IResource
     /// <inheritdoc/>
     public async ValueTask<ResourceObservation> ObserveAsync(CancellationToken cancellationToken)
     {
+        // Asked before the name is, as in the Act and for its reason.
+        var first = await PasswdDatabase.FindFirstOrdinaryAsync(_processes, cancellationToken).ConfigureAwait(false);
         var user = _session.UserName;
         var home = _session.HomeDirectory;
         var expected = $"{user}, with its home in {home}, a shell to log in with, and a password that is locked or was chosen by somebody";
 
         var answer = await PasswdDatabase.FindAsync(_processes, user, cancellationToken).ConfigureAwait(false);
 
-        if (!answer.Answered)
+        if (!first.Answered || !answer.Answered)
         {
-            return new ResourceObservation(false, expected, $"the accounts on this frame could not be read ({answer.Why})");
+            return ResourceObservation.Unevaluable(
+                expected,
+                $"the accounts on this frame could not be read ({(first.Answered ? answer.Why : first.Why)})");
         }
 
         if (answer.Entry is not { } account)
@@ -270,11 +297,11 @@ public sealed class LoginAccountResource : IResource
                     "The name this frame was given for its own account cannot be used. Somebody has to choose another one.");
             }
 
-            if (first.Entry is { CanLogIn: false } kept)
+            if (first.Entry is { CanLogIn: false } kept && IsWhereItMayBe(kept.Home, home))
             {
-                await RunAsync(done, "usermod", ["-l", user, kept.Name], cancellationToken).ConfigureAwait(false);
+                await MoveAsync(done, kept.Uid, ["-l", user, kept.Name], cancellationToken).ConfigureAwait(false);
             }
-            else if (first.Entry is { } somebody && _values.Find(LoginUserSession.SettingKey) is null)
+            else if (first.Entry is { CanLogIn: true } somebody && _values.Find(LoginUserSession.SettingKey) is null)
             {
                 return Left(
                     $"no account made: {somebody.Name} is the account of this frame, and it is used after a restart",
@@ -293,15 +320,14 @@ public sealed class LoginAccountResource : IResource
             if (account.Uid < PasswdDatabase.FirstOrdinaryUid)
             {
                 return Left(
-                    $"nothing changed: {BelongsToTheSystem(account)}",
+                    Record(done, $"nothing changed: {BelongsToTheSystem(account)}"),
                     "The name this frame was given for its own account is taken by the system. Somebody has to choose another one.");
             }
 
-            if (!string.Equals(account.Home, home, StringComparison.Ordinal)
-                && !string.Equals(account.Home, ImageHome, StringComparison.Ordinal))
+            if (!IsWhereItMayBe(account.Home, home))
             {
                 return Left(
-                    $"nothing changed: the home of {account.Name} is {account.Home}, and moving somebody's files is a person's decision",
+                    Record(done, $"nothing changed: the home of {account.Name} is {account.Home}, and moving somebody's files is a person's decision"),
                     "The account of this frame keeps its files in another place than the frame expects. Somebody has to look at that.");
             }
 
@@ -327,9 +353,9 @@ public sealed class LoginAccountResource : IResource
         {
             // `-m` moves the old directory along and refuses when the new one is already there. In
             // that case only the entry is still wrong.
-            await RunAsync(
+            await MoveAsync(
                 done,
-                "usermod",
+                account.Uid,
                 _files.DirectoryExists(home) ? ["-d", home, user] : ["-d", home, "-m", user],
                 cancellationToken).ConfigureAwait(false);
         }
@@ -355,6 +381,13 @@ public sealed class LoginAccountResource : IResource
         {
             await RunAsync(done, "passwd", ["-l", user], cancellationToken).ConfigureAwait(false);
         }
+
+        if (state.Password == PasswordState.NoLine)
+        {
+            // Makes the missing line, with a lock where a password would stand. `passwd -l` cannot:
+            // it changes a line that is there.
+            await RunAsync(done, "usermod", ["-p", "!", user], cancellationToken).ConfigureAwait(false);
+        }
     }
 
     private async Task<AccountState> LookAsync(PasswdEntry account, string home, CancellationToken cancellationToken)
@@ -371,7 +404,34 @@ public sealed class LoginAccountResource : IResource
             _files.DirectoryExists(home),
             string.Equals(account.Name, ImageAccount, StringComparison.Ordinal)
                 || !string.Equals(group.StandardOutput.Trim(), ImageAccount, StringComparison.Ordinal),
-            PasswordState.In(password));
+            PasswordState.In(password, account.Shadowed));
+    }
+
+    /// <summary>
+    /// Gives an account another name or another home, and ends what it is logged in with when that is
+    /// in the way.
+    /// </summary>
+    /// <remarks>
+    /// The login on the first terminal is stopped together with everything of that user, because it
+    /// would log the account in again at once. Both come back with the restart.
+    /// </remarks>
+    private async Task MoveAsync(
+        List<string> done,
+        int uid,
+        IReadOnlyList<string> arguments,
+        CancellationToken cancellationToken)
+    {
+        var result = await RunAsync(done, "usermod", arguments, cancellationToken).ConfigureAwait(false);
+
+        if (result.ExitCode == IsInUse)
+        {
+            await RunAsync(
+                done,
+                "systemctl",
+                ["stop", ConsoleAutologinResource.UnitName, string.Create(CultureInfo.InvariantCulture, $"user-{uid}.slice")],
+                cancellationToken).ConfigureAwait(false);
+            await RunAsync(done, "usermod", arguments, cancellationToken).ConfigureAwait(false);
+        }
     }
 
     /// <summary>Runs one step, and writes down what it was and what came of it.</summary>
@@ -379,7 +439,7 @@ public sealed class LoginAccountResource : IResource
     /// Every step runs whatever became of the one before it, because each of them mends one thing
     /// and none makes another worse. What is still wrong afterwards is what the next Observe finds.
     /// </remarks>
-    private async Task RunAsync(
+    private async Task<ProcessResult> RunAsync(
         List<string> done,
         string tool,
         IReadOnlyList<string> arguments,
@@ -392,9 +452,20 @@ public sealed class LoginAccountResource : IResource
         done.Add(
             $"{tool} {string.Join(' ', arguments)}"
             + (result.Succeeded ? string.Empty : $" (refused: {result.Combined.Replace('\n', ' ').Trim()})"));
+
+        return result;
     }
 
     private static ResourceAction Left(string change, string gloss) => new(change, gloss);
+
+    /// <summary>Whether an account with that home is one this agent may finish or give a name.</summary>
+    private static bool IsWhereItMayBe(string accountHome, string home) =>
+        string.Equals(accountHome, home, StringComparison.Ordinal)
+            || string.Equals(accountHome, ImageHome, StringComparison.Ordinal);
+
+    /// <summary>The steps already taken, if any, and then why it went no further.</summary>
+    private static string Record(List<string> done, string rest) =>
+        done.Count == 0 ? rest : $"{string.Join("; ", done)}; after that {rest}";
 
     private static string BelongsToTheSystem(PasswdEntry account) => string.Create(
         CultureInfo.InvariantCulture,
@@ -409,22 +480,37 @@ public sealed class LoginAccountResource : IResource
 
         public const string None = "no password at all, so whatever reaches this account can also become root";
 
+        public const string NoLine = "no line in /etc/shadow, so every login refuses it";
+
         public const string Unread = "password not looked at";
 
         /// <remarks>
+        /// <para>
         /// The second word of the line: <c>L</c>, <c>NP</c> or <c>P</c>. A line that says none of the
         /// three is reported and not judged, because the login on the console does not ask for one.
+        /// </para>
+        /// <para>
+        /// Five more words follow, about the age of the password, and they come out of
+        /// <c>/etc/shadow</c>. Without a line there <c>passwd -S</c> stops after the second word. It
+        /// takes that one from the <c>x</c> in <c>/etc/passwd</c>, and reads it as a password somebody
+        /// chose.
+        /// </para>
         /// </remarks>
-        public static string In(ProcessResult answer) =>
-            answer.Succeeded && answer.StandardOutput.Split(' ', StringSplitOptions.TrimEntries) is { Length: > 1 } words
-                ? words[1] switch
-                {
-                    "L" => Locked,
-                    "NP" => None,
-                    "P" => Chosen,
-                    _ => Unread,
-                }
-                : Unread;
+        public static string In(ProcessResult answer, bool shadowed)
+        {
+            var words = answer.Succeeded
+                ? answer.StandardOutput.Split(' ', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+                : [];
+
+            return words switch
+            {
+                [_, _] when shadowed => NoLine,
+                [_, "L", ..] => Locked,
+                [_, "NP", ..] => None,
+                [_, "P", ..] => Chosen,
+                _ => Unread,
+            };
+        }
     }
 
     /// <summary>What is on the frame besides the one line in the passwd database.</summary>
@@ -454,9 +540,9 @@ public sealed class LoginAccountResource : IResource
                 wrong.Add($"the group of {account.Name} is still called {ImageAccount}");
             }
 
-            if (Password == PasswordState.None)
+            if (Password is PasswordState.None or PasswordState.NoLine)
             {
-                wrong.Add($"{account.Name} has {PasswordState.None}");
+                wrong.Add($"{account.Name} has {Password}");
             }
 
             return wrong;
