@@ -305,7 +305,9 @@ public sealed class AgentMemory
     /// given just before it restarts is the one the restart will read.
     /// </para>
     /// </remarks>
-    public IDisposable Follow(AgentStatusHub hub)
+    /// <param name="hub">What is followed.</param>
+    /// <param name="settle">How long letting go waits, or null for <see cref="FollowSettle"/>.</param>
+    public IDisposable Follow(AgentStatusHub hub, TimeSpan? settle = null)
     {
         ArgumentNullException.ThrowIfNull(hub);
 
@@ -317,7 +319,7 @@ public sealed class AgentMemory
                     RememberAnswer(answered);
                 }
             },
-            FollowSettle);
+            settle ?? FollowSettle);
     }
 
     /// <summary>

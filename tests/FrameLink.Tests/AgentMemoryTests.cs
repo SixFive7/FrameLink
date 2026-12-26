@@ -626,7 +626,7 @@ internal sealed class FrameProcess : IDisposable
             Contact = Memory.Contact,
         });
 
-        _remembering = Memory.Follow(Hub);
+        _remembering = Memory.Follow(Hub, Patience.Limit);
     }
 
     public IStateStore Store { get; }

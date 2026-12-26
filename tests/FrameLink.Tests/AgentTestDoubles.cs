@@ -473,7 +473,7 @@ internal sealed class MemoryTerminal : ITerminal
             }
 
             Assert.True(
-                await _written.WaitAsync(TimeSpan.FromSeconds(60), cancellationToken),
+                await _written.WaitAsync(Patience.Limit, cancellationToken),
                 "the frame that was waited for was never painted");
         }
     }

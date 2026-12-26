@@ -16,8 +16,6 @@ namespace FrameLink.Tests;
 /// </remarks>
 public sealed class AgentConsoleThreadTests
 {
-    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(30);
-
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     [Fact]
@@ -25,10 +23,10 @@ public sealed class AgentConsoleThreadTests
     {
         using var terminal = new StuckTerminal();
         var hub = new AgentStatusHub(AgentStatusFactory.Starting());
-        using var stage = new ConsoleStage(terminal, hub, new ManualClock()) { CloseWait = Patience };
+        using var stage = new ConsoleStage(terminal, hub, new ManualClock()) { CloseWait = Patience.Limit };
 
         stage.Paint();
-        Assert.True(terminal.Entered.Wait(Patience, Token), "the screen should have been given a frame");
+        Assert.True(terminal.Entered.Wait(Patience.Limit, Token), "the screen should have been given a frame");
         Assert.Equal(0, terminal.Taken);
 
         for (var attempt = 1; attempt <= 100; attempt++)
@@ -47,7 +45,10 @@ public sealed class AgentConsoleThreadTests
     public async Task Every_write_and_the_close_happen_on_the_screens_own_thread()
     {
         var terminal = new ThreadRecordingTerminal();
-        var stage = new ConsoleStage(terminal, new AgentStatusHub(AgentStatusFactory.Starting()), new ManualClock());
+        var stage = new ConsoleStage(terminal, new AgentStatusHub(AgentStatusFactory.Starting()), new ManualClock())
+        {
+            CloseWait = Patience.Limit,
+        };
 
         await stage.PaintAsync();
         await stage.PaintAsync();
@@ -72,7 +73,7 @@ public sealed class AgentConsoleThreadTests
         using var stage = new ConsoleStage(terminal, hub, new SystemAgentClock(), StaticDisplayProbe.Visible, log)
         {
             StuckAfter = TimeSpan.FromMilliseconds(50),
-            CloseWait = Patience,
+            CloseWait = Patience.Limit,
         };
 
         var dark = Signal();
@@ -92,7 +93,7 @@ public sealed class AgentConsoleThreadTests
 
         var running = stage.RunAsync(stop.Token);
 
-        await dark.Task.WaitAsync(Patience, Token);
+        await dark.Task.WaitAsync(Patience.Limit, Token);
 
         Assert.Equal(0, terminal.Taken);
         Assert.False(stage.CanWrite);
@@ -100,10 +101,10 @@ public sealed class AgentConsoleThreadTests
         Assert.False(running.IsCompleted, "a stuck screen must not end the loop");
 
         terminal.LetGo.Set();
-        await seenAgain.Task.WaitAsync(Patience, Token);
+        await seenAgain.Task.WaitAsync(Patience.Limit, Token);
 
         await stop.CancelAsync();
-        await running.WaitAsync(Patience, Token);
+        await running.WaitAsync(Patience.Limit, Token);
 
         Assert.Contains("takes output again", log.Transcript, StringComparison.Ordinal);
     }
@@ -124,7 +125,7 @@ public sealed class AgentConsoleThreadTests
         };
 
         stage.Paint();
-        Assert.True(terminal.Entered.Wait(Patience, Token), "the screen should have been given a frame");
+        Assert.True(terminal.Entered.Wait(Patience.Limit, Token), "the screen should have been given a frame");
 
         stage.Dispose();
 
@@ -134,7 +135,7 @@ public sealed class AgentConsoleThreadTests
 
         // And the thread that was left behind still closes the screen if it ever gets out.
         terminal.LetGo.Set();
-        await terminal.Closed.Task.WaitAsync(Patience, Token);
+        await terminal.Closed.Task.WaitAsync(Patience.Limit, Token);
     }
 
     [Fact]
@@ -144,7 +145,7 @@ public sealed class AgentConsoleThreadTests
         // at once can overtake it. A frame that stops says why in its last state.
         var terminal = new MemoryTerminal();
         var hub = new AgentStatusHub(AgentStatusFactory.Starting());
-        var stage = new ConsoleStage(terminal, hub, new ManualClock()) { CloseWait = Patience };
+        var stage = new ConsoleStage(terminal, hub, new ManualClock()) { CloseWait = Patience.Limit };
 
         hub.Publish(status => status with { Attempt = 77 });
         stage.Dispose();
@@ -181,7 +182,7 @@ public sealed class AgentConsoleThreadTests
         public void Write(string text)
         {
             Entered.Set();
-            LetGo.Wait(Patience);
+            LetGo.Wait(Patience.Limit);
             Interlocked.Increment(ref _taken);
         }
 

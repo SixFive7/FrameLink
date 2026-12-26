@@ -12,8 +12,6 @@ namespace FrameLink.Tests;
 /// </remarks>
 public sealed class AgentStatusHubTests
 {
-    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(30);
-
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     [Fact]
@@ -29,12 +27,12 @@ public sealed class AgentStatusHubTests
         using var subscription = hub.Subscribe(_ =>
         {
             entered.Set();
-            gate.Wait(Patience);
+            gate.Wait(Patience.Limit);
             Volatile.Write(ref left, true);
         });
 
         hub.Publish(status => status with { Attempt = 1 });
-        Assert.True(entered.Wait(Patience, Token), "the subscriber should have been called");
+        Assert.True(entered.Wait(Patience.Limit, Token), "the subscriber should have been called");
 
         // Asked after the first one, so that a hub which does wait costs this test one wait and not
         // a thousand.
@@ -69,7 +67,7 @@ public sealed class AgentStatusHubTests
             if (!entered.IsSet)
             {
                 entered.Set();
-                gate.Wait(Patience);
+                gate.Wait(Patience.Limit);
             }
 
             if (status.Attempt == 1000)
@@ -79,7 +77,7 @@ public sealed class AgentStatusHubTests
         });
 
         hub.Publish(status => status with { Attempt = 1 });
-        Assert.True(entered.Wait(Patience, Token), "the subscriber should have been called");
+        Assert.True(entered.Wait(Patience.Limit, Token), "the subscriber should have been called");
 
         for (var attempt = 2; attempt <= 1000; attempt++)
         {
@@ -87,7 +85,7 @@ public sealed class AgentStatusHubTests
         }
 
         gate.Set();
-        await caughtUp.Task.WaitAsync(Patience, Token);
+        await caughtUp.Task.WaitAsync(Patience.Limit, Token);
 
         Assert.Equal([1, 1000], seen);
     }
@@ -105,15 +103,19 @@ public sealed class AgentStatusHubTests
         var last = Signal();
         var seen = new List<int>();
 
-        using var subscription = hub.Subscribe(status =>
-        {
-            seen.Add(status.Attempt);
-
-            if (status.Attempt == Publishers * Each)
+        // With a settle, because the last state can be delivered twice: once for the publish before
+        // it, which reads the newest, and once for its own. The list is read when both are in.
+        using var subscription = hub.Subscribe(
+            status =>
             {
-                last.TrySetResult();
-            }
-        });
+                seen.Add(status.Attempt);
+
+                if (status.Attempt == Publishers * Each)
+                {
+                    last.TrySetResult();
+                }
+            },
+            settle: Patience.Limit);
 
         await Task.WhenAll(Enumerable.Range(0, Publishers).Select(_ => Task.Run(
             () =>
@@ -125,7 +127,7 @@ public sealed class AgentStatusHubTests
             },
             Token)));
 
-        await last.Task.WaitAsync(Patience, Token);
+        await last.Task.WaitAsync(Patience.Limit, Token);
         subscription.Dispose();
 
         Assert.Equal(Publishers * Each, hub.Published);
@@ -157,7 +159,7 @@ public sealed class AgentStatusHubTests
         });
 
         hub.Publish(status => status with { Attempt = 1 });
-        await started.Task.WaitAsync(Patience, Token);
+        await started.Task.WaitAsync(Patience.Limit, Token);
 
         for (var attempt = 2; attempt <= 100; attempt++)
         {
@@ -167,7 +169,7 @@ public sealed class AgentStatusHubTests
         Assert.Equal(1, Volatile.Read(ref sends));
 
         firstSend.SetResult();
-        await secondSend.Task.WaitAsync(Patience, Token);
+        await secondSend.Task.WaitAsync(Patience.Limit, Token);
 
         Assert.Equal(2, Volatile.Read(ref sends));
     }
@@ -197,11 +199,11 @@ public sealed class AgentStatusHubTests
         });
 
         hub.Publish(status => status with { Attempt = 1 });
-        await firstFailed.Task.WaitAsync(Patience, Token);
+        await firstFailed.Task.WaitAsync(Patience.Limit, Token);
 
         hub.Publish(status => status with { Attempt = 2 });
-        await failedAgain.Task.WaitAsync(Patience, Token);
-        await other.Task.WaitAsync(Patience, Token);
+        await failedAgain.Task.WaitAsync(Patience.Limit, Token);
+        await other.Task.WaitAsync(Patience.Limit, Token);
 
         Assert.Single(log.Lines, line => line.Contains("could not take a change", StringComparison.Ordinal));
     }
@@ -220,13 +222,13 @@ public sealed class AgentStatusHubTests
             status =>
             {
                 entered.Set();
-                gate.Wait(Patience);
+                gate.Wait(Patience.Limit);
                 Volatile.Write(ref kept, status.Attempt);
             },
-            settle: Patience);
+            settle: Patience.Limit);
 
         hub.Publish(status => status with { Attempt = 1 });
-        Assert.True(entered.Wait(Patience, Token), "the subscriber should have been called");
+        Assert.True(entered.Wait(Patience.Limit, Token), "the subscriber should have been called");
         hub.Publish(status => status with { Attempt = 2 });
 
         gate.Set();
@@ -249,13 +251,13 @@ public sealed class AgentStatusHubTests
             _ =>
             {
                 entered.Set();
-                gate.Wait(Patience);
+                gate.Wait(Patience.Limit);
                 Volatile.Write(ref left, true);
             },
             settle: TimeSpan.FromMilliseconds(50));
 
         hub.Publish(status => status with { Attempt = 1 });
-        Assert.True(entered.Wait(Patience, Token), "the subscriber should have been called");
+        Assert.True(entered.Wait(Patience.Limit, Token), "the subscriber should have been called");
 
         subscription.Dispose();
 
@@ -271,7 +273,7 @@ public sealed class AgentStatusHubTests
         var hub = new AgentStatusHub(AgentStatusFactory.Starting());
         var told = 0;
 
-        var subscription = hub.Subscribe(_ => Interlocked.Increment(ref told), settle: Patience);
+        var subscription = hub.Subscribe(_ => Interlocked.Increment(ref told), settle: Patience.Limit);
 
         hub.Publish(status => status with { Attempt = 1 });
         subscription.Dispose();

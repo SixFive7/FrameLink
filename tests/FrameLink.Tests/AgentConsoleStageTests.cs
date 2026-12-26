@@ -322,7 +322,12 @@ public sealed class AgentConsoleStageTests
         var hub = new AgentStatusHub(AgentStatusFactory.Starting());
         var clock = new ManualClock();
         using var stop = new CancellationTokenSource();
-        var stage = new ConsoleStage(terminal, hub, clock) { TickInterval = TimeSpan.FromMilliseconds(1) };
+        var stage = new ConsoleStage(terminal, hub, clock)
+        {
+            TickInterval = TimeSpan.FromMilliseconds(1),
+            StuckAfter = Patience.Limit,
+            CloseWait = Patience.Limit,
+        };
         clock.OnDelay = _ =>
         {
             if (stage.PaintedFrames > 5)
@@ -512,7 +517,10 @@ public sealed class AgentConsoleFailureTests
     {
         var terminal = new FailingTerminal { FailWrites = true };
         var hub = new AgentStatusHub(AgentStatusFactory.Starting());
-        var stage = new ConsoleStage(terminal, hub, new ManualClock(), StaticDisplayProbe.Visible, new RecordingLog());
+        var stage = new ConsoleStage(terminal, hub, new ManualClock(), StaticDisplayProbe.Visible, new RecordingLog())
+        {
+            CloseWait = Patience.Limit,
+        };
 
         await stage.PaintAsync();
         await stage.PaintAsync();
@@ -537,7 +545,10 @@ public sealed class AgentConsoleFailureTests
             new AgentStatusHub(AgentStatusFactory.Starting()),
             new ManualClock(),
             StaticDisplayProbe.Visible,
-            new RecordingLog());
+            new RecordingLog())
+        {
+            CloseWait = Patience.Limit,
+        };
 
         stage.Paint();
         stage.Dispose();
@@ -588,7 +599,10 @@ public sealed class AgentConsoleFailureTests
         var hub = new AgentStatusHub(AgentStatusFactory.Starting());
         var clock = new ManualClock();
         using var stop = new CancellationTokenSource();
-        using var stage = new ConsoleStage(terminal, hub, clock, StaticDisplayProbe.Visible, log);
+        using var stage = new ConsoleStage(terminal, hub, clock, StaticDisplayProbe.Visible, log)
+        {
+            StuckAfter = Patience.Limit,
+        };
 
         clock.OnDelay = _ =>
         {
@@ -632,7 +646,10 @@ public sealed class AgentConsoleFailureTests
             new AgentStatusHub(AgentStatusFactory.Starting()),
             clock,
             StaticDisplayProbe.Visible,
-            new RecordingLog());
+            new RecordingLog())
+        {
+            StuckAfter = Patience.Limit,
+        };
 
         clock.OnDelay = _ =>
         {
@@ -661,7 +678,10 @@ public sealed class AgentConsoleFailureTests
             new AgentStatusHub(AgentStatusFactory.Starting()),
             clock,
             StaticDisplayProbe.Visible,
-            new RecordingLog());
+            new RecordingLog())
+        {
+            StuckAfter = Patience.Limit,
+        };
 
         clock.OnDelay = _ =>
         {
@@ -694,7 +714,10 @@ public sealed class AgentConsoleFailureTests
             new AgentStatusHub(AgentStatusFactory.Starting()),
             new ManualClock(),
             StaticDisplayProbe.Visible,
-            new RecordingLog());
+            new RecordingLog())
+        {
+            StuckAfter = Patience.Limit,
+        };
 
         var fault = await Assert.ThrowsAsync<InvalidOperationException>(
             () => stage.RunAsync(TestContext.Current.CancellationToken));
@@ -772,6 +795,8 @@ public sealed class AgentConsoleFailureTests
             using var stage = new ConsoleStage(terminal, hub, clock, StaticDisplayProbe.Visible, log)
             {
                 TickInterval = TimeSpan.FromMilliseconds(1),
+                StuckAfter = Patience.Limit,
+                CloseWait = Patience.Limit,
             };
 
             try
