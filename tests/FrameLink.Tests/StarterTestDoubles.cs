@@ -198,6 +198,13 @@ internal sealed class StarterFrame : IDisposable, ICommandRunner, IStarterScreen
             InstalledWith = arguments;
             LoadState = "loaded";
         });
+
+        // systemd starts nothing it has given up on, however new the file behind it is.
+        if (ActiveState == "failed")
+        {
+            return new CommandResult(false, "Start request repeated too quickly.");
+        }
+
         Power.Step("agent started", () => (ActiveState, Result) = ("active", "success"));
 
         return new CommandResult(true, string.Empty);
