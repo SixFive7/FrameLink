@@ -300,6 +300,16 @@ public sealed class AgentMemory
             FollowSettle);
     }
 
+    /// <summary>
+    /// Raised when a frame that was waiting to be adopted has been, after that is written down.
+    /// </summary>
+    /// <remarks>
+    /// An answer that goes from <see cref="HandshakeStatus.Pending"/> to
+    /// <see cref="HandshakeStatus.Ok"/> is a person at the Fleet Manager who has just looked at this
+    /// frame, which is the one thing here that a reconnect or a restart cannot produce.
+    /// </remarks>
+    public event Action? Adopted;
+
     /// <summary>Records what the Fleet Manager authoritatively answered (§2.6).</summary>
     /// <remarks>
     /// Ignores <see cref="DeviceStateLadder.RememberedCause"/> — that condition is this file being
@@ -317,6 +327,8 @@ public sealed class AgentMemory
             return;
         }
 
+        bool adopted;
+
         lock (_gate)
         {
             var current = Current();
@@ -324,6 +336,9 @@ public sealed class AgentMemory
             {
                 return;
             }
+
+            adopted = string.Equals(current.Verdict, HandshakeStatus.Pending, StringComparison.Ordinal)
+                && string.Equals(condition.Cause, HandshakeStatus.Ok, StringComparison.Ordinal);
 
             Save(current with
             {
@@ -333,6 +348,11 @@ public sealed class AgentMemory
         }
 
         _log.Info($"Remembering that the Fleet Manager answered '{condition.Cause}'.");
+
+        if (adopted)
+        {
+            Adopted?.Invoke();
+        }
     }
 
     /// <summary>Records the display name the Fleet Manager assigned (§3.4).</summary>

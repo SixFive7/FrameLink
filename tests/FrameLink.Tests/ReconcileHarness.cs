@@ -126,11 +126,15 @@ internal sealed class ReconcileHarness : IDisposable
             Clock = Clock,
             Log = Log,
             Options = options,
+            InOrder = count => InOrder?.Invoke(count),
         })
         {
             DeviceId = "TEST-DEVI-CEID-0001",
         };
     }
+
+    /// <summary>Told what each pass found in order, as the host is.</summary>
+    public Action<int>? InOrder { get; set; }
 
     public ManualClock Clock { get; } = new();
 

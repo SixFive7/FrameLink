@@ -237,7 +237,311 @@ public sealed class AgentRebootAllowanceTests
         Assert.True(allowance.Refill());
         Assert.Equal(0, allowance.Remaining());
         Assert.False(allowance.TrySpend().Granted);
-        Assert.Contains("restarted itself 0 times", RebootAllowance.Exhausted(-5), StringComparison.Ordinal);
+        Assert.Contains("none of its 0 automatic restarts", RebootAllowance.Exhausted(-5), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void An_hour_of_running_earns_one_restart_and_a_day_earns_no_more_than_a_full_allowance()
+    {
+        using var store = new TemporaryStore();
+        var allowance = new RebootAllowance(store.Store, new RecordingLog(), Size);
+
+        allowance.Earn(TimeSpan.FromMinutes(59));
+        Assert.Equal(0, allowance.Remaining());
+
+        allowance.Earn(TimeSpan.FromMinutes(1));
+        Assert.Equal(1, allowance.Remaining());
+
+        allowance.Earn(TimeSpan.FromHours(24));
+        Assert.Equal(Size, allowance.Remaining());
+    }
+
+    [Fact]
+    public void The_minutes_towards_a_restart_survive_the_restarts_in_between()
+    {
+        // A frame that dies every five minutes runs an hour in twelve lives. Counted per life it
+        // would never earn anything.
+        using var store = new TemporaryStore();
+
+        for (var life = 1; life <= 12; life++)
+        {
+            var allowance = new RebootAllowance(store.Store, new RecordingLog(), Size);
+            Assert.Equal(0, allowance.Remaining());
+            allowance.Earn(TimeSpan.FromMinutes(5));
+        }
+
+        Assert.Equal(1, new RebootAllowance(store.Store, new RecordingLog(), Size).Remaining());
+    }
+
+    [Fact]
+    public void A_full_allowance_saves_nothing_up_for_later()
+    {
+        using var store = new TemporaryStore();
+        var allowance = new RebootAllowance(store.Store, new RecordingLog(), Size);
+
+        allowance.Earn(TimeSpan.FromMinutes(40));
+        allowance.Refill();
+        allowance.Earn(TimeSpan.FromDays(400));
+        Assert.Equal(Size, allowance.Remaining());
+
+        // Neither the year nor the forty minutes from before it count once one has been spent: the
+        // hour that earns it back is a whole one.
+        allowance.TrySpend();
+        allowance.Earn(TimeSpan.FromMinutes(59));
+        Assert.Equal(Size - 1, allowance.Remaining());
+
+        allowance.Earn(TimeSpan.FromMinutes(1));
+        Assert.Equal(Size, allowance.Remaining());
+    }
+
+    [Fact]
+    public void Time_that_did_not_pass_earns_nothing()
+    {
+        using var store = new TemporaryStore();
+        var allowance = new RebootAllowance(store.Store, new RecordingLog(), Size);
+
+        allowance.Earn(TimeSpan.FromHours(-9));
+        allowance.Earn(TimeSpan.Zero);
+        allowance.Earn(TimeSpan.FromSeconds(59));
+
+        Assert.Equal(0, allowance.Remaining());
+        Assert.False(store.Store.Exists(RebootAllowance.EarnedFileName));
+    }
+
+    [Fact]
+    public void More_in_order_than_ever_fills_the_allowance_and_the_same_again_does_not()
+    {
+        using var store = new TemporaryStore();
+        var allowance = new RebootAllowance(store.Store, new RecordingLog(), Size);
+        allowance.PersonArrived();
+        Spend(allowance);
+
+        Assert.True(allowance.Proven(10));
+        Assert.Equal(Size, allowance.Remaining());
+        Spend(allowance);
+
+        // Going back and coming again is not getting anywhere, however often it is done and
+        // whichever process does it.
+        for (var round = 0; round < 50; round++)
+        {
+            var next = new RebootAllowance(store.Store, new RecordingLog(), Size);
+            Assert.False(next.Proven(9));
+            Assert.False(next.Proven(10));
+        }
+
+        Assert.Equal(0, allowance.Remaining());
+
+        Assert.True(allowance.Proven(11));
+        Assert.Equal(Size, allowance.Remaining());
+    }
+
+    [Fact]
+    public void Progress_is_finite_whatever_a_frame_claims()
+    {
+        var allowance = new RebootAllowance(new MemoryStateStore(), new RecordingLog(), Size);
+        allowance.PersonArrived();
+
+        var claims = Enumerable.Range(1, 10_000).Count(allowance.Proven);
+
+        Assert.Equal(RebootAllowance.MostChecks, claims);
+        Assert.False(allowance.Proven(int.MaxValue));
+    }
+
+    [Fact]
+    public void Without_a_measure_there_is_no_progress_to_claim()
+    {
+        // The same reading as the allowance itself. A wiped card has no measure either, and if that
+        // meant "nothing was ever proven" then a frame wiped at every boot would make progress at
+        // every boot.
+        using var store = new TemporaryStore();
+        var allowance = new RebootAllowance(store.Store, new RecordingLog(), Size);
+
+        Assert.False(allowance.Proven(80));
+        Assert.Equal(0, allowance.Remaining());
+    }
+
+    [Fact]
+    public void Adoption_starts_the_measure_once_and_grants_nothing_by_itself()
+    {
+        using var store = new TemporaryStore();
+        var allowance = new RebootAllowance(store.Store, new RecordingLog(), Size);
+
+        allowance.StartMeasuring();
+        Assert.Equal(0, allowance.Remaining());
+
+        Assert.True(allowance.Proven(8));
+        Spend(allowance);
+
+        // Told again, the frame keeps the mark it had.
+        allowance.StartMeasuring();
+        Assert.False(allowance.Proven(8));
+        Assert.Equal(0, allowance.Remaining());
+    }
+
+    [Fact]
+    public void A_person_fills_the_allowance_and_starts_the_measure_again()
+    {
+        using var store = new TemporaryStore();
+        var allowance = new RebootAllowance(store.Store, new RecordingLog(), Size);
+        allowance.PersonArrived();
+        allowance.Proven(80);
+        Spend(allowance);
+
+        Assert.True(allowance.PersonArrived());
+        Assert.Equal(Size, allowance.Remaining());
+        Spend(allowance);
+
+        Assert.True(allowance.Proven(5));
+        Assert.Equal(Size, allowance.Remaining());
+    }
+
+    [Fact]
+    public void Nothing_that_happens_to_any_of_the_three_files_leaves_a_frame_with_more_restarts()
+    {
+        // The one-sided property, over every file rather than only the first. Whatever is lost from
+        // the end of one, garbled in the middle of it, or lost with it, the same life lived
+        // afterwards must end with no more restarts than it would have had.
+        const int Spent = 2;
+        string[] names = [RebootAllowance.FileName, RebootAllowance.EarnedFileName, RebootAllowance.UnprovenFileName];
+
+        using var intact = new TemporaryStore();
+        var written = new RebootAllowance(intact.Store, new RecordingLog(), Size);
+        written.PersonArrived();
+        written.Proven(20);
+
+        for (var spend = 0; spend < Spent; spend++)
+        {
+            written.TrySpend();
+        }
+
+        written.Earn(TimeSpan.FromMinutes(30));
+        var contents = names.ToDictionary(name => name, name => intact.Store.ReadBytes(name)!);
+
+        int[] minutes = [0, 1, 29, 30, 31, 60, 90];
+        int[] proven = [0, 19, 20, 21];
+
+        foreach (var ran in minutes)
+        {
+            foreach (var inOrder in proven)
+            {
+                var most = Live(contents, ran, inOrder);
+
+                foreach (var name in names)
+                {
+                    foreach (var damaged in Damaged(contents[name]))
+                    {
+                        var after = Live(new Dictionary<string, byte[]>(contents) { [name] = damaged }, ran, inOrder);
+
+                        Assert.True(
+                            after <= most,
+                            $"{name} as '{Encoding.UTF8.GetString(damaged)}' gave {after} restarts instead of {most} "
+                            + $"after {ran} minutes with {inOrder} in order");
+                    }
+                }
+            }
+        }
+
+        static int Live(Dictionary<string, byte[]> contents, int ran, int inOrder)
+        {
+            var store = new MemoryStateStore(contents);
+            var allowance = new RebootAllowance(store, new RecordingLog(), Size);
+            allowance.Earn(TimeSpan.FromMinutes(ran));
+            allowance.Proven(inOrder);
+            return allowance.Remaining();
+        }
+
+        static IEnumerable<byte[]> Damaged(byte[] content)
+        {
+            for (var length = 0; length < content.Length; length++)
+            {
+                yield return content[..length];
+
+                var garbled = (byte[])content.Clone();
+                garbled[length] = 0xFF;
+                yield return garbled;
+            }
+
+            yield return new byte[content.Length];
+            yield return [.. content, (byte)'\n'];
+        }
+    }
+
+    [Fact]
+    public void A_file_that_says_more_than_was_ever_written_counts_for_what_could_have_been()
+    {
+        var allowance = new RebootAllowance(
+            new MemoryStateStore(new Dictionary<string, byte[]>
+            {
+                [RebootAllowance.FileName] = Encoding.UTF8.GetBytes(new string('#', 100)),
+            }),
+            new RecordingLog(),
+            Size);
+
+        Assert.Equal(Size, allowance.Remaining());
+    }
+
+    [Fact]
+    public void Minutes_that_will_not_come_off_the_card_earn_nothing()
+    {
+        // One hour handed in for ever. The file with the minutes no longer takes a write, and the
+        // file with the restarts still does.
+        var log = new RecordingLog();
+        var store = new MemoryStateStore(new Dictionary<string, byte[]>
+        {
+            [RebootAllowance.EarnedFileName] = Encoding.UTF8.GetBytes(new string('.', 59)),
+        })
+        {
+            Discards = RebootAllowance.EarnedFileName,
+        };
+
+        var allowance = new RebootAllowance(store, log, Size);
+        allowance.Earn(TimeSpan.FromMinutes(1));
+
+        Assert.Equal(0, allowance.Remaining());
+        Assert.Contains("have not earned it a restart", log.Transcript, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Progress_that_will_not_stay_on_the_card_does_not_count()
+    {
+        var log = new RecordingLog();
+        var store = new MemoryStateStore(new Dictionary<string, byte[]>
+        {
+            [RebootAllowance.UnprovenFileName] = Encoding.UTF8.GetBytes(new string('+', RebootAllowance.MostChecks)),
+        })
+        {
+            Discards = RebootAllowance.UnprovenFileName,
+        };
+
+        var allowance = new RebootAllowance(store, log, Size);
+
+        Assert.False(allowance.Proven(12));
+        Assert.Equal(0, allowance.Remaining());
+        Assert.Contains("does not count", log.Transcript, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Running_time_is_handed_out_once_and_what_is_left_of_a_minute_stays()
+    {
+        var elapsed = TimeSpan.Zero;
+        var running = new RunningTime(() => elapsed);
+
+        Assert.Equal(TimeSpan.Zero, running.TakeMinutes());
+
+        elapsed = TimeSpan.FromSeconds(299);
+        Assert.Equal(TimeSpan.FromMinutes(4), running.TakeMinutes());
+        Assert.Equal(TimeSpan.Zero, running.TakeMinutes());
+
+        elapsed = TimeSpan.FromSeconds(300);
+        Assert.Equal(TimeSpan.FromMinutes(1), running.TakeMinutes());
+        Assert.Equal(TimeSpan.FromSeconds(300), running.Total);
+    }
+
+    private static void Spend(RebootAllowance allowance)
+    {
+        while (allowance.TrySpend().Granted)
+        {
+        }
     }
 
     [Fact]

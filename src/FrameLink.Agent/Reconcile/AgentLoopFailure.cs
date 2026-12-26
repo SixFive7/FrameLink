@@ -212,10 +212,13 @@ public static class AgentLoopFailures
     /// property the file's whole design is a proof of.
     /// </para>
     /// <para>
-    /// <b>The allowance is refilled by a run that lasted, and the test is the ladder's own.</b>
-    /// <see cref="ReconcileOptions.ConflictHold"/> is what <see cref="Record"/> forgives on, so
-    /// using anything else here would let the two mechanisms disagree about how many restarts a
-    /// frame is owed — and the one that disagreed downwards would be the one that mattered.
+    /// <b>A run that lasted earns time, not a refill.</b> <see cref="Record"/> forgives the ladder
+    /// after <see cref="ReconcileOptions.ConflictHold"/>, five minutes, because its question is
+    /// whether two deaths are the same fault. The allowance used to be refilled on the same test, so
+    /// a loop that always died just after five minutes was forgiven by both and restarted the frame
+    /// for ever. Now the allowance earns one restart for each hour that was run
+    /// (<see cref="RebootAllowance.Earn"/>), and a frame that is getting somewhere is given the rest
+    /// by <see cref="NoteProgress"/>. The two may disagree, and the lower one holds.
     /// </para>
     /// </remarks>
     /// <param name="journal">The durable ledger.</param>
@@ -223,7 +226,10 @@ public static class AgentLoopFailures
     /// <param name="allowance">The journal-free backstop.</param>
     /// <param name="reboots">The boundary that restarts the machine.</param>
     /// <param name="verdict">What <see cref="Record"/> just wrote for this loop.</param>
-    /// <param name="ranFor">How long this process ran before the loop ended.</param>
+    /// <param name="uncounted">
+    /// The running time of this process that has not been counted towards a restart yet, from
+    /// <see cref="RunningTime.TakeMinutes"/>.
+    /// </param>
     /// <param name="why">What happened to the loop, verbatim, for the boundary's own log line.</param>
     /// <param name="log">Where the decision is recorded.</param>
     /// <param name="cancellationToken">Cancellation.</param>
@@ -233,7 +239,7 @@ public static class AgentLoopFailures
         RebootAllowance allowance,
         IRebootBoundary reboots,
         AgentLoopVerdict verdict,
-        TimeSpan ranFor,
+        TimeSpan uncounted,
         string why,
         IAgentLog log,
         CancellationToken cancellationToken)
@@ -247,6 +253,10 @@ public static class AgentLoopFailures
 
         var name = NameOf(verdict.Resource);
 
+        // Whatever is decided below. The time was run, and a frame somebody switches off and on
+        // again goes on from here.
+        allowance.Earn(uncounted);
+
         if (verdict.Stopped)
         {
             // Attempt three, and the frame stays up. The surviving loops keep running so the screen
@@ -257,11 +267,6 @@ public static class AgentLoopFailures
                 + "the Fleet Manager.");
 
             return new AgentLoopOutcome(verdict, false, null);
-        }
-
-        if (ranFor >= options.ConflictHold)
-        {
-            allowance.Refill();
         }
 
         var grant = allowance.TrySpend();
@@ -294,6 +299,68 @@ public static class AgentLoopFailures
         }
 
         return Stop(journal, options, verdict, name, Worded(grant.Refusal), log);
+    }
+
+    /// <summary>
+    /// <b>Lets a frame that is getting somewhere go on.</b> Called with what each pass of the
+    /// reconcile loop found in order.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// When it is more than this frame has had since a person last intervened, the allowance is full
+    /// again (<see cref="RebootAllowance.Proven"/>), and the attempts of a loop that has died but not
+    /// yet three times are forgotten. Both, because a frame being set up runs for a minute or two at
+    /// a time: a loop that dies in each of those runs would reach the ladder's third attempt while
+    /// the frame was still proving one more check at every start, and the ladder would then hold a
+    /// frame that the allowance was meant to let through.
+    /// </para>
+    /// <para>
+    /// A loop that has used up its attempts stays stopped. The frame has asked for a person by then,
+    /// and only a person takes that back.
+    /// </para>
+    /// </remarks>
+    /// <param name="journal">The durable ledger.</param>
+    /// <param name="options">The budget the attempts count against.</param>
+    /// <param name="allowance">The journal-free backstop.</param>
+    /// <param name="inOrder">How many checks one pass found in order.</param>
+    /// <param name="log">Where progress is recorded.</param>
+    /// <returns>Whether this was progress.</returns>
+    public static bool NoteProgress(
+        ReconcileJournal journal,
+        ReconcileOptions options,
+        RebootAllowance allowance,
+        int inOrder,
+        IAgentLog log)
+    {
+        ArgumentNullException.ThrowIfNull(journal);
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(allowance);
+        ArgumentNullException.ThrowIfNull(log);
+
+        if (!allowance.Proven(inOrder))
+        {
+            return false;
+        }
+
+        bool Forgivable(ResourceLedgerEntry entry) =>
+            entry.Resource.StartsWith(LedgerPrefix, StringComparison.Ordinal)
+            && entry.Attempts > 0
+            && !ReconcileLoop.HasGivenUp(entry, options.AttemptBudget);
+
+        if (journal.Read().Ledger.Any(Forgivable))
+        {
+            journal.Update(state => state with
+            {
+                Ledger = [.. state.Ledger.Select(entry => Forgivable(entry) ? entry with { Attempts = 0 } : entry)],
+            });
+        }
+
+        log.Info(string.Create(
+            CultureInfo.InvariantCulture,
+            $"{inOrder} checks are in order, more than this frame has had since somebody last helped it, "
+            + $"so it may restart itself {allowance.Remaining()} times again."));
+
+        return true;
     }
 
     /// <summary>The bare loop name behind a ledger id.</summary>

@@ -469,11 +469,16 @@ public sealed class AgentHost
         var reboots = new RebootHold(rebootFloor, () => flashWindow.Reason, _log);
 
         // The backstop under the ladder, and the only protection here that does not read the
-        // journal. Its size is the ladder's own budget so the two can never promise different
-        // numbers of restarts, and its file is counted rather than parsed so that a card which has
-        // gone read-only, been wiped, or is truncating every write can only ever cost this frame
-        // restarts — never hand it fresh ones.
+        // journal. Its size is the ladder's own budget, and its files are counted rather than parsed
+        // so that a card which has gone read-only, been wiped, or is truncating every write can only
+        // ever cost this frame restarts and never hand it fresh ones. It earns one back for each
+        // hour this agent runs, which is why it is given running time and not the time of day.
         var allowance = new RebootAllowance(store, _log, reconcileOptions.AttemptBudget);
+        var uptime = new RunningTime();
+
+        // An operator adopting this frame is a person intervening, and on most frames the first one.
+        // From here a first installation has something to measure its progress against.
+        memory.Adopted += allowance.StartMeasuring;
 
         var catalog = DeviceCatalog.BuildGraph(new DeviceCatalogContext
         {
@@ -544,6 +549,14 @@ public sealed class AgentHost
             Clock = _clock,
             Log = _log,
             Options = reconcileOptions,
+
+            // What the restart allowance goes up by. The time is handed in at every pass and not
+            // only when the process ends, because a process that loses its power says nothing.
+            InOrder = inOrder =>
+            {
+                allowance.Earn(uptime.TakeMinutes());
+                AgentLoopFailures.NoteProgress(journal, reconcileOptions, allowance, inOrder, _log);
+            },
         })
         {
             DeviceId = identity.DeviceId,
@@ -561,12 +574,13 @@ public sealed class AgentHost
         // Decision 67's reasoning covers all of them: a person has arrived. Decision 79's floor
         // grants a fresh window, which its own remarks promise and which nothing had ever called —
         // so a frame that had reached the floor could not be recovered by the button built for it.
-        // The restart allowance is refilled for the same reason. And the attempt budgets are
-        // cleared last, because that is the one of the three the walk reads on its next pass.
+        // The restart allowance is refilled for the same reason, and what counts as progress is
+        // measured from here again. And the attempt budgets are cleared last, because that is the
+        // one of the three the walk reads on its next pass.
         IReadOnlyList<string> ResetEveryBudget()
         {
             rebootFloor.Forget();
-            allowance.Refill();
+            allowance.PersonArrived();
 
             // A retry is a person arriving, which is what the firmware question's rest window is
             // waiting for. Without this a frame that had stopped on `firmware.xvf3800.consent` would
@@ -931,7 +945,6 @@ public sealed class AgentHost
             new("local-origin", "serve the product app and the repair screen to this frame's browser", origin.RunAsync(shutdown.Token)),
         };
 
-        var startedUtc = _clock.UtcNow;
         AgentLoop? ended;
 
         try
@@ -941,6 +954,7 @@ public sealed class AgentHost
             if (ended is null)
             {
                 // The ordinary path: the agent was asked to stop and every loop is unwinding.
+                allowance.Earn(uptime.TakeMinutes());
                 await Task.WhenAll(running.Select(item => item.Task)).ConfigureAwait(false);
                 return restart.Requested ? ExitCodes.RestartToApplyUpdate : ExitCodes.Success;
             }
@@ -948,6 +962,7 @@ public sealed class AgentHost
         catch (OperationCanceledException)
         {
             // Asked to stop, or standing aside for a new binary.
+            allowance.Earn(uptime.TakeMinutes());
             return restart.Requested ? ExitCodes.RestartToApplyUpdate : ExitCodes.Success;
         }
 
@@ -985,6 +1000,10 @@ public sealed class AgentHost
         {
             _log.Info($"The '{ended.Name}' loop stood down: {declared}.");
 
+            // A first installation runs for a minute or two between its restarts, and those minutes
+            // are run like any others.
+            allowance.Earn(uptime.TakeMinutes());
+
             return await StandByAsync(ExitCodes.Success).ConfigureAwait(false);
         }
 
@@ -996,15 +1015,13 @@ public sealed class AgentHost
         var why = DescribeEnd(ended);
         _log.Fail($"The '{ended.Name}' loop ended while the agent was still running: {why}");
 
-        var ranFor = _clock.UtcNow - startedUtc;
-
         var verdict = AgentLoopFailures.Record(
             journal,
             reconcileOptions,
             ended.Name,
             ended.Purpose,
             why,
-            ranFor,
+            uptime.Total,
             notified: false);
 
         // The same screen with the same information, through the same ledger every resource uses:
@@ -1074,7 +1091,7 @@ public sealed class AgentHost
                 allowance,
                 reboots,
                 verdict,
-                ranFor,
+                uptime.TakeMinutes(),
                 why,
                 _log,
                 CancellationToken.None)

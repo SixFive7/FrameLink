@@ -33,6 +33,9 @@ public sealed class AgentLoopRestartTests
 
     private static readonly TimeSpan Cascade = TimeSpan.FromSeconds(5);
 
+    /// <summary>A second longer than the ladder forgives.</summary>
+    private static readonly TimeSpan JustForgiven = TimeSpan.FromSeconds(301);
+
     private static ReconcileOptions Options => new()
     {
         AttemptBudget = 3,
@@ -249,14 +252,15 @@ public sealed class AgentLoopRestartTests
     }
 
     [Fact]
-    public async Task A_frame_that_has_never_run_for_the_hold_stops_instead_of_restarting()
+    public async Task A_frame_that_has_never_run_for_an_hour_stops_instead_of_restarting()
     {
         // The cost of "absence means exhausted", stated as a property rather than left to be
-        // discovered. A frame whose loop has never once survived the hold has no allowance to spend,
-        // so it holds the screen on the first death instead of power-cycling itself three times
-        // first. That is the right way round: a loop that dies in two seconds every time will not be
-        // fixed by a reboot, and the alternative rule — "no file here means a fresh three" — is
-        // precisely the reading the whole backstop exists to make impossible.
+        // discovered. A frame that has not run for an hour, been adopted or been restarted by hand
+        // has no allowance to spend, so it holds the screen on the first death instead of
+        // power-cycling itself three times first. That is the right way round: a loop that dies in
+        // two seconds every time will not be fixed by a reboot, and the alternative rule, "no file
+        // here means a fresh three", is precisely the reading the whole backstop exists to make
+        // impossible.
         using var store = new TemporaryStore();
         var log = new RecordingLog();
         var boundary = new CountingBoundary();
@@ -273,10 +277,9 @@ public sealed class AgentLoopRestartTests
     [Fact]
     public async Task An_isolated_loop_death_years_apart_always_gets_its_restart()
     {
-        // The other side of the same rule, and the reason the refill test is the ladder's own. Three
-        // unrelated deaths on a frame that has been working the whole time must not add up to a
-        // stopped frame — so a process that ran longer than the hold refills the allowance and resets
-        // the ladder, and the two agree because they are asking the same question.
+        // The other side of the same rule. Three unrelated deaths on a frame that has been working the
+        // whole time must not add up to a stopped frame, so the hours it ran earn the restarts back
+        // and a process that outlived the hold starts the ladder again.
         using var store = new TemporaryStore();
         var log = new RecordingLog();
         var boundary = new CountingBoundary();
@@ -291,6 +294,184 @@ public sealed class AgentLoopRestartTests
         }
 
         Assert.Equal(5, boundary.Crossings.Count);
+    }
+
+    [Fact]
+    public async Task A_loop_that_always_dies_just_after_five_minutes_stops_the_frame_after_three_restarts()
+    {
+        // The fault. Five minutes and a second forgave the ladder and filled the allowance, so
+        // neither of them ever counted past one, and sixty restarts in six hours is under decision
+        // 79's floor: this frame restarted about ten times an hour for as long as it had power.
+        var store = new MemoryStateStore();
+        var log = new RecordingLog();
+        var boundary = new CountingBoundary();
+        var options = Options;
+        new RebootAllowance(store, log, options.AttemptBudget).PersonArrived();
+
+        var restarts = 0;
+        Boot boot;
+
+        do
+        {
+            boot = await BootAsync(store, options, boundary, log, JustForgiven, inOrder: 80);
+            restarts += boot.Outcome.Restarting ? 1 : 0;
+
+            // The ladder sees a first attempt every time, so it is not what stops this.
+            Assert.False(boot.Ladder.Stopped);
+        }
+        while (boot.Outcome.Restarting && restarts < 100);
+
+        Assert.Equal(options.AttemptBudget, restarts);
+        Assert.Equal(RebootAllowance.Exhausted(options.AttemptBudget), boot.Outcome.Refusal);
+    }
+
+    [Fact]
+    public async Task However_often_it_is_switched_on_again_a_frame_gets_one_restart_an_hour()
+    {
+        // The rate itself, with the stop taken away: somebody who pulls the plug and puts it back
+        // every time the frame has stopped. What it takes by itself stays one for each hour it ran,
+        // and the wiped card in the second round shows that losing everything buys nothing.
+        const int Boots = 240;
+
+        foreach (var wiped in new[] { false, true })
+        {
+            var store = new MemoryStateStore();
+            var boundary = new CountingBoundary();
+            var options = Options;
+
+            for (var boot = 0; boot < Boots; boot++)
+            {
+                if (wiped)
+                {
+                    store.Wipe();
+                }
+
+                await BootAsync(store, options, boundary, new RecordingLog(), JustForgiven, inOrder: 80);
+            }
+
+            var hours = Boots * 5 / 60;
+            Assert.Equal(wiped ? 0 : hours, boundary.Crossings.Count);
+        }
+    }
+
+    [Fact]
+    public async Task A_frame_that_proves_one_more_check_at_every_start_is_never_held_back()
+    {
+        // A first installation, with a loop that dies a minute and a half into every run. Each run
+        // still gets one check further, so each restart is worth taking.
+        var store = new MemoryStateStore();
+        var log = new RecordingLog();
+        var boundary = new CountingBoundary();
+        var options = Options;
+        new RebootAllowance(store, log, options.AttemptBudget).StartMeasuring();
+
+        for (var inOrder = 1; inOrder <= 86; inOrder++)
+        {
+            var boot = await BootAsync(store, options, boundary, log, TimeSpan.FromSeconds(90), inOrder);
+            Assert.True(boot.Outcome.Restarting, $"held back with {inOrder} checks in order");
+        }
+
+        Assert.Equal(86, boundary.Crossings.Count);
+
+        // And from the moment it stops getting anywhere, it is held like any other.
+        var stalled = 0;
+        while ((await BootAsync(store, options, boundary, log, TimeSpan.FromSeconds(90), inOrder: 86)).Outcome.Restarting)
+        {
+            Assert.True(++stalled < 3, "a frame that had stopped progressing went on restarting");
+        }
+    }
+
+    [Fact]
+    public async Task A_frame_that_goes_back_and_forth_is_not_getting_anywhere()
+    {
+        var store = new MemoryStateStore();
+        var log = new RecordingLog();
+        var boundary = new CountingBoundary();
+        var options = Options;
+        new RebootAllowance(store, log, options.AttemptBudget).PersonArrived();
+
+        for (var boot = 0; boot < 200; boot++)
+        {
+            await BootAsync(store, options, boundary, log, JustForgiven, inOrder: boot % 2 == 0 ? 40 : 41);
+        }
+
+        // Two new marks, forty and forty-one, and after those nothing but the hours.
+        Assert.InRange(boundary.Crossings.Count, 3, (3 * options.AttemptBudget) + (200 * 5 / 60));
+    }
+
+    [Fact]
+    public void Progress_forgives_a_loop_that_is_still_being_tried_and_not_one_that_was_given_up_on()
+    {
+        var store = new MemoryStateStore();
+        var log = new RecordingLog();
+        var options = Options;
+        var journal = new ReconcileJournal(store, log);
+        var allowance = new RebootAllowance(store, log, options.AttemptBudget);
+        allowance.PersonArrived();
+
+        AgentLoopFailures.Record(journal, options, "tried", Purpose, Why, Cascade);
+        AgentLoopFailures.Record(journal, options, "tried", Purpose, Why, Cascade);
+
+        for (var attempt = 0; attempt < options.AttemptBudget; attempt++)
+        {
+            AgentLoopFailures.Record(journal, options, "given-up", Purpose, Why, Cascade);
+        }
+
+        journal.Update(state => ReconcileJournal.WithEntry(
+            state,
+            new ResourceLedgerEntry { Resource = "audio.playbackVolume", Attempts = 2 }));
+
+        Assert.True(AgentLoopFailures.NoteProgress(journal, options, allowance, 12, log));
+
+        int Attempts(string resource) => ReconcileJournal.EntryFor(journal.Read(), resource).Attempts;
+        Assert.Equal(0, Attempts("agent.loop.tried"));
+        Assert.Equal(options.AttemptBudget, Attempts("agent.loop.given-up"));
+
+        // A setting's own attempts are its own business: it was not proven, or it would have none.
+        Assert.Equal(2, Attempts("audio.playbackVolume"));
+
+        Assert.False(AgentLoopFailures.NoteProgress(journal, options, allowance, 12, log));
+    }
+
+    [Fact]
+    public async Task What_a_pass_proved_is_handed_over_before_the_pass_restarts_the_frame()
+    {
+        // On a frame nothing after the restart runs. A count that came at the end of the pass would
+        // come from no pass of a first installation except the last. Each pair is what was in order
+        // and how many restarts had been taken when it was said.
+        using var harness = new ReconcileHarness(
+            new ReconcileOptions { Countdown = TimeSpan.Zero },
+            new ScriptedResource("first", "want", "have-not"),
+            new ScriptedResource("second", "want", "have-not"),
+            new ScriptedResource("third", "want", "have-not"));
+
+        var told = new List<(int InOrder, int Restarts)>();
+        harness.InOrder = inOrder => told.Add((inOrder, harness.Boundary.Crossings.Count));
+
+        await harness.ConvergeAsync();
+
+        Assert.Contains((0, 0), told);
+        Assert.Contains((1, 1), told);
+        Assert.Contains((2, 2), told);
+        Assert.Equal((3, 3), told[^1]);
+    }
+
+    [Fact]
+    public async Task The_restarts_a_repair_plans_are_not_taken_from_the_allowance()
+    {
+        // A first installation restarts for every change it makes, some eighty times. None of that is
+        // a loop dying, and none of it may be counted as if it were.
+        using var harness = new ReconcileHarness(
+            new ReconcileOptions { Countdown = TimeSpan.Zero },
+            [.. Enumerable.Range(1, 12).Select(number => new ScriptedResource($"change-{number:00}", "want", "have-not"))]);
+
+        var allowance = new RebootAllowance(harness.Store, harness.Log, 3);
+        allowance.Refill();
+
+        await harness.ConvergeAsync(limit: 60);
+
+        Assert.Equal(12, harness.Boundary.Crossings.Count);
+        Assert.Equal(3, allowance.Remaining());
     }
 
     [Fact]
@@ -312,20 +493,35 @@ public sealed class AgentLoopRestartTests
     /// </remarks>
     private readonly record struct Boot(AgentLoopVerdict Ladder, AgentLoopOutcome Outcome);
 
-    private static async Task<Boot> BootAsync(
+    private static Task<Boot> BootAsync(
         TemporaryStore store,
         ReconcileOptions options,
         IRebootBoundary boundary,
         IAgentLog log,
-        TimeSpan ranFor)
+        TimeSpan ranFor) => BootAsync(store.Store, options, boundary, log, ranFor);
+
+    private static async Task<Boot> BootAsync(
+        IStateStore store,
+        ReconcileOptions options,
+        IRebootBoundary boundary,
+        IAgentLog log,
+        TimeSpan ranFor,
+        int? inOrder = null)
     {
         // A fresh journal per boot, because a fresh process is what a frame gets: the cached state in
         // one of these is per-object, and a test that reused it would be asserting against a memory
         // the real agent does not have.
-        var journal = new ReconcileJournal(store.Store, log);
-        var allowance = new RebootAllowance(store.Store, log, options.AttemptBudget);
+        var journal = new ReconcileJournal(store, log);
+        var allowance = new RebootAllowance(store, log, options.AttemptBudget);
+        var running = new RunningTime(() => ranFor);
 
-        var verdict = AgentLoopFailures.Record(journal, options, Loop, Purpose, Why, ranFor);
+        // What the reconcile loop hands over at each of its passes, once in this process's life.
+        if (inOrder is { } count)
+        {
+            AgentLoopFailures.NoteProgress(journal, options, allowance, count, log);
+        }
+
+        var verdict = AgentLoopFailures.Record(journal, options, Loop, Purpose, Why, running.Total);
 
         var outcome = await AgentLoopFailures.RestartOrStopAsync(
             journal,
@@ -333,7 +529,7 @@ public sealed class AgentLoopRestartTests
             allowance,
             boundary,
             verdict,
-            ranFor,
+            running.TakeMinutes(),
             Why,
             log,
             TestContext.Current.CancellationToken);

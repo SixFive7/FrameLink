@@ -95,6 +95,16 @@ public sealed record ReconcileServices
     /// existed, which is the honest default for a catalog with nothing supervised in it.
     /// </remarks>
     public Supervise.SupervisionInterlock? Interlock { get; init; }
+
+    /// <summary>
+    /// Told how many checks a pass found in order, or null where nobody keeps count.
+    /// </summary>
+    /// <remarks>
+    /// Called at the end of a pass, and also before the one change a pass makes: that change takes
+    /// the frame down, and a count that was only handed over at the end would never be handed over
+    /// by a frame that restarts in every pass, which is what a frame being set up does.
+    /// </remarks>
+    public Action<int>? InOrder { get; init; }
 }
 
 /// <summary>
@@ -981,6 +991,7 @@ public sealed class ReconcileLoop
             }
 
             acted = true;
+            CountInOrder();
             var applied = await ApplyAsync(resource, entry, observation, statuses, ordered, cancellationToken)
                 .ConfigureAwait(false);
 
@@ -1034,6 +1045,8 @@ public sealed class ReconcileLoop
             detail = $"'{string.Join("', '", gaveUp)}' has been given up on.";
         }
 
+        CountInOrder();
+
         return await FinishAsync(result, ordered, earliest, detail, cancellationToken).ConfigureAwait(false);
 
         void Record(ResourceStatus status)
@@ -1041,6 +1054,9 @@ public sealed class ReconcileLoop
             statuses[status.Name] = status;
             ordered.Add(status);
         }
+
+        void CountInOrder() =>
+            _services.InOrder?.Invoke(ordered.Count(status => status.Kind is ResourceStatusKind.InSync));
     }
 
     /// <summary>Act, journal, count down, cross the boundary, verify.</summary>

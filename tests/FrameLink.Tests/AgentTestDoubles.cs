@@ -139,6 +139,63 @@ internal sealed class MemoryTextFiles : ITextFileReader
     }
 }
 
+/// <summary>
+/// A state directory in memory: for a test that lives through hundreds of starts, and for one that
+/// needs a card on which a single file no longer takes a write.
+/// </summary>
+internal sealed class MemoryStateStore : IStateStore
+{
+    private readonly Dictionary<string, byte[]> _files;
+
+    public MemoryStateStore(IReadOnlyDictionary<string, byte[]>? files = null) =>
+        _files = new Dictionary<string, byte[]>(files ?? new Dictionary<string, byte[]>(), StringComparer.Ordinal);
+
+    /// <summary>The file whose writes report success and change nothing.</summary>
+    public string? Discards { get; init; }
+
+    public string Root => "/var/lib/fl-agent";
+
+    /// <summary>Loses everything, as a card that was flashed again has.</summary>
+    public void Wipe() => _files.Clear();
+
+    public void EnsureReady()
+    {
+    }
+
+    public bool Exists(string name) => _files.ContainsKey(name);
+
+    public byte[]? ReadBytes(string name) => _files.GetValueOrDefault(name);
+
+    public string? ReadText(string name) => ReadBytes(name) is { } content ? Encoding.UTF8.GetString(content) : null;
+
+    public void WriteSecretAtomic(string name, ReadOnlySpan<byte> content) => Put(name, content.ToArray());
+
+    public void WriteText(string name, string content) => Put(name, Encoding.UTF8.GetBytes(content));
+
+    public void Delete(string name) => _files.Remove(name);
+
+    public bool TryRename(string name, string newName)
+    {
+        if (!_files.Remove(name, out var content))
+        {
+            return false;
+        }
+
+        _files[newName] = content;
+        return true;
+    }
+
+    public string PathOf(string name) => $"{Root}/{name}";
+
+    private void Put(string name, byte[] content)
+    {
+        if (!string.Equals(name, Discards, StringComparison.Ordinal))
+        {
+            _files[name] = content;
+        }
+    }
+}
+
 /// <summary>A real state directory under a temporary path, removed on dispose.</summary>
 internal sealed class TemporaryStore : IDisposable
 {

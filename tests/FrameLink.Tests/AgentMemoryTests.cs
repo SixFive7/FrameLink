@@ -440,6 +440,33 @@ public sealed class AgentMemoryTests
     }
 
     [Fact]
+    public void Being_adopted_is_noticed_once_and_only_after_having_waited_for_it()
+    {
+        // What starts a first installation's progress. It has to be a person, so an answer that a
+        // wiped card or a reconnect can produce is not one.
+        using var files = new TemporaryStore();
+
+        Assert.Equal(0, Hear(HandshakeStatus.Pending));
+        Assert.Equal(1, Hear(HandshakeStatus.Ok));
+        Assert.Equal(0, Hear(HandshakeStatus.Ok));
+        Assert.Equal(0, Hear(HandshakeStatus.Blocked));
+        Assert.Equal(0, Hear(HandshakeStatus.Ok));
+
+        files.Store.Delete(AgentMemory.FileName);
+        Assert.Equal(0, Hear(HandshakeStatus.Ok));
+
+        // A process of its own for every answer, because the wait for an operator outlasts many.
+        int Hear(string answer)
+        {
+            var adoptions = 0;
+            var memory = new AgentMemory(files.Store, new RecordingLog(), new ManualClock());
+            memory.Adopted += () => adoptions++;
+            memory.RememberAnswer(DeviceStateLadder.FromHandshake(Verdict(answer)));
+            return adoptions;
+        }
+    }
+
+    [Fact]
     public void Nothing_remembered_expires_however_long_the_frame_has_been_offline()
     {
         // The staleness decision, stated as behaviour. §2.6's argument is that a frame keeps doing
