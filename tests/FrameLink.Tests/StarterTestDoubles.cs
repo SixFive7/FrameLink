@@ -87,10 +87,13 @@ internal sealed class StarterFrame : IDisposable, ICommandRunner, IStarterScreen
     public Func<byte[], bool> Starts { get; set; } = _ => true;
 
     /// <summary>How long a server may take to answer. Generous, because the PC that runs this is busy.</summary>
-    public TimeSpan AnswerWithin { get; set; } = TimeSpan.FromMinutes(1);
+    public TimeSpan AnswerWithin { get; set; } = Patience.Limit;
 
     /// <summary>How long a download may stand still.</summary>
-    public TimeSpan StandstillLimit { get; set; } = TimeSpan.FromMinutes(1);
+    public TimeSpan StandstillLimit { get; set; } = Patience.Limit;
+
+    /// <summary>What those two run on.</summary>
+    public TimeProvider Clock { get; set; } = TimeProvider.System;
 
     /// <summary>What the agent was told when it was installed, without the verb.</summary>
     public IReadOnlyList<string>? InstalledWith { get; private set; }
@@ -140,7 +143,12 @@ internal sealed class StarterFrame : IDisposable, ICommandRunner, IStarterScreen
                 new BootFileEndpointSource(HostTextFileReader.Instance, [Card.ServerPath]),
                 new FixedSource(servers),
             ],
-            new AgentFetch(_http, used, Runtime) { AnswerWithin = AnswerWithin, StandstillLimit = StandstillLimit },
+            new AgentFetch(_http, used, Runtime)
+            {
+                AnswerWithin = AnswerWithin,
+                StandstillLimit = StandstillLimit,
+                Clock = Clock,
+            },
             new AgentService(this, Card.AgentPath),
             this,
             this)
@@ -262,6 +270,10 @@ internal sealed class PoweredCard(StarterFrame frame) : IFrameDisk
 /// </summary>
 internal sealed class FakeFleetManager : IAsyncDisposable
 {
+    // Bound and never listening, for as long as the tests run. A port that was let go again is one
+    // that another test, or the suite in another checkout, can be listening on a moment later.
+    private static readonly Socket Taken = Take();
+
     private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
     private readonly CancellationTokenSource _stop = new();
     private readonly Task _serving;
@@ -294,8 +306,8 @@ internal sealed class FakeFleetManager : IAsyncDisposable
     /// <summary>The download stops after <see cref="BreakAfter"/> and the line stays open.</summary>
     public bool StandStill { get; set; }
 
-    /// <summary>A rest halfway through the download, after which it goes on.</summary>
-    public TimeSpan Pause { get; set; }
+    /// <summary>What happens halfway through the download, after which it goes on.</summary>
+    public Func<Task> Halfway { get; set; } = () => Task.CompletedTask;
 
     /// <summary>Paths asked for, in order.</summary>
     public ConcurrentQueue<string> Requests { get; } = new();
@@ -327,11 +339,13 @@ internal sealed class FakeFleetManager : IAsyncDisposable
     }
 
     /// <summary>An address on this machine where nobody answers.</summary>
-    public static Uri Nobody()
+    public static Uri Nobody() => new($"http://127.0.0.1:{((IPEndPoint)Taken.LocalEndPoint!).Port}/");
+
+    private static Socket Take()
     {
-        using var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        return new Uri($"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/");
+        var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        return socket;
     }
 
     public async ValueTask DisposeAsync()
@@ -389,7 +403,11 @@ internal sealed class FakeFleetManager : IAsyncDisposable
 
                 var sent = download ? BreakAfter ?? body.Length : body.Length;
                 await stream.WriteAsync(body.AsMemory(0, sent / 2), _stop.Token);
-                await Task.Delay(download ? Pause : TimeSpan.Zero, _stop.Token);
+                if (download)
+                {
+                    await Halfway();
+                }
+
                 await stream.WriteAsync(body.AsMemory(sent / 2, sent - (sent / 2)), _stop.Token);
 
                 if (download && StandStill)

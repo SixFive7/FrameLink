@@ -61,6 +61,9 @@ public sealed class AgentFetch
     /// </summary>
     public TimeSpan StandstillLimit { get; init; } = TimeSpan.FromMinutes(1);
 
+    /// <summary>What both limits run on. Replaced only by a test, which has no minutes to spend.</summary>
+    public TimeProvider Clock { get; init; } = TimeProvider.System;
+
     /// <summary>Where <paramref name="server"/> publishes its build for one kind of computer.</summary>
     public static Uri ReleaseAddress(Uri server, string runtimeIdentifier)
     {
@@ -109,8 +112,8 @@ public sealed class AgentFetch
             return new Trouble(StarterWords.NothingToFetch(server), $"unusable download address '{release.Url}'");
         }
 
-        using var patience = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        patience.CancelAfter(AnswerWithin);
+        using var limit = new CancellationTokenSource(AnswerWithin, Clock);
+        using var patience = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, limit.Token);
 
         HttpResponseMessage response;
         try
@@ -134,7 +137,8 @@ public sealed class AgentFetch
 
             try
             {
-                return await SaveAsync(server, release, response, patience, cancellationToken).ConfigureAwait(false);
+                return await SaveAsync(server, release, response, limit, patience.Token, cancellationToken)
+                    .ConfigureAwait(false);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
@@ -166,7 +170,8 @@ public sealed class AgentFetch
         Uri server,
         AgentRelease release,
         HttpResponseMessage response,
-        CancellationTokenSource patience,
+        CancellationTokenSource limit,
+        CancellationToken patience,
         CancellationToken cancellationToken)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -182,8 +187,8 @@ public sealed class AgentFetch
             int read;
             try
             {
-                patience.CancelAfter(StandstillLimit);
-                read = await body.ReadAsync(buffer, patience.Token).ConfigureAwait(false);
+                limit.CancelAfter(StandstillLimit);
+                read = await body.ReadAsync(buffer, patience).ConfigureAwait(false);
             }
             catch (Exception exception) when (IsNetworkFailure(exception, cancellationToken))
             {
@@ -244,8 +249,8 @@ public sealed class AgentFetch
     {
         var address = ReleaseAddress(server, _runtime);
 
-        using var patience = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        patience.CancelAfter(AnswerWithin);
+        using var limit = new CancellationTokenSource(AnswerWithin, Clock);
+        using var patience = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, limit.Token);
 
         try
         {

@@ -209,7 +209,7 @@ public sealed class StarterTests
 
         // And the next try starts clean.
         (server.BreakAfter, server.StandStill) = (null, false);
-        frame.StandstillLimit = TimeSpan.FromMinutes(1);
+        frame.StandstillLimit = Patience.Limit;
         server.Serve(Good);
         Assert.True(await frame.NewStarter(server.Address).RoundAsync(Token));
         Assert.Equal(Good, frame.AgentBytes);
@@ -235,8 +235,24 @@ public sealed class StarterTests
     {
         // The limit on an answer must not become a limit on the whole file. A house with a slow line
         // would otherwise fetch the first half of its software for ever.
-        using var frame = new StarterFrame { AnswerWithin = TimeSpan.FromSeconds(10) };
-        await using var server = new FakeFleetManager(Good) { Pause = TimeSpan.FromSeconds(12) };
+        var clock = new SteppedClock();
+        using var frame = new StarterFrame
+        {
+            AnswerWithin = TimeSpan.FromSeconds(30),
+            StandstillLimit = TimeSpan.FromMinutes(1),
+            Clock = clock,
+        };
+
+        // Once the frame is reading the file, more time passes than an answer may take, and then the
+        // second half comes. Only this moves the clock, so a busy PC is not a slow line.
+        await using var server = new FakeFleetManager(Good)
+        {
+            Halfway = async () =>
+            {
+                await clock.WaitForTimerAsync(frame.StandstillLimit);
+                clock.Advance(frame.AnswerWithin + TimeSpan.FromSeconds(10));
+            },
+        };
 
         Assert.True(await frame.NewStarter(server.Address).RoundAsync(Token));
 
