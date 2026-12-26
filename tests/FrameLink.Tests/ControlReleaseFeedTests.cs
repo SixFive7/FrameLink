@@ -77,6 +77,24 @@ public sealed class ControlReleaseFeedTests
     }
 
     [Fact]
+    public void A_version_file_that_could_not_be_read_just_now_is_read_again()
+    {
+        // One refused read used to be remembered as "no agent" until the file changed or the server
+        // was started again (decision 106).
+        using var workspace = new TempWorkspace();
+        var program = workspace.WriteAgentBinary("linux-arm64", "the agent binary 1.2.3");
+        File.WriteAllText(program + ".version", "1.2.3");
+        var catalog = NewCatalog(workspace);
+
+        using (File.Open(program + ".version", FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            Assert.Null(catalog.TryGetDefault());
+        }
+
+        Assert.Equal("1.2.3", catalog.TryGetDefault()?.Version);
+    }
+
+    [Fact]
     public void Nothing_is_served_for_a_runtime_identifier_with_no_build()
     {
         using var workspace = new TempWorkspace();

@@ -44,6 +44,8 @@ public sealed class AgentReleaseCatalog(ControlOptions options, ILogger<AgentRel
 
     private const string StarterName = "fl-starter";
 
+    private const string VersionSuffix = ".version";
+
     // The name every .NET program carries of itself. The agent has other names in it, and not this one.
     private const string StarterIdentity = StarterName + ".dll";
 
@@ -78,14 +80,15 @@ public sealed class AgentReleaseCatalog(ControlOptions options, ILogger<AgentRel
             return cached.Release;
         }
 
-        if (!TryRead(path, out var program))
+        if (!TryReadVersion(path, out var version) || !TryRead(path, out var program))
         {
             // A half-written binary from the build workstream is a transient state, not a
-            // reason to serve wrong metadata. The next poll picks it up.
+            // reason to serve wrong metadata. The next poll picks it up. The same goes for a version
+            // file that could not be read just now: it says nothing about the build (decision 106).
             return null;
         }
 
-        if (ReadVersion(path, program) is not { } version)
+        if (!Reports(path, program, version))
         {
             _cache[runtimeIdentifier] = new CacheEntry(null, stamp);
             return null;
@@ -129,7 +132,9 @@ public sealed class AgentReleaseCatalog(ControlOptions options, ILogger<AgentRel
             return null;
         }
 
-        return ReadVersion(path, program) is { } version ? new StarterBuild(path, version) : null;
+        return TryReadVersion(path, out var version) && Reports(path, program, version)
+            ? new StarterBuild(path, version)
+            : null;
     }
 
     /// <summary>Absolute path of the served binary for a runtime identifier, or null.</summary>
@@ -182,30 +187,37 @@ public sealed class AgentReleaseCatalog(ControlOptions options, ILogger<AgentRel
         }
     }
 
-    /// <summary>The version beside a program, or null when it is not there or not the program's own.</summary>
-    /// <remarks>
-    /// The same two looks inside the program that <c>build/build.sh</c> takes when it makes one. A
-    /// frame's program cannot run on this machine, so it cannot be asked.
-    /// </remarks>
-    private string? ReadVersion(string binaryPath, byte[] program)
+    /// <summary>What the file beside a program says, empty when there is none; false when it cannot be read.</summary>
+    private bool TryReadVersion(string binaryPath, out string declared)
     {
-        var sidecar = binaryPath + ".version";
-        string declared;
+        var sidecar = binaryPath + VersionSuffix;
 
         try
         {
             declared = File.Exists(sidecar) ? File.ReadAllText(sidecar).Trim() : string.Empty;
+            return true;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             logger.ProgramUnreadable(exception, sidecar);
-            return null;
+            declared = string.Empty;
+            return false;
         }
+    }
+
+    /// <summary>Whether a program reports the version that the file beside it gives it.</summary>
+    /// <remarks>
+    /// The same two looks inside the program that <c>build/build.sh</c> takes when it makes one. A
+    /// frame's program cannot run on this machine, so it cannot be asked.
+    /// </remarks>
+    private bool Reports(string binaryPath, byte[] program, string declared)
+    {
+        var sidecar = binaryPath + VersionSuffix;
 
         if (declared.Length is 0 or > 128)
         {
             logger.ProgramRefused(binaryPath, $"there is no version in {sidecar}");
-            return null;
+            return false;
         }
 
         // The build tools can lengthen a version by themselves, with a dot or a plus and a commit.
@@ -214,10 +226,10 @@ public sealed class AgentReleaseCatalog(ControlOptions options, ILogger<AgentRel
         if (!Carries(program, declared) || Carries(program, lengthened))
         {
             logger.ProgramRefused(binaryPath, $"the program does not report version {declared}, which {sidecar} says it is");
-            return null;
+            return false;
         }
 
-        return declared;
+        return true;
     }
 
     private static bool Carries(ReadOnlySpan<byte> program, string text) =>
@@ -247,7 +259,7 @@ public sealed class AgentReleaseCatalog(ControlOptions options, ILogger<AgentRel
         public static Stamp Of(string path)
         {
             var program = new FileInfo(path);
-            var version = new FileInfo(path + ".version");
+            var version = new FileInfo(path + VersionSuffix);
             return new Stamp(
                 program.Exists ? program.Length : -1,
                 program.LastWriteTimeUtc,
