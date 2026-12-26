@@ -1,6 +1,9 @@
+using FrameLink.Agent.Firmware;
 using FrameLink.Agent.Hosting;
+using FrameLink.Agent.Local;
 using FrameLink.Agent.Reconcile;
 using FrameLink.Agent.Resources;
+using FrameLink.Agent.Stage;
 using FrameLink.Agent.State;
 using FrameLink.Protocol;
 
@@ -263,6 +266,49 @@ public sealed class AgentRefusedRestartTests
         Assert.Equal(line, press.Recovery.Refusal?.Wire.Why);
     }
 
+    [Theory]
+    [InlineData(60)]
+    [InlineData(24)]
+    public async Task A_shut_down_refused_under_the_firmware_question_says_why_on_both_screens(int rows)
+    {
+        // That question is a screen of its own, and it has a "Shut down" on it as well.
+        var press = new Press { Lock = Installing };
+        press.Hub.Publish(status => status with
+        {
+            ArrayFlash = ArrayFlashVoice.Asking(answerable: true, contact: null, [new("Found", "a microphone unit")]),
+        });
+        var before = Screens(press.Hub.Current, rows);
+
+        Assert.False(await press.AskAsync(PowerVerbs.Shutdown));
+
+        var line = press.Hub.Current.PressRefused;
+        Assert.NotNull(line);
+        var after = Screens(press.Hub.Current, rows);
+
+        // Above everything that was already there when they pressed, also on a short console.
+        Assert.Null(before.Page.FlashRefused);
+        Assert.Equal(line, after.Page.FlashRefused);
+        Assert.DoesNotContain("Not now", before.Console, StringComparison.Ordinal);
+        Assert.Contains(line, after.Console, StringComparison.Ordinal);
+        Assert.True(
+            after.Console.IndexOf(line, StringComparison.Ordinal)
+                < after.Console.IndexOf("a microphone unit", StringComparison.Ordinal));
+
+        // The page draws the screen again only for what is on this list, and draws the reason first.
+        var page = AgentButtonTests.Asset("frame-stage.js");
+        var drawn = page[page.IndexOf("function renderFlash(", StringComparison.Ordinal)..];
+        var compared = drawn[..drawn.IndexOf("]);", StringComparison.Ordinal)];
+        Assert.Contains("stage.flashRefused", compared, StringComparison.Ordinal);
+        Assert.InRange(
+            drawn.IndexOf("line(stage.flashRefused", StringComparison.Ordinal),
+            drawn.IndexOf("headline(stage.flashHeadline", StringComparison.Ordinal),
+            drawn.IndexOf("facts(stage.flashFacts", StringComparison.Ordinal));
+
+        // A screen without that button has nothing to answer.
+        press.Hub.Publish(status => status with { ArrayFlash = ArrayFlashVoice.Writing() });
+        Assert.Null(Screens(press.Hub.Current, rows).Page.FlashRefused);
+    }
+
     [Fact]
     public async Task The_answer_goes_away_by_itself_when_the_installation_is_over()
     {
@@ -350,6 +396,16 @@ public sealed class AgentRefusedRestartTests
         await Assert.ThrowsAsync<InvalidOperationException>(() => packages.InstallAsync("labwc", Token));
         await Assert.ThrowsAsync<InvalidOperationException>(() => packages.PurgeAsync("labwc", Token));
         Assert.Null(packages.Changing);
+    }
+
+    /// <summary>What both screens of this frame show, the console as one line without its box.</summary>
+    private static (string Console, StageMessage Page) Screens(AgentStatus status, int rows = 60)
+    {
+        var console = AnsiText.Strip(StageRenderer.Render(status, DateTimeOffset.UnixEpoch, tick: 0, 120, rows, colour: false));
+
+        return (
+            string.Join(' ', console.Split([' ', '\n', '\r', '│', '║', '|'], StringSplitOptions.RemoveEmptyEntries)),
+            BrowserStage.Compose(status, DateTimeOffset.UnixEpoch));
     }
 
     /// <summary>The way a restart of the frame goes, without the firmware hold in front of it.</summary>

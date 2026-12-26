@@ -349,6 +349,7 @@ public sealed class BrowserStage
             // that has to be seen.
             FlashPhase = status.ArrayFlash is { } flash ? PhaseNameOf(flash.Phase) : null,
             FlashHeadline = status.ArrayFlash?.Headline,
+            FlashRefused = ReconcileVoice.RefusedOnTheQuestion(status),
             FlashFacts = status.ArrayFlash?.Facts,
             FlashLines = status.ArrayFlash?.Lines,
             FlashAffordance = status.ArrayFlash?.Affordance,

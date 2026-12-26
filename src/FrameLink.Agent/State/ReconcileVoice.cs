@@ -539,6 +539,24 @@ public static class ReconcileVoice
     }
 
     /// <summary>
+    /// Why the button that was just pressed under the firmware question did nothing, or null
+    /// (decision 107).
+    /// </summary>
+    /// <remarks>
+    /// That question is a screen of its own with a "Shut down" on it, and it shows none of
+    /// <see cref="SupportPlain"/>. So it says this itself, at the top, where it was not before the
+    /// press. Only the question: no other firmware screen has a button that can be refused.
+    /// </remarks>
+    public static string? RefusedOnTheQuestion(AgentStatus status)
+    {
+        ArgumentNullException.ThrowIfNull(status);
+
+        return status is { ArrayFlash.Phase: Firmware.ArrayFlashPhase.Asking, PressRefused.Length: > 0 }
+            ? status.PressRefused
+            : null;
+    }
+
+    /// <summary>
     /// <b>The technical half</b> — the block somebody photographs and sends on (§2.7 item 7).
     /// </summary>
     /// <remarks>

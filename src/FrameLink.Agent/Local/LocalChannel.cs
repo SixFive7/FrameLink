@@ -330,6 +330,10 @@ public sealed record StageMessage
     /// <summary>The firmware screen's headline, already worded for a non-technical reader.</summary>
     public string? FlashHeadline { get; init; }
 
+    /// <summary>Why the press that was just made under this screen did nothing, or null.</summary>
+    /// <remarks>Drawn right under the headline: it is the answer to what somebody just did.</remarks>
+    public string? FlashRefused { get; init; }
+
     /// <summary>What was detected and what would be written, on the question only.</summary>
     /// <remarks>
     /// Apart from the sentences, so that the page can draw them as a small table. They arrive

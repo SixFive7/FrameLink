@@ -279,8 +279,8 @@ let flashScreen = null;
 
 function renderFlash(element, stage) {
   const showing = JSON.stringify([
-    stage.flashPhase, stage.flashHeadline, stage.flashFacts, stage.flashLines, stage.flashAffordance,
-    stage.flashShutdown, stage.flashProgress, stage.flashStage, stage.accent,
+    stage.flashPhase, stage.flashHeadline, stage.flashRefused, stage.flashFacts, stage.flashLines,
+    stage.flashAffordance, stage.flashShutdown, stage.flashProgress, stage.flashStage, stage.accent,
   ]);
 
   if (showing === flashShown) return;
@@ -293,6 +293,11 @@ function renderFlash(element, stage) {
   element.style.display = 'flex';
 
   element.appendChild(headline(stage.flashHeadline, stage.accent));
+
+  // Why the press that was just made did nothing, before everything that was already there.
+  if (stage.flashRefused) {
+    element.appendChild(line(stage.flashRefused, 'font-size:19px;font-weight:600;color:#e8e8e8;max-width:44em;line-height:1.5'));
+  }
 
   // The bar, when the agent sent one. Its fraction is a number the agent computed against the
   // pinned image's own byte count and this file does not derive one of its own — a page that

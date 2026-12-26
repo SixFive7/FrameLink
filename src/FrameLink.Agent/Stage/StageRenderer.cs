@@ -312,7 +312,13 @@ public static class StageRenderer
     /// which is decision 83's rule applied before there is a second implementation to disagree with.
     /// </para>
     /// </remarks>
-    private static List<string> BuildFlash(ArrayFlashPrompt prompt, int tick, int inner, int accent, bool colour)
+    private static List<string> BuildFlash(
+        ArrayFlashPrompt prompt,
+        string? refused,
+        int tick,
+        int inner,
+        int accent,
+        bool colour)
     {
         var lines = new List<string>(prompt.Lines.Count + 6)
         {
@@ -330,6 +336,14 @@ public static class StageRenderer
                 colour),
             Compose([], inner, colour),
         };
+
+        // The answer to a press that could not be carried out, before everything that was already
+        // there when they pressed.
+        if (refused is not null)
+        {
+            AddField(lines, string.Empty, refused, inner, colour);
+            lines.Add(Compose([], inner, colour));
+        }
 
         // The bar, above the sentences rather than below them, because it is the part somebody
         // glances at from across the room and the sentences are what they read when they come
@@ -420,7 +434,7 @@ public static class StageRenderer
     {
         if (status.ArrayFlash is { } prompt)
         {
-            return BuildFlash(prompt, tick, inner, accent, colour);
+            return BuildFlash(prompt, ReconcileVoice.RefusedOnTheQuestion(status), tick, inner, accent, colour);
         }
 
         // A stopped frame gets a still glyph in the accent of a refusal, not a turning spinner.
